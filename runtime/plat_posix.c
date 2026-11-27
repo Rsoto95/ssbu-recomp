@@ -64,6 +64,12 @@ static long futex(volatile uint32_t *a, int op, uint32_t v, const struct timespe
     if (op == FUTEX_WAKE_PRIVATE)
         return v == 1 ? os_sync_wake_by_address_any((void *)a, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE) : os_sync_wake_by_address_all((void *)a, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
     if (!ts) return os_sync_wait_on_address((void *)a, v, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+    if (!ts->tv_sec && !ts->tv_nsec) {               /* (2026-11-27, first Mac run: the game spun in nn::os::TryWaitEvent at its first
+                                                      * frames) a zero timeout is EINVAL for os_sync, which cv_wait took for a wake: answer as
+                                                      * the Linux futex does, EAGAIN when the word already changed, else ETIMEDOUT */
+        errno = __atomic_load_n(a, __ATOMIC_SEQ_CST) != v ? EAGAIN : ETIMEDOUT;
+        return -1;
+    }
     return os_sync_wait_on_address_with_timeout((void *)a, v, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME,
                                                 (uint64_t)ts->tv_sec * 1000000000ULL + (uint64_t)ts->tv_nsec);
 }

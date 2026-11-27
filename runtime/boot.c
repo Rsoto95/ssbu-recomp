@@ -525,6 +525,25 @@ static void log_async_start(void) {}
 static void log_async_note(void) {}
 #endif
 
+#ifdef __APPLE__
+/* macOS: the main thread owns the window (display.c display_main_pump): while it waits for the game's thread it serves the
+ * window's events instead of sleeping. Same result as WaitForSingleObject(t, ms). */
+static DWORD wait_game_thread(HANDLE t, DWORD ms) {
+    void display_main_pump(void);
+    LARGE_INTEGER f, t0, now;
+    QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    for (;;) {
+        DWORD r = WaitForSingleObject(t, 0);
+        if (r != WAIT_TIMEOUT) return r;
+        QueryPerformanceCounter(&now);
+        if (ms != INFINITE && (now.QuadPart - t0.QuadPart) * 1000 / f.QuadPart >= (LONGLONG)ms) return WAIT_TIMEOUT;
+        display_main_pump();
+    }
+}
+#else
+#define wait_game_thread WaitForSingleObject
+#endif
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--write-dump")) { int diag_dump_helper(int, char **); return diag_dump_helper(argc, argv); }   /* hostrt.c: minidump of the crashed game, written from outside */
     g_elf = argc > 1 ? argv[1] : "..\\binaries\\13.0.4\\main.elf";
@@ -595,9 +614,9 @@ int main(int argc, char **argv) {
     HANDLE t = CreateThread(NULL, (SIZE_T)1 << 30, guest_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (getenv("SSBU_PROF")) { g_prof_target = t; CloseHandle(CreateThread(NULL, 0, profiler, NULL, 0, NULL)); }
     { void prof15_start(void); prof15_start(); }         /* prof15.c: SSBU_PROF15, every busy thread (test only; nothing without the variable) */
-    DWORD wr = WaitForSingleObject(t, seconds > 0 ? (DWORD)seconds * 1000 : INFINITE);
+    DWORD wr = wait_game_thread(t, seconds > 0 ? (DWORD)seconds * 1000 : INFINITE);
     {   unsigned nvn_gl_held_ms(void);                   /* nvn_gl.c: time the presents were held for shader preparation is not run time */
-        for (unsigned done = 0, h; wr == WAIT_TIMEOUT && (h = nvn_gl_held_ms()) > done + 50; done = h) wr = WaitForSingleObject(t, h - done);
+        for (unsigned done = 0, h; wr == WAIT_TIMEOUT && (h = nvn_gl_held_ms()) > done + 50; done = h) wr = wait_game_thread(t, h - done);
     }
     if (wr == WAIT_TIMEOUT) {
         printf("\nstill running after %d s with %d guest thread(s) started: stopping here.\n", seconds, guest_thread_count());

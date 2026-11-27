@@ -33,6 +33,8 @@ const char *net_mods_text(void) { return "none"; }
 uint32_t net_match_host(void) { return 0; }
 void net_match_find(void) {}
 void net_match_find_rb(void) {}
+void net_match_find_rb_key(uint64_t key) { (void)key; }
+void net_rb_path_stats(long long *dtx, long long *drx, long long *ltx, long long *lrx, int *direct_now) { *dtx = *drx = *ltx = *lrx = 0; *direct_now = 0; }
 void net_match_cancel(void) {}
 void net_match_get(NetMatch *o) { memset(o, 0, sizeof *o); o->state = MM_OFFLINE; o->players = o->searching = o->code_players = -1; }
 void net_room_score_get(NetRoomScore *o) { memset(o, 0, sizeof *o); o->age_ms = 1 << 30; }

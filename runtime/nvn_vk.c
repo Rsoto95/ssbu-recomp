@@ -30,6 +30,7 @@
 #define VK_NO_PROTOTYPES
 #ifdef __APPLE__
 #define VK_ENABLE_BETA_EXTENSIONS                       /* VK_KHR_portability_subset (MoltenVK) is declared in vulkan_beta.h */
+#define VK_USE_PLATFORM_METAL_EXT                       /* vkCreateMetalSurfaceEXT: the surface on the layer display.c made on the main thread */
 #endif
 #include <vulkan/vulkan.h>
 #ifndef _WIN32
@@ -377,6 +378,21 @@ int nvn_vk_init(void *hwnd) {
     si.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR; si.hinstance = GetModuleHandleA(NULL); si.hwnd = hwnd;
     r = vkCreateWin32SurfaceKHR(V.instance, &si, NULL, &V.surface);
     if (r != VK_SUCCESS) vk_fatal("vkCreateWin32SurfaceKHR", r);
+#elif defined(__APPLE__)
+    {   /* macOS: on the window's Metal layer, made on the main thread (display.c window_thread); Cocoa views belong to it */
+        void *display_metal_layer(void);
+        void *layer = display_metal_layer();
+        PFN_vkCreateMetalSurfaceEXT cms = layer ? (PFN_vkCreateMetalSurfaceEXT)(void *)vkGetInstanceProcAddr(V.instance, "vkCreateMetalSurfaceEXT") : NULL;
+        if (!cms) printf("nvn_vk: no Metal layer of the window (%p) or no vkCreateMetalSurfaceEXT: the surface is made by SDL\n", layer);
+        if (cms) {
+            VkMetalSurfaceCreateInfoEXT mi;
+            memset(&mi, 0, sizeof mi);
+            mi.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT; mi.pLayer = layer;
+            r = cms(V.instance, &mi, NULL, &V.surface);
+            if (r != VK_SUCCESS) vk_fatal("vkCreateMetalSurfaceEXT", r);
+            printf("nvn_vk: surface on the window's Metal layer (made on the main thread)\n");
+        } else if (!SDL_Vulkan_CreateSurface((SDL_Window *)hwnd, V.instance, NULL, &V.surface)) { printf("nvn_vk: SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
+    }
 #else
     if (!SDL_Vulkan_CreateSurface((SDL_Window *)hwnd, V.instance, NULL, &V.surface)) { printf("nvn_vk: SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
 #endif

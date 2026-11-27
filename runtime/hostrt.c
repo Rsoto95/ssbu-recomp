@@ -1373,6 +1373,10 @@ int audit_trivial(ImportFn fn, long long *x0, int *sets_x0) {
     long long rax = 0;
     *x0 = 0; *sets_x0 = 0;
     if (!p) return 0;
+#if defined(__APPLE__) && defined(__aarch64__)
+    return 0;                                  /* (2026-11-27, first Apple Silicon run) the decoder below reads x86-64 code; on arm64 it
+                                                * took an instruction byte 0xE9 for a jmp and walked off the image: no audit there */
+#endif
     for (int hop = 0; hop < 4 && p[0] == 0xE9; hop++) p = p + 5 + *(const int *)(p + 1);      /* linker thunk / tail jump */
     for (int step = 0; step < 12; step++) {
         const unsigned char *q = p;

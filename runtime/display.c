@@ -587,6 +587,10 @@ static void window_mode_service(SDL_Window *w) {
         fflush(stdout);
     }
 }
+#ifdef __APPLE__
+static void *g_metal_layer;                           /* the window's CAMetalLayer, made on the main thread (window_thread) */
+void *display_metal_layer(void) { return g_metal_layer; }
+#endif
 void menu_sdl_attach(void *window); void menu_sdl_service(void);      /* menu.cpp (or menu_stub.c): the settings menu's and the on-screen keyboard's input */
 static DWORD WINAPI window_thread(LPVOID arg) {
     (void)arg;
@@ -596,6 +600,11 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     const GfxOptions *go = gfx_options();
     int cw = go->width, ch = go->height;
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+#ifdef __APPLE__
+    /* (2026-11-27, first Mac run on a Retina screen: some frames showed the picture's top-left part stretched over the window)
+     * the Metal view's drawable is the backing (pixel) size here, so SDL's view, the layer and the swapchain agree on one size */
+    flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     if (go->window_mode) {
         const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
         if (dm) { cw = dm->w; ch = dm->h; }
@@ -607,10 +616,22 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     if (!w) { printf("display: SDL_CreateWindow failed: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
     SDL_AddEventWatch(close_watch, NULL);
     g_win_w = go->width; g_win_h = go->height; g_mode_now = go->window_mode;
+#ifdef __APPLE__
+    {   /* (2026-11-27, first Mac run: the game ran at 60 fps behind a black window) the Metal view of the Vulkan surface is a Cocoa
+         * view: made here, on the main thread; nvn_vk.c makes the surface on its layer (SDL_Vulkan_CreateSurface on the render
+         * thread made the view off the main thread, and nothing it drew reached the screen) */
+        SDL_MetalView mv = SDL_Metal_CreateView(w);
+        g_metal_layer = mv ? SDL_Metal_GetLayer(mv) : NULL;
+        if (!g_metal_layer) printf("display: SDL_Metal_CreateView failed (%s): the Vulkan surface is made by SDL instead\n", SDL_GetError());
+    }
+#endif
     menu_sdl_attach(w);
     g_hwnd = (HWND)w;
     plat_game_window = (HWND)w;
     InterlockedExchange(&g_ready, 1);
+#ifdef __APPLE__
+    return 0;                                         /* macOS: display_main_pump() (the main thread) runs the loop below */
+#endif
     for (;;) {
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, 8)) { while (SDL_PollEvent(&e)) {} }       /* the watch saw them; the keyboard state is current */
@@ -620,6 +641,21 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     }
     return 0;
 }
+#ifdef __APPLE__
+/* (2026-11-27, first Apple Silicon run: "display: SDL video cannot start: No available video device") macOS (Cocoa) gives
+ * windows and their events to the process's MAIN thread only: SDL refuses video on any other thread. So on macOS
+ * window_thread() is run by display_init() on the main thread (it opens the window and returns), and the main thread, while it
+ * waits for the game's thread (boot.c), calls this for the window's events, settings-menu input and mode changes. */
+void display_main_pump(void) {
+    SDL_Window *w = (SDL_Window *)g_hwnd;
+    if (!w) { Sleep(8); return; }
+    SDL_Event e;
+    if (SDL_WaitEventTimeout(&e, 8)) { while (SDL_PollEvent(&e)) {} }
+    plat_window_service();
+    window_mode_service(w);
+    menu_sdl_service();
+}
+#endif
 #endif
 /* Signals the guest's vsync event 60 times per second. */
 static DWORD WINAPI vsync_thread(LPVOID arg) {
@@ -734,7 +770,11 @@ void display_init(void) {
      * SSBU_TIMER_PERIOD=<ms> (default 1; 0 = leave the system default). */
     { const char *e = getenv("SSBU_TIMER_PERIOD"); int ms = e ? atoi(e) : 1; if (ms > 0) { MMRESULT r = timeBeginPeriod((UINT)ms); printf("display: system timer period %d ms requested (%s)%c", ms, r == TIMERR_NOERROR ? "ok" : "refused", 10); } }
     hitch_init();
+#ifdef __APPLE__
+    window_thread(NULL);                              /* macOS: on the main thread (see display_main_pump) */
+#else
     CreateThread(NULL, 0, window_thread, NULL, 0, NULL);
+#endif
     while (!g_ready) Sleep(1);
     nvn_gl_start(g_hwnd);
     speed_init();

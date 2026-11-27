@@ -435,6 +435,19 @@ static uint64_t ring_raw(const void *p, uint64_t n) {
     if (R.ring_pos + n > R.ring_size) { cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.gen++; R.ring_wraps++; }     /* everything that reads the ring has finished */
     uint64_t off = R.ring_pos;
     if (p) memcpy((uint8_t *)R.ring_mem.map + off, p, (size_t)n);
+#ifdef __APPLE__
+    {   /* (2026-11-27, first Mac run: about four frames in five were drawn stretched 4x from the left edge) a stage may read past
+         * the end of the range it was given: the vertex stage of the game's last full-screen draw tests the word right after its
+         * 64-byte buffer. In guest memory that word is 0. Metal checks no bounds, so the stage read what an earlier lap of the
+         * ring had left behind the copy and took its other path. The gap up to the next aligned offset is cleared.
+         * SSBU_MAC_RINGPAD=0: as before (test). */
+        static int pad = -1;
+        if (pad < 0) pad = !(getenv("SSBU_MAC_RINGPAD") && !atoi(getenv("SSBU_MAC_RINGPAD")));
+        uint64_t end = (off + n + RING_ALIGN - 1) & ~(uint64_t)(RING_ALIGN - 1);
+        if (end > R.ring_size) end = R.ring_size;
+        if (pad && end > off + n) memset((uint8_t *)R.ring_mem.map + off + n, 0, (size_t)(end - off - n));
+    }
+#endif
     R.ring_pos += n;
     return off;
 }
@@ -1006,7 +1019,19 @@ static VkSampler sampler_get(const SamplerParams *p) {
         else if (al) ci.borderColor = p->border_kind ? VK_BORDER_COLOR_INT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
         else {
             int uses = (p->ws & 7) == 5 || (p->wt & 7) == 5 || (p->wr & 7) == 5;
+#ifdef __APPLE__
+            /* (2026-11-27, first Mac run: the game stopped here at the start of a fight) Metal has only three border colours, so
+             * MoltenVK has no VK_EXT_custom_border_color. The nearest one: a depth-compare sampler reads only red (1 = lit):
+             * opaque white; a colour sampler with alpha 0 adds nothing when blended: transparent black. */
+            if (uses && !D.has_cbc) {
+                static LONG said;
+                ci.borderColor = p->cmode == 1 ? (p->border_kind ? VK_BORDER_COLOR_INT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE)
+                                               : (p->border_kind ? VK_BORDER_COLOR_INT_TRANSPARENT_BLACK : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK);
+                if (!InterlockedExchange(&said, 1)) printf("nvn_vk: border colour (1, 1, 1, 0) without VK_EXT_custom_border_color (MoltenVK): opaque white on depth-compare samplers, transparent black on the others\n");
+            }
+#else
             if (uses && !D.has_cbc) nvn_vk_missing("a sampler border colour (1, 1, 1, 0) on a GPU without VK_EXT_custom_border_color");
+#endif
             if (D.has_cbc) {
                 ci.borderColor = p->border_kind ? VK_BORDER_COLOR_INT_CUSTOM_EXT : VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
                 if (p->border_kind) { cb.customBorderColor.int32[0] = cb.customBorderColor.int32[1] = cb.customBorderColor.int32[2] = 1; }

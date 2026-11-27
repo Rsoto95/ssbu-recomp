@@ -29,7 +29,7 @@ ecomp_nro.py) gives
  * Environment: SSBU_UNWIND_LOG=1 prints every frame of every throw (the first 3 throws are always summarised). */
 #include <windows.h>
 #include <setjmp.h>
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)         /* macOS: <ucontext.h> needs _XOPEN_SOURCE, and only the Linux bail below uses it */
 #include <ucontext.h>
 #endif
 #include <intrin.h>

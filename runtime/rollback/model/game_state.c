@@ -50,6 +50,19 @@ void r1_read_retry_note(void) {}
 void r1_register_heap(void) { r1_on(); }
 void r1_region_reserved(uint64_t size) { (void)size; }
 void r1_find_heaps_early(void) {}
+/* (2026-11-27, first Mac build) symbols the shared runtime started to call after the macOS stubs were written; their real
+ * homes (rollback_controller.c, snapshot_ring.c, runahead.c, debug/ring_simulation.c) are not in the macOS build. */
+int g_ra_phase;                                        /* run-ahead pass: 0 = none */
+long long g_rgs_next;                                  /* ring simulation pass counter */
+int r1_net_on(void) { return 0; }                      /* no online rollback: nnhid.c keeps port 2 local */
+void r1_pad_id(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) { (void)id; (void)b; (void)lx; (void)ly; (void)rx; (void)ry; }
+const char *r1_addr_class(uint64_t a) { (void)a; return "no snapshot ring (macOS)"; }
+int rbg_frame_owed(void) { return 0; }
+int rbg_owns_pacing(void) { return 0; }                /* display.c paces as usual */
+int rbg_net_thread_may_run(void) { return 1; }         /* os_threads.c never holds a thread */
+int rbg_pad_synced(int id) { (void)id; return 0; }
+int rbg_score_slot(void) { return -1; }                /* menu.cpp: not in an online fight */
+void rbg_after_stop(void) {}
 #else
 #include <stdio.h>
 #include <stdlib.h>
