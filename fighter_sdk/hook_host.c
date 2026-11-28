@@ -213,12 +213,130 @@ static HkSite **hk_site_slot(uint64_t addr) {
 }
 
 /* first hook on this function: trampoline, site, and the 5-byte entry jump */
+#if defined(__APPLE__) && defined(__aarch64__)
+/* macOS on Apple Silicon (plan MAC5; 2026-11-27, for the rollback's hooks). The same four pieces in A64 code:
+ *   function entry:  ldr x16, #8; br x16; .quad site      (16 bytes = the four instructions that were there)
+ *   site:            ldr x16, #16; ldr x16, [x16]; br x16; nop; .quad &head
+ *   layer:           x16 = data; calls++; x1 = user; br fn                (x0 = the Ctx, untouched)
+ *   trampoline:      the four moved instructions; ldr x16, #lit; br x16 -> entry + 16; literals
+ * x16 / x17 are the two registers a call may change on its way to the callee (veneers), so an entry may lose them; the
+ * jump back into the function also changes x16, so an entry whose first four instructions WRITE x16 or x17 is refused.
+ * Moved as they are: everything that does not name its own address. ADRP / ADR become a literal load of the same value;
+ * B becomes a jump through x16; BL, the conditional branches and the literal loads are refused by name.
+ * THE CODE-SIGNING QUESTION, measured on macOS 26.5 (a test program and a library of its own): a page of a loaded
+ * library may be made writable as a private copy (mach_vm_protect with VM_PROT_COPY), changed, and made executable
+ * again; the ad-hoc signed process (no hardened runtime) goes on. Our own code lives in MAP_JIT memory, written with
+ * pthread_jit_write_protect_np(0). While the entry's page is being changed it is not executable for a moment: a thread
+ * that runs code of that page then faults, and hostrt.c's signal handler lets it try again (hk_patch_window). */
+#include <sys/mman.h>
+#include <pthread.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <libkern/OSCacheControl.h>
+static uint8_t *g_hkj;
+static size_t g_hkj_used, g_hkj_size;
+static volatile uintptr_t g_hk_win_lo, g_hk_win_hi;
+int hk_patch_window(void *addr) {                      /* hostrt.c crash_signal: a fault at an address of the page being patched: wait and run it again */
+    uintptr_t a = (uintptr_t)addr, lo = g_hk_win_lo, hi = g_hk_win_hi;
+    if (!hi || a < lo || a >= hi) return 0;
+    usleep(100);
+    return 1;
+}
+static uint8_t *hk_jit(size_t bytes) {                 /* lock held */
+    bytes = (bytes + 15) & ~(size_t)15;
+    if (!g_hkj || g_hkj_used + bytes > g_hkj_size) {
+        void *p = mmap(NULL, 0x40000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+        if (p == MAP_FAILED) return NULL;
+        g_hkj = p; g_hkj_used = 0; g_hkj_size = 0x40000;
+    }
+    uint8_t *r = g_hkj + g_hkj_used;
+    g_hkj_used += bytes;
+    return r;
+}
+static void hk_jit_write(uint8_t *dst, const void *src, size_t n) {
+    pthread_jit_write_protect_np(0);
+    memcpy(dst, src, n);
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(dst, n);
+}
+static int hk_a64_writes_ip(uint32_t in) { unsigned rd = in & 31, rt2 = in >> 10 & 31; return rd == 16 || rd == 17 || (((in & 0x3a000000u) == 0x28000000u) && (rt2 == 16 || rt2 == 17)); }
 static HkSite *hk_site_make(uint64_t addr, uint8_t *target) {
-#if defined(__aarch64__)                               /* macOS on Apple Silicon: the entry jump and the moved bytes are x86-64; an arm64 form and the code-signing question are plan MAC5 */
-    snprintf(g_hk_error, sizeof g_hk_error, "function at %llx: the hook table patches x86-64 code only (arm64: not yet)", (unsigned long long)addr);
-    (void)target;
-    return NULL;
-#endif
+    uint32_t in[4], code[16], nc = 0;
+    uint64_t lit[6]; int lit_at[6], nl = 0, thunk = 0;
+    memcpy(in, target, 16);
+    /* The entry the lifter gives a function is two instructions: `mov x1, #0; b u_<address>` (u_ is the body; x1 = the
+     * guest address to resume at after an unwind, 0 = from the start). There is no room for the jump there, so the BODY's
+     * entry is patched, and its site lets a resume (x1 != 0) run the original at once: only a call from the start is hooked. */
+    if (in[0] == 0xd2800001u && (in[1] & 0xfc000000u) == 0x14000000u) {
+        int64_t imm = (int64_t)(in[1] & 0x03ffffffu); if (imm & (1ll << 25)) imm -= 1ll << 26;
+        target = target + 4 + imm * 4; thunk = 1;
+        memcpy(in, target, 16);
+        code[nc++] = 0xd2800001u;                      /* the original, called from the start: x1 = 0 as the entry sets it */
+    }
+    for (int i = 0; i < 4; i++) {
+        uint32_t w = in[i];
+        uint64_t pc = (uint64_t)(uintptr_t)target + 4u * (unsigned)i;
+        const char *why = NULL;
+        if (w == 0xd65f03c0u || (i < 3 && (w & 0xfc000000u) == 0x14000000u)) why = "the function is shorter than the 16 bytes of the entry jump";
+        else if (hk_a64_writes_ip(w)) why = "an entry instruction writes x16 / x17";
+        else if ((w & 0x9f000000u) == 0x90000000u || (w & 0x9f000000u) == 0x10000000u) {      /* ADRP / ADR: the same value from a literal */
+            int64_t imm = (int64_t)(((uint64_t)(w >> 5 & 0x7ffff) << 2) | (w >> 29 & 3));
+            if (imm & (1ll << 20)) imm -= 1ll << 21;
+            lit[nl] = (w & 0x80000000u) ? (pc & ~0xfffull) + (uint64_t)(imm * 4096) : pc + (uint64_t)imm;
+            lit_at[nl++] = (int)nc; code[nc++] = 0x58000000u | (w & 31);
+            continue;
+        } else if ((w & 0xfc000000u) == 0x14000000u) {                                          /* B: through x16 */
+            int64_t imm = (int64_t)(w & 0x03ffffffu); if (imm & (1ll << 25)) imm -= 1ll << 26;
+            lit[nl] = pc + (uint64_t)(imm * 4);
+            lit_at[nl++] = (int)nc; code[nc++] = 0x58000010u; code[nc++] = 0xd61f0200u;
+            continue;
+        } else if ((w & 0xfc000000u) == 0x94000000u) why = "a call (bl) among the entry instructions";
+        else if ((w & 0xff000010u) == 0x54000000u || (w & 0x7e000000u) == 0x34000000u || (w & 0x7e000000u) == 0x36000000u) why = "a conditional branch among the entry instructions";
+        else if ((w & 0x3b000000u) == 0x18000000u) why = "a literal load among the entry instructions";
+        if (why) { snprintf(g_hk_error, sizeof g_hk_error, "function at %llx cannot be hooked: %s (%08x %08x %08x %08x)", (unsigned long long)addr, why, in[0], in[1], in[2], in[3]); return NULL; }
+        code[nc++] = w;
+    }
+    lit[nl] = (uint64_t)(uintptr_t)target + 16;        /* the way back */
+    lit_at[nl++] = (int)nc; code[nc++] = 0x58000010u; code[nc++] = 0xd61f0200u;
+    if (nc & 1) code[nc++] = 0xd503201fu;              /* nop: the literals on 8 bytes */
+    uint64_t *head = calloc(1, 8);
+    size_t tramp_bytes = nc * 4 + (size_t)nl * 8;
+    uint8_t *mem = head ? hk_jit(24 + tramp_bytes) : NULL;
+    if (!mem) { free(head); snprintf(g_hk_error, sizeof g_hk_error, "no executable memory for the hook of %llx", (unsigned long long)addr); return NULL; }
+    uint8_t buf[24 + 16 * 4 + 6 * 8];                  /* (code[]: at most 1 + 4 x 2 + 2 + 1 words) */
+    uint32_t site[4] = {0x58000090u, 0xf9400210u, 0xd61f0200u, 0xd503201fu};      /* ldr x16, #16; ldr x16, [x16]; br x16; nop */
+    if (thunk) { site[0] = 0xb50000e1u; site[1] = 0x58000070u; site[2] = 0xf9400210u; site[3] = 0xd61f0200u; }      /* cbnz x1, the moved instructions (+28); ldr x16, #12; ldr x16, [x16]; br x16 */
+    uint64_t hp = (uint64_t)(uintptr_t)head;
+    memcpy(buf, site, 16); memcpy(buf + 16, &hp, 8);
+    for (int i = 0; i < nl; i++) {                     /* each literal load: the distance to its literal */
+        uint32_t off = (nc - (uint32_t)lit_at[i]) * 4 + (uint32_t)i * 8;
+        code[lit_at[i]] |= (off / 4) << 5;
+    }
+    memcpy(buf + 24, code, nc * 4); memcpy(buf + 24 + nc * 4, lit, (size_t)nl * 8);
+    hk_jit_write(mem, buf, 24 + tramp_bytes);
+    HkSite *s = calloc(1, sizeof *s);
+    s->addr = addr; s->target = target; s->mem = mem; s->head = (uint8_t *)head; s->moved = 16;
+    memcpy(s->saved, target, 8);
+    s->tramp = (ImportFn)(void *)(mem + 24);
+    *head = (uint64_t)(uintptr_t)s->tramp;             /* no layer yet: the site runs the original */
+    uint32_t patch[4] = {0x58000050u, 0xd61f0200u, 0, 0};      /* ldr x16, #8; br x16; .quad site */
+    uint64_t sp_ = (uint64_t)(uintptr_t)mem;
+    memcpy(&patch[2], &sp_, 8);
+    uintptr_t lo = (uintptr_t)target & ~(uintptr_t)0x3fff, hi = ((uintptr_t)target + 16 + 0x3fff) & ~(uintptr_t)0x3fff;
+    g_hk_win_lo = lo; g_hk_win_hi = hi;
+    if (mach_vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
+        g_hk_win_hi = 0;
+        snprintf(g_hk_error, sizeof g_hk_error, "cannot write the code page of %llx", (unsigned long long)addr); free(s); free(head); return NULL;
+    }
+    memcpy(target, patch, 16);
+    mach_vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+    sys_icache_invalidate(target, 16);
+    g_hk_win_hi = 0;
+    *hk_site_slot(addr) = s;
+    return s;
+}
+#else
+static HkSite *hk_site_make(uint64_t addr, uint8_t *target) {
     const char *why = "";
     uint8_t dry[64], *data = NULL;
     int w = 0, n = hk_move(target, dry, &w, &why, 1);
@@ -249,6 +367,7 @@ static HkSite *hk_site_make(uint64_t addr, uint8_t *target) {
     *hk_site_slot(addr) = s;
     return s;
 }
+#endif
 
 static int hk_layer_new(void) {
     if (g_hk_layers >= HK_MAX_LAYERS) return 0;
@@ -263,11 +382,24 @@ static int hk_attach(int id, uint64_t addr) {
     if (!fn) { snprintf(g_hk_error, sizeof g_hk_error, "%llx is not the entry of a lifted function (of a loaded module or of main)", (unsigned long long)addr); return 0; }
     HkSite *s = *hk_site_slot(addr);
     if (!s && !(s = hk_site_make(addr, (uint8_t *)(void *)fn))) return 0;
+#if defined(__APPLE__) && defined(__aarch64__)
+    uint8_t *d = calloc(1, 24), *m = d ? hk_jit(40) : NULL;      /* the data words are ordinary memory: written at every call, and MAP_JIT memory is not writable while it runs */
+#else
     uint8_t *d = NULL, *m = hk_alloc(s->target, HK_LAYER_BYTES, 24, &d);
+#endif
     if (!m) { snprintf(g_hk_error, sizeof g_hk_error, "no executable memory near the function at %llx", (unsigned long long)addr); return 0; }
     uint64_t head; memcpy(&head, s->head, 8);
     l->site = s; l->mem = m; l->data = d; l->addr = addr; l->orig = (ImportFn)(void *)(uintptr_t)head;
     /* data: fn +0, user +8, calls +16.  code: +0 inc qword [calls]; +7 mov rdx,[user]; +14 jmp [fn] */
+#if defined(__APPLE__) && defined(__aarch64__)
+    {   /* ldr x16, #32; ldr x17, [x16, #16]; add x17, x17, #1; str x17, [x16, #16]; ldr x1, [x16, #8]; ldr x16, [x16]; br x16; nop; .quad data */
+        uint32_t lc[10] = {0x58000110u, 0xf9400a11u, 0x91000631u, 0xf9000a11u, 0xf9400601u, 0xf9400210u, 0xd61f0200u, 0xd503201fu, 0, 0};
+        uint64_t dp = (uint64_t)(uintptr_t)d, f = (uint64_t)(uintptr_t)(void *)l->repl, u = (uint64_t)(uintptr_t)l->user;
+        memcpy(&lc[8], &dp, 8);
+        memcpy(d, &f, 8); memcpy(d + 8, &u, 8);
+        hk_jit_write(m, lc, sizeof lc);
+    }
+#else
 #ifdef _WIN32
     static const uint8_t code[24] = {0x48, 0xFF, 0x05, 0, 0, 0, 0,  0x48, 0x8B, 0x15, 0, 0, 0, 0,  0xFF, 0x25, 0, 0, 0, 0,  0xCC, 0xCC, 0xCC, 0xCC};
 #else       /* Linux build: the second argument (user) goes in rsi (System V), not rdx: +7 is mov rsi,[user] */
@@ -278,6 +410,7 @@ static int hk_attach(int id, uint64_t addr) {
     memcpy(m + 3, &r1, 4); memcpy(m + 10, &r2, 4); memcpy(m + 16, &r3, 4);
     uint64_t f = (uint64_t)(uintptr_t)(void *)l->repl, u = (uint64_t)(uintptr_t)l->user, z = 0;
     memcpy(d, &f, 8); memcpy(d + 8, &u, 8); memcpy(d + 16, &z, 8);
+#endif
     if (l->orig_out) *l->orig_out = l->orig;
     l->state = HK_ON;
     InterlockedExchange64((volatile LONG64 *)s->head, (LONG64)(uintptr_t)m);       /* from here on the function runs the replacement */

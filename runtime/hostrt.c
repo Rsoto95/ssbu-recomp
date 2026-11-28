@@ -1224,6 +1224,10 @@ static void crash_signal(int sig, siginfo_t *si, void *uc) {
         install_crash_handler();                    /* SA_RESETHAND took the handler away on entry */
         return;
     }
+#if defined(__APPLE__) && defined(__aarch64__)
+    { int hk_patch_window(void *addr);            /* fighter_sdk/hook_host.c: the code page of a hook being installed is not executable for a moment */
+      if ((sig == SIGSEGV || sig == SIGBUS) && hk_patch_window(si->si_addr)) { install_crash_handler(); return; } }
+#endif
 #if defined(__linux__) || defined(__APPLE__)
     if ((sig == SIGSEGV || sig == SIGBUS) && rb_fault_try_absorb(u, si->si_addr)) {   /* a leaf read / plain move in the lifted code during a fight */
         install_crash_handler();
