@@ -1078,7 +1078,271 @@ typedef struct {
 static void nvk_vi_pipe(const void *key, VkDynamicState *dyn, VkGraphicsPipelineCreateInfo *gi, NvkVi *s);
 static int nvk_vl_rec_ok(const void *key);         /* a key of the pipeline list whose layout is known (else it is not prewarmed) */
 #define NVK_VI_PIPE(k, dyn, gi) NvkVi nvk_vi_; nvk_vi_pipe(k, dyn, gi, &nvk_vi_);
+#ifdef __APPLE__
+/* macOS, 2026-11-27 (the guessed pipeline keys and the pipeline cache: the code is below the include; nvn_vk_m4.c only
+ * names these on lines it already had, as PKEY_VI above: its WD_SLEEP uses __LINE__). Pointers are untyped here because
+ * PKey and VStage are defined inside nvn_vk_m4.c. */
+static void mg_note(const void *key, void *vs, void *fs);
+static int mg_enabled(void);
+static void mg_start(void);
+static void mg_guess(void *vs, void *fs, int sshade);
+static void mg_report(void);
+static void mg_stop(void);
+static int nvk_mac_pcache(void);
+static LONG64 g_mg_failed;
+#define NVK_PIPE_CACHE (nvk_mac_pcache() ? g_pcache : VK_NULL_HANDLE)
+#define NVK_KEY_USED(p, k) if (!(p)->used && mg_enabled()) mg_note(k, (p)->vs, (p)->fs);
+#define NVK_GUESS(vs, fs, j) if (!(j)->prep && !g_offline) mg_guess(vs, fs, (j)->sshade);
+#define NVK_GUESS_START() mg_start();
+#define NVK_GUESS_REPORT() mg_report();
+#define NVK_GUESS_STOP() mg_stop();
+/* a guessed key the driver does not take: no pipeline; a draw that needs this key makes it as usual (and stops there if it fails again) */
+#define NVK_GUESS_REFUSED(r, p, t0) if ((r) != VK_SUCCESS && (p)->predicted) { LARGE_INTEGER fq_; InterlockedIncrement64(&g_mg_failed); EnterCriticalSection(&g_sh_lock); (p)->predicted = 0; (p)->state = 0; \
+    WakeAllConditionVariable(&g_sh_cv); LeaveCriticalSection(&g_sh_lock); QueryPerformanceFrequency(&fq_); return (double)(tk() - (t0)) * 1000.0 / (double)fq_.QuadPart; }
+#else
+#define NVK_PIPE_CACHE g_pcache
+#define NVK_KEY_USED(p, k)
+#define NVK_GUESS(vs, fs, j)
+#define NVK_GUESS_START()
+#define NVK_GUESS_REPORT()
+#define NVK_GUESS_STOP()
+#define NVK_GUESS_REFUSED(r, p, t0)
+#endif
 #include "nvn_vk_m4.c"                             /* session 4: stages, pipelines, workers (M4) */
+#ifdef __APPLE__
+/* macOS (2026-11-27): whole pipelines are made WITHOUT the shared VkPipelineCache. MoltenVK keeps a pipeline cache's lock
+ * for the whole compilation of a shader, so the eight workers compiled one at a time. MEASURED on the scripted battle:
+ * 3,200 guessed pipelines took 2,172 s of worker time with the cache and 457 s without it; the 1,070 pipelines of
+ * pipes.bin are made at start in 4.1 s instead of 16.4 s. What is compiled stays in Metal's own cache on disk, which is
+ * what makes the next run fast. SSBU_MAC_PCACHE=1: with the cache, as before. */
+static int nvk_mac_pcache(void) { static int on = -1; if (on < 0) on = getenv("SSBU_MAC_PCACHE") && atoi(getenv("SSBU_MAC_PCACHE")); return on; }
+/* macOS (2026-11-27, the first fights on a Mac: 25 to 50 ms a frame went to pipelines made at their draw). MoltenVK has no
+ * pipeline libraries and no dynamic vertex input, so a pipeline cannot be made before its draw: its key holds the vertex
+ * layout and the blend state, which only the draw knows. MEASURED (scripted battle, 66 pipelines made at a draw): both
+ * stages new to Metal 205 ms, only the vertex stage new 103 ms, only the fragment stage new 42 ms, both compiled before
+ * for another key 6 ms: the time is the compilation of each STAGE, and Metal keeps it.
+ * So when the game hands a program over, pipelines of the pair are made with GUESSED keys: the likeliest one by the
+ * worker that has the program (the workers' queue holds the caller of nvnProgramSetShaders at a loading screen, which is
+ * what gives the compilation its time: with all of it on threads that hold nobody, the same battle had 18 s of holds
+ * instead of 3), the others afterwards by two threads of ours (mg_main), which hold nobody. A key is a vertex layout and
+ * a state (targets, blend, masks):
+ *   - layout: the ones this vertex code was drawn with (pipes.bin of earlier runs, the draws of this run); when there is
+ *     none, the most used layout that supplies the attributes the stage reads, with integer attributes where it has them;
+ *   - state: the ones this fragment code was drawn with, most used first, then the most used of all.
+ * Up to g_mg_keys keys a pair: the first compiles the two stages, the others cost a few ms each. A right guess is the
+ * draw's pipeline; a wrong one has compiled the stages. A pair pipes.bin lists is not guessed (its keys are made at
+ * start). SSBU_MAC_GUESS=0: off; SSBU_MAC_GUESS=<n>: n keys a pair.
+ * MEASURED, the same scripted battle from the same caches (holds in the fight): no guess 15.3 s, one key 8.4 s, three
+ * keys 12.4 s (more keys were right, 36 against 3, but our threads were still compiling while the fight ran): ONE key
+ * is the default. With graphics.ini shader_wait = skip on top: 10 ms of holds, 3,784 draws left out over 213 frames.
+ * On an earlier, lighter battle: no guess 8.5 to 16.0 s, one key 2.9 to 3.1 s. */
+#define MG_KEYS_MAX 6
+typedef struct { PKey k; int uses; uint32_t supplied, ints, sints; } MacTmpl;
+typedef struct { uint64_t vs_h, fs_h; int tmpl, next_vs, next_fs; } MacUse;      /* a key a pair was drawn with; chains by vertex code and by fragment code */
+typedef struct MacJob { VStage *vs, *fs; int sshade; struct MacJob *next; } MacJob;
+static MacTmpl *g_mg;
+static MacUse *g_mguse;
+static int g_mg_n, g_mg_cap, g_mguse_n, g_mguse_cap, g_mg_on = -1, g_mg_keys = 1;
+static int g_mguse_vs[4096], g_mguse_fs[4096];           /* 1 + index of the newest use, by hash */
+static uint64_t *g_mg_hist;                        /* pairs of pipes.bin: open addressing, 0 = empty */
+static uint32_t g_mg_hist_cap;
+static LONG64 g_mg_made, g_mg_pairs, g_mg_known, g_mg_none, g_mg_tk;      /* g_mg_failed: above the include */
+static CRITICAL_SECTION g_mgq_lock;
+static CONDITION_VARIABLE g_mgq_cv;
+static MacJob *g_mgq;                              /* a stack: the program handed over last is the one a draw needs first */
+static HANDLE g_mg_thread[2];
+static int g_mg_nthread, g_mg_quit;
+static uint64_t mg_pair(uint64_t vs_h, uint64_t fs_h) { uint64_t x = vs_h ^ (fs_h << 31 | fs_h >> 33) ^ 0x9E3779B97F4A7C15ULL; return x ? x : 1; }
+static unsigned mg_h12(uint64_t h) { return (unsigned)((h * 0x9E3779B97F4A7C15ULL) >> 52); }
+static int mg_fmt_class(uint32_t f) {              /* 0 float (or normalised, scaled), 1 unsigned integer, 2 signed integer */
+    switch (f) {
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8_UINT: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_B8G8R8A8_UINT: case VK_FORMAT_A8B8G8R8_UINT_PACK32:
+    case VK_FORMAT_A2R10G10B10_UINT_PACK32: case VK_FORMAT_A2B10G10R10_UINT_PACK32: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16_UINT:
+    case VK_FORMAT_R16G16B16A16_UINT: case VK_FORMAT_R32_UINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32B32_UINT: case VK_FORMAT_R32G32B32A32_UINT: return 1;
+    case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8B8_SINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_B8G8R8A8_SINT: case VK_FORMAT_A8B8G8R8_SINT_PACK32:
+    case VK_FORMAT_A2R10G10B10_SINT_PACK32: case VK_FORMAT_A2B10G10R10_SINT_PACK32: case VK_FORMAT_R16_SINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16B16_SINT:
+    case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32B32_SINT: case VK_FORMAT_R32G32B32A32_SINT: return 2;
+    default: return 0;
+    }
+}
+/* g_sh_lock held (or start, one thread): a key a draw used, and (hashes not 0) the stage variants it was used with */
+static void mg_note_h(const PKey *key, uint64_t vs_h, uint64_t fs_h) {
+    PKey t = *key;
+    int ti = -1;
+    t.vs = t.fs = 0; t.sshade = 0;
+    for (int i = 0; i < g_mg_n; i++) if (!memcmp(&g_mg[i].k, &t, sizeof t)) { g_mg[i].uses++; ti = i; break; }
+    if (ti < 0) {
+        if (g_mg_n == g_mg_cap) { int nc = g_mg_cap ? g_mg_cap * 2 : 256; MacTmpl *n = realloc(g_mg, (size_t)nc * sizeof *n); if (!n) return; g_mg = n; g_mg_cap = nc; }
+        MacTmpl *m = &g_mg[ti = g_mg_n++];
+        const NvkVl *l = &t.vi;
+        m->k = t; m->uses = 1; m->supplied = m->ints = m->sints = 0;
+        for (uint32_t a = 0; a < l->na && a < 16; a++) {
+            uint32_t b = l->bind[a], loc = l->loc[a] & 15, f = l->fmt[a];
+            int c = mg_fmt_class(f);
+            int constant = b + 1 == l->nb && (l->rate >> b & 1) && l->div[b] == 1 && (f == VK_FORMAT_R32G32B32A32_SFLOAT || f == VK_FORMAT_R32G32B32A32_UINT || f == VK_FORMAT_R32G32B32A32_SINT) && (l->off[a] == 0 || l->off[a] == 16);
+            if (!constant) m->supplied |= 1u << loc;
+            if (c) m->ints |= 1u << loc;
+            if (c == 2) m->sints |= 1u << loc;
+        }
+    }
+    if (!vs_h) return;
+    if (g_mguse_n == g_mguse_cap) { int nc = g_mguse_cap ? g_mguse_cap * 2 : 2048; MacUse *n = realloc(g_mguse, (size_t)nc * sizeof *n); if (!n) return; g_mguse = n; g_mguse_cap = nc; }
+    MacUse *u = &g_mguse[g_mguse_n];
+    u->vs_h = vs_h; u->fs_h = fs_h; u->tmpl = ti;
+    u->next_vs = g_mguse_vs[mg_h12(vs_h)]; g_mguse_vs[mg_h12(vs_h)] = g_mguse_n + 1;
+    u->next_fs = g_mguse_fs[mg_h12(fs_h)]; g_mguse_fs[mg_h12(fs_h)] = g_mguse_n + 1;
+    g_mguse_n++;
+}
+static void mg_note(const void *key, void *vs, void *fs) { mg_note_h(key, ((VStage *)vs)->h, fs ? ((VStage *)fs)->h : 0); }
+static int mg_enabled(void) {
+    if (g_mg_on < 0) {
+        const char *e = getenv("SSBU_MAC_GUESS");
+        g_mg_on = !D.has_gpl && !D.has_vids && !(e && !atoi(e));
+        if (e && atoi(e) > 0) g_mg_keys = atoi(e) < MG_KEYS_MAX ? atoi(e) : MG_KEYS_MAX;
+    }
+    return g_mg_on;
+}
+static void mg_start(void) {                       /* start, before the workers: the keys and the pairs of pipes.bin */
+    if (!mg_enabled()) return;
+    g_mg_hist_cap = 1024; while (g_mg_hist_cap < (uint32_t)g_pw_n * 4u) g_mg_hist_cap *= 2;
+    g_mg_hist = calloc(g_mg_hist_cap, sizeof *g_mg_hist);
+    for (int i = 0; i < g_pw_n; i++) {
+        const PipeRec *r = &g_pw_rec[i];
+        if (r->compute) continue;
+        mg_note_h(&r->k, r->vs_h, r->fs_h);
+        if (g_mg_hist) { uint64_t x = mg_pair(r->vs_h, r->fs_h); uint32_t h = (uint32_t)(x * 0x9E3779B97F4A7C15ULL >> 40) & (g_mg_hist_cap - 1); while (g_mg_hist[h] && g_mg_hist[h] != x) h = (h + 1) & (g_mg_hist_cap - 1); g_mg_hist[h] = x; }
+    }
+    printf("nvn_vk: macOS: stage pairs are compiled when the game hands them over, with up to %d guessed pipeline keys each (%d keys known from pipes.bin; SSBU_MAC_GUESS=0: off)\n", g_mg_keys, g_mg_n);
+}
+/* g_sh_lock held: up to max keys for the pair, the likeliest first. */
+static int mg_keys(VStage *vs, VStage *fs, int sshade, PKey *out, int max) {
+    int lay[2], nlay = 0, st[MG_KEYS_MAX], nst = 0, n = 0;
+    uint32_t want = vs->in_attr & 0xffffu, dep = vs->dep & 0xffffu;
+#define MG_FITS(m) (!((((m)->ints ^ vs->key[0]) | ((m)->sints ^ vs->key[1])) & dep))      /* integer attributes where the stage reads them as integers, and only there */
+    for (int i = g_mguse_vs[mg_h12(vs->h)]; i && nlay < 2; i = g_mguse[i - 1].next_vs) {            /* layouts this vertex code was drawn with */
+        const MacUse *u = &g_mguse[i - 1];
+        int dup = 0;
+        if (u->vs_h != vs->h || !MG_FITS(&g_mg[u->tmpl])) continue;
+        for (int j = 0; j < nlay; j++) if (!memcmp(&g_mg[lay[j]].k.vi, &g_mg[u->tmpl].k.vi, sizeof(NvkVl))) dup = 1;
+        if (!dup) lay[nlay++] = u->tmpl;
+    }
+    if (!nlay) {                                   /* never drawn: the most used layout that supplies what the stage reads */
+        long long bs = -1;
+        for (int i = 0; i < g_mg_n; i++) {
+            const MacTmpl *m = &g_mg[i];
+            if (!MG_FITS(m)) continue;
+            long long sc = (m->supplied == want ? 1ll << 40 : 0) + ((m->supplied & want) == want ? 1ll << 36 : 0) + m->uses;
+            if (sc > bs) { bs = sc; lay[0] = i; nlay = 1; }
+        }
+    }
+#undef MG_FITS
+    if (!nlay) return 0;
+    int counts[MG_KEYS_MAX];
+    if (fs) for (int i = g_mguse_fs[mg_h12(fs->h)]; i; i = g_mguse[i - 1].next_fs) {                 /* states this fragment code was drawn with, by how often */
+        const MacUse *u = &g_mguse[i - 1];
+        int j;
+        if (u->fs_h != fs->h || !g_mg[u->tmpl].k.ncolor) continue;
+        for (j = 0; j < nst; j++) if (!memcmp(&g_mg[st[j]].k, &g_mg[u->tmpl].k, offsetof(PKey, vi))) { counts[j]++; break; }
+        if (j == nst && nst < MG_KEYS_MAX) { st[nst] = u->tmpl; counts[nst++] = 1; }
+    }
+    for (int i = 1; i < nst; i++) for (int j = i; j > 0 && counts[j] > counts[j - 1]; j--) { int a = st[j], c = counts[j]; st[j] = st[j - 1]; counts[j] = counts[j - 1]; st[j - 1] = a; counts[j - 1] = c; }
+    while (nst < max && nst < MG_KEYS_MAX) {       /* then the most used states of all (a program without a fragment stage: depth-only passes) */
+        int best = -1;
+        for (int i = 0; i < g_mg_n; i++) {
+            int dup = 0;
+            if ((fs != NULL) != (g_mg[i].k.ncolor != 0)) continue;
+            for (int j = 0; j < nst; j++) if (!memcmp(&g_mg[st[j]].k, &g_mg[i].k, offsetof(PKey, vi))) dup = 1;
+            if (!dup && (best < 0 || g_mg[i].uses > g_mg[best].uses)) best = i;
+        }
+        if (best < 0) break;
+        st[nst++] = best;
+    }
+    for (int s = 0; s < nst && n < max; s++) for (int l = 0; l < nlay && n < max; l++) {
+        if (l && s) continue;                      /* the second layout only with the likeliest state */
+        PKey k = g_mg[st[s]].k;
+        k.vi = g_mg[lay[l]].k.vi;
+        k.vs = vs->id; k.fs = fs ? fs->id : 0; k.sshade = fs ? (uint8_t)sshade : 0;
+        out[n++] = k;
+    }
+    return n;
+}
+static void mg_later(VStage *vs, VStage *fs, int sshade);
+/* No lock held. first = 1 (a worker, job_prog): the likeliest key only: it compiles the two stages, and the worker's queue
+ * holds the game at a loading screen until that is done; the other keys of the pair go to our threads (mg_later).
+ * first = 0 (a thread of ours): the keys that are still missing; they cost a few ms each and hold nobody. */
+static void mg_pair_do(VStage *vs, VStage *fs, int sshade, int first) {
+    PKey keys[MG_KEYS_MAX];
+    Pipe *todo[MG_KEYS_MAX];
+    int n, nt = 0;
+    EnterCriticalSection(&g_sh_lock);
+    PairRec *pr = pair_get(vs, fs);
+    if (first && pr->npred) { LeaveCriticalSection(&g_sh_lock); return; }
+    pr->npred = 1;
+    n = mg_keys(vs, fs, sshade, keys, first ? 1 : g_mg_keys);
+    for (int i = 0; i < n; i++) {
+        uint64_t h = fnv(0xcbf29ce484222325ULL, &keys[i], sizeof keys[i]);
+        if (pipe_find(&keys[i], h)) continue;
+        todo[nt] = pipe_new(&keys[i], vs, fs, h, 1);
+        todo[nt++]->predicted = 1;
+    }
+    LeaveCriticalSection(&g_sh_lock);
+    if (!n) { if (first) InterlockedIncrement64(&g_mg_none); return; }
+    LONG64 t0 = tk();
+    for (int i = 0; i < nt; i++) { pipe_build(todo[i]); InterlockedIncrement64(&g_mg_made); }
+    InterlockedExchangeAdd64(&g_mg_tk, tk() - t0);
+    if (first) { InterlockedIncrement64(&g_mg_pairs); if (g_mg_keys > 1) mg_later(vs, fs, sshade); }
+}
+static DWORD WINAPI mg_main(LPVOID arg) {
+    (void)arg;
+    for (;;) {
+        EnterCriticalSection(&g_mgq_lock);
+        while (!g_mgq && !g_mg_quit) SleepConditionVariableCS(&g_mgq_cv, &g_mgq_lock, INFINITE);
+        MacJob *j = g_mg_quit ? NULL : g_mgq;
+        if (j) g_mgq = j->next;
+        LeaveCriticalSection(&g_mgq_lock);
+        if (!j) return 0;
+        mg_pair_do(j->vs, j->fs, j->sshade, 0);
+        free(j);
+    }
+}
+static void mg_guess(void *vs_, void *fs_, int sshade) {      /* a worker (job_prog), no lock held */
+    VStage *vs = vs_, *fs = fs_;
+    if (!mg_enabled() || !vs->ok || (fs && !fs->ok)) return;
+    if (g_mg_hist) { uint64_t x = mg_pair(vs->h, fs ? fs->h : 0); uint32_t h = (uint32_t)(x * 0x9E3779B97F4A7C15ULL >> 40) & (g_mg_hist_cap - 1); while (g_mg_hist[h] && g_mg_hist[h] != x) h = (h + 1) & (g_mg_hist_cap - 1); if (g_mg_hist[h]) { InterlockedIncrement64(&g_mg_known); return; } }
+    mg_pair_do(vs, fs, sshade, 1);
+}
+static void mg_later(VStage *vs, VStage *fs, int sshade) {      /* the pair's other keys: to our threads (two: the work is small and must not take the cores from the game) */
+    static LONG init;
+    EnterCriticalSection(&g_sh_lock);              /* the first call starts the threads (g_sh_lock: one starter) */
+    if (!init) {
+        init = 1;
+        InitializeCriticalSection(&g_mgq_lock); InitializeConditionVariable(&g_mgq_cv);
+        for (int i = 0; i < 2; i++) g_mg_thread[g_mg_nthread++] = CreateThread(NULL, 0, mg_main, NULL, 0, NULL);
+    }
+    LeaveCriticalSection(&g_sh_lock);
+    MacJob *j = calloc(1, sizeof *j);
+    if (!j) return;
+    j->vs = vs; j->fs = fs; j->sshade = sshade;
+    EnterCriticalSection(&g_mgq_lock);
+    j->next = g_mgq; g_mgq = j;
+    WakeConditionVariable(&g_mgq_cv);
+    LeaveCriticalSection(&g_mgq_lock);
+}
+static void mg_stop(void) {                        /* exit, before the device goes: no pipeline of ours in the making */
+    if (!g_mg_nthread) return;
+    EnterCriticalSection(&g_mgq_lock);
+    g_mg_quit = 1;
+    WakeAllConditionVariable(&g_mgq_cv);
+    LeaveCriticalSection(&g_mgq_lock);
+    WaitForMultipleObjects((DWORD)g_mg_nthread, g_mg_thread, TRUE, 60000);
+    for (int i = 0; i < g_mg_nthread; i++) CloseHandle(g_mg_thread[i]);
+    g_mg_nthread = 0;
+}
+static void mg_report(void) {
+    if (mg_enabled()) { LARGE_INTEGER zq; QueryPerformanceFrequency(&zq); printf("nvn_vk_m4: macOS guessed keys: %lld pipelines of %lld stage pairs made after the hand-over of their program (%.1f s of our %d threads), %lld of them were the key a draw used; %lld pairs left to pipes.bin, %lld without a key that fits, %lld the driver refused; %d keys and %d uses known\n",
+                               (long long)g_mg_made, (long long)g_mg_pairs, (double)g_mg_tk / (double)zq.QuadPart, g_mg_nthread, (long long)g_pred_used, (long long)g_mg_known, (long long)g_mg_none, (long long)g_mg_failed, g_mg_n, g_mguse_n); }
+}
+#endif
 #ifndef __APPLE__
 /* The layout table: 8192 slots, open addressing by number. Filled only by the render thread (vi_key) and at start
  * (nvk_vl_load); the workers read it (nvk_vi_pipe): a layout is written before its number, and a number reaches a worker

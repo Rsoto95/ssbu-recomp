@@ -177,7 +177,75 @@ static void precise_wait_until(LONGLONG target, HANDLE timer) {
     if (due.QuadPart < 0) { if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, 100); else Sleep((DWORD)(left * 1000 / g_freq.QuadPart)); }
     for (QueryPerformanceCounter(&now); now.QuadPart < target; QueryPerformanceCounter(&now)) YieldProcessor();
 }
-#ifndef _WIN32
+#ifdef __APPLE__
+/* macOS (2026-11-27, the owner on a MacBook Pro's 120 Hz screen: "un stutter minusculo ... creo que son los hz"): the game
+ * ran on our own 60.000 Hz clock, which drifts against the screen's refresh, so every so often a frame stayed on screen
+ * one refresh more or less than the others. The vblank source here is CoreVideo's display link: it calls back once per
+ * refresh of the screen. What it feeds is what the D3DKMT thread below feeds on Windows (g_vb_count, g_vb_qpc,
+ * g_vb_period), so the display lock and the "what the screen got" figures work as they do there.
+ * CoreVideo is loaded at run time (dlopen): no header of it here and no change to how the build links. Its callback
+ * runs on a thread of CoreVideo's. SSBU_MAC_VBLANK=0: no vblank source, our own clock as before. */
+#include <dlfcn.h>
+#include <mach/mach_time.h>
+static int mac_vblank(void *link, const void *now_ts, const void *out_ts, uint64_t flags_in, uint64_t *flags_out, void *ctx) {
+    static LONGLONG prev, first[24];
+    static int nfirst;
+    LARGE_INTEGER now;
+    (void)link; (void)out_ts; (void)flags_in; (void)flags_out; (void)ctx;
+    QueryPerformanceCounter(&now);
+    {   /* the refresh's own time, not the moment this thread got to run (measured: callbacks 7.4 to 9.3 ms apart on a steady
+         * 8.33 ms screen): CVTimeStamp.hostTime (offset 16) of "now" is on the screen's refresh grid, in mach ticks */
+        static mach_timebase_info_data_t tb;
+        uint64_t host, cur = mach_absolute_time();
+        memcpy(&host, (const uint8_t *)now_ts + 16, 8);
+        if (!tb.denom) mach_timebase_info(&tb);
+        if (host && host <= cur && cur - host < 24000000ull) now.QuadPart -= (LONGLONG)((cur - host) * tb.numer / tb.denom / 100);
+    }
+    LONGLONG dt = prev ? now.QuadPart - prev : 0;
+    prev = now.QuadPart;
+    LONG64 steps = 1;
+    if (g_vb_state == 1) {                                             /* the first 24 intervals: their median is the refresh period */
+        if (dt > 0 && dt < g_freq.QuadPart / 20) first[nfirst++] = dt;
+        if (nfirst == 24) {
+            for (int i = 1; i < 24; i++) { LONGLONG v = first[i]; int k = i; while (k > 0 && first[k - 1] > v) { first[k] = first[k - 1]; k--; } first[k] = v; }
+            AcquireSRWLockExclusive(&g_vb_lock);
+            g_vb_period = (double)(first[11] + first[12]) / 2.0;
+            ReleaseSRWLockExclusive(&g_vb_lock);
+            printf("display: macOS display link: refresh measured %.3f Hz (median of 24 intervals: %.3f ms, shortest %.3f, longest %.3f)%c", (double)g_freq.QuadPart / g_vb_period,
+                   g_vb_period * 1000.0 / (double)g_freq.QuadPart, (double)first[0] * 1000.0 / (double)g_freq.QuadPart, (double)first[23] * 1000.0 / (double)g_freq.QuadPart, 10);
+            InterlockedExchange(&g_vb_state, 2);
+        }
+    } else if (dt > 0) {
+        double r = (double)dt / g_vb_period;
+        steps = (LONG64)(r + 0.5);
+        if (steps < 1) steps = 1;
+        if (steps <= 4 && r / (double)steps > 0.9 && r / (double)steps < 1.1) g_vb_period += ((double)dt / (double)steps - g_vb_period) * 0.01;      /* slow average: the long-run period */
+    }
+    AcquireSRWLockExclusive(&g_vb_lock);
+    g_vb_count += steps;
+    g_vb_qpc = now.QuadPart;
+    ReleaseSRWLockExclusive(&g_vb_lock);
+    WakeAllConditionVariable(&g_vb_cv);
+    return 0;                                                          /* kCVReturnSuccess */
+}
+static DWORD WINAPI vblank_thread(LPVOID arg) {
+    (void)arg;
+    const char *e = getenv("SSBU_MAC_VBLANK");
+    void *cv = e && !atoi(e) ? NULL : dlopen("/System/Library/Frameworks/CoreVideo.framework/CoreVideo", RTLD_NOW | RTLD_LOCAL);
+    int (*create)(void **) = cv ? (int (*)(void **))dlsym(cv, "CVDisplayLinkCreateWithActiveCGDisplays") : NULL;
+    int (*set_cb)(void *, int (*)(void *, const void *, const void *, uint64_t, uint64_t *, void *), void *) = cv ? (int (*)(void *, int (*)(void *, const void *, const void *, uint64_t, uint64_t *, void *), void *))dlsym(cv, "CVDisplayLinkSetOutputCallback") : NULL;
+    int (*start)(void *) = cv ? (int (*)(void *))dlsym(cv, "CVDisplayLinkStart") : NULL;
+    void *link = NULL;
+    if (!create || !set_cb || !start || create(&link) != 0 || !link || set_cb(link, mac_vblank, NULL) != 0) {
+        printf("display: no vblank source (%s): the refresh clock stays our own 60 Hz clock, on-screen times are not measured%c", e && !atoi(e) ? "SSBU_MAC_VBLANK=0" : "CoreVideo's display link cannot be made", 10);
+        InterlockedExchange(&g_vb_state, -1);
+        return 0;
+    }
+    InterlockedExchange(&g_vb_state, 1);
+    if (start(link) != 0) { printf("display: CoreVideo's display link does not start: our own 60 Hz clock%c", 10); InterlockedExchange(&g_vb_state, -1); }
+    return 0;                                                          /* the callbacks go on, on CoreVideo's thread */
+}
+#elif !defined(_WIN32)
 /* Linux build: no vblank source yet (D3DKMT is Windows); vsync = auto / display then run on our own 60 Hz clock, as on a
  * Windows PC without one */
 static DWORD WINAPI vblank_thread(LPVOID arg) {
@@ -279,6 +347,13 @@ static void pace_options(void) {
     g_pace_want = e ? !_stricmp(e, "display") || !_stricmp(e, "auto") : opt == 4 || opt == 5;
     g_hold_on = h ? atoi(h) != 0 : opt != 1 && opt != 2;               /* fifo: the swapchain holds the presents itself; off: at once, by request */
     { int latency_mode(void); if (!h && latency_mode() >= 2) g_hold_on = 0; }      /* L1: latency = lowest: the frame goes to the window as soon as it is ready */
+#ifdef __APPLE__
+    /* macOS (2026-11-27, measured on the 120 Hz screen of a MacBook Pro with the display lock on, 3,300 frames of the main
+     * menu): presented as soon as ready, 15.7 % of the frames were on screen 1 or 3 refreshes instead of 2 (the presents land
+     * all over the refresh, most of them just before the next vblank); held to their tick, 1.7 % in all and 0 of 600 once
+     * the menu is up. So here a finished frame waits for its tick whatever the latency mode says. SSBU_PACE_HOLD=0: at once. */
+    if (!h) g_hold_on = opt != 1 && opt != 2;
+#endif
     if (p && atof(p) > 0.02 && atof(p) < 0.98) g_lock_phase = atof(p);
     if (opt == 6 && !e)      /* vsync = vrr: the clock below, frames held to their tick and presented immediately (nvn_vk.c) */
         printf("display: vsync = vrr: a variable-refresh monitor follows the 60.000 Hz clock%s%c", gfx_options()->window_mode ? "" :
