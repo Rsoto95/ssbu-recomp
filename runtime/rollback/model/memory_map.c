@@ -41,17 +41,26 @@ static void add_alloc(void *inside) {
     while (VirtualQuery(p, &m, sizeof m) && m.AllocationBase == base) p = (uint8_t *)m.BaseAddress + m.RegionSize;
     add_span(base, p);
 }
+#ifdef __APPLE__
+/* (2026-11-27, the first rollbacks on macOS) Apple Silicon keeps 0x1000000000..0x7000000000 for itself ("commpage
+ * (reserved)" in vmmap: 384 GB that no mapping can use). It is bigger than the game's region, so it was taken for it:
+ * window 1 was those 384 GB with nothing in them, and the game's real region went the extras' way (compared and watched
+ * range by range, without window 1's handling of pages a load leaves decommitted). It is not a region of the game. */
+#define MM_NOT_OURS(base) ((uintptr_t)(base) == 0x1000000000ull)
+#else
+#define MM_NOT_OURS(base) 0
+#endif
 static void find_heaps(void) {             /* once: the reservations of >= 16 GB (the game's address region) */
     MEMORY_BASIC_INFORMATION m;
     uint8_t *cur = NULL; size_t span = 0;
     for (uint8_t *p = (uint8_t *)0x10000; (uintptr_t)p < 0x7FFFFFFF0000ull && VirtualQuery(p, &m, sizeof m); p = (uint8_t *)m.BaseAddress + m.RegionSize) {
         if (m.AllocationBase != cur) {
-            if (cur && span >= (16ull << 30) && g_memory_map.heap_count < 8) g_memory_map.heap_base[g_memory_map.heap_count++] = cur;
+            if (cur && span >= (16ull << 30) && g_memory_map.heap_count < 8 && !MM_NOT_OURS(cur)) g_memory_map.heap_base[g_memory_map.heap_count++] = cur;
             cur = (uint8_t *)m.AllocationBase; span = 0;
         }
         if (cur) span += m.RegionSize;
     }
-    if (cur && span >= (16ull << 30) && g_memory_map.heap_count < 8) g_memory_map.heap_base[g_memory_map.heap_count++] = cur;
+    if (cur && span >= (16ull << 30) && g_memory_map.heap_count < 8 && !MM_NOT_OURS(cur)) g_memory_map.heap_base[g_memory_map.heap_count++] = cur;
     for (int i = 0; i < g_memory_map.heap_count; i++) LOG("r1: game address region %d at %p\n", i, (void *)g_memory_map.heap_base[i]);
 }
 /* (2026-11-05) find_heaps walks the whole address space (~90 ms): it ran inside the first base, with the game held at the

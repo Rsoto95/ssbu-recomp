@@ -97,6 +97,23 @@ static volatile LONG g_fr_testing;                         /* TEST ONLY (SSBU_RB
 int rb_fault_try_absorb(void *uc, void *addr) {
     ucontext_t *u = uc;
     if (!fr_enabled()) return 0;
+    {   /* As controller/fault_recovery.c does on Windows (2026-11-08 there; seen here 2026-11-27: a bus error in memmove at a
+         * page the segment table had as reserved): a page of window 1 that is committed memory to the game but was left
+         * decommitted by a load is committed (zeros, as a fresh commit) and the instruction runs again, whatever code it
+         * is in; the page tracking is told (r1_on_commit). SSBU_RB_FAULT_COMMIT=0: off. */
+        static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_FAULT_COMMIT"); on = !(e && e[0] == '0'); }
+        uint8_t *fa = addr;
+        MEMORY_BASIC_INFORMATION fm;
+        if (on && g_win1 && fa >= g_win1 && fa < g_win1 + g_wn1 && VirtualQuery(fa, &fm, sizeof fm) && fm.State == MEM_RESERVE) {
+            uint8_t *pg = (uint8_t *)((uintptr_t)fa & ~(uintptr_t)(PG - 1));
+            if (VirtualAlloc(pg, PG, MEM_COMMIT, PAGE_READWRITE)) {
+                void r1_on_commit(void *p, size_t n); static long long n_commit;
+                r1_on_commit(pg, PG);
+                if (++n_commit <= 20 || n_commit % 100 == 0) LOG("r1: FAULT RECOVERY: a fault on an uncommitted page of window 1 (%p): committed (zeros) and run again (%lld so far)\n", (void *)fa, n_commit);
+                return 1;
+            }
+        }
+    }
     uintptr_t ip = (uintptr_t)u->uc_mcontext->__ss.__pc;
     if (!g_fr_testing && guest_function_of(ip) == 0) { InterlockedIncrement64(&g_fr_not_absorbable); LOG("r1: FAULT RECOVERY: a fault at %p is outside the game's code: not absorbable\n", (void *)ip); return 0; }
     uint32_t in;

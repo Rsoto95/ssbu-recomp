@@ -135,6 +135,9 @@ static void drain_pending(void (*fn)(uint32_t id, int w, size_t j)) {
     ReleaseSRWLockExclusive(&g_pending_lock);
 }
 
+#ifdef __APPLE__
+static long long g_ls_same1;                         /* window-1 pieces reported written that held their saved value (16 KB host pages) */
+#endif
 static void scan_window1(void (*fn)(uint32_t id, int w, size_t j), int reset) {
     if (!g_rg_n1) return;
     for (int r = 0; r < g_nwin1r; r++) {
@@ -157,6 +160,15 @@ static void scan_window1(void (*fn)(uint32_t id, int w, size_t j), int reset) {
         for (ULONG_PTR i = 0; i < cnt; i++) {
             size_t id = (size_t)(((uint8_t *)g_addrs[i] - g_win1) >> 12);
             if (g_taken && id < g_taken_n) __atomic_store_n(&g_taken[id], 1, __ATOMIC_RELEASE);
+#ifdef __APPLE__
+            /* (2026-11-27) a host page is 16 KB on macOS: one write marks its four 4 KB pieces, and a capture took 5,300
+             * pieces where about a quarter had changed (a load then put 21 MB back). A piece that still holds its newest
+             * saved value is left out, as window 2 and the extras do with every page they look at. */
+            if (id < g_rg_n1 && !g_dc[id] && !g_ns1[id]) {
+                uint8_t *src = rg_src((uint32_t)id);
+                if (src && src != (uint8_t *)1 && !memcmp(g_win1 + id * PG, src, PG)) { g_ls_same1++; continue; }
+            }
+#endif
             if (id < g_rg_n1 && !g_dc[id] && !g_ns1[id]) fn((uint32_t)id, 0, id);
         }
     }
@@ -350,12 +362,28 @@ void cp_add(uint8_t *d, const uint8_t *s) {
     g_cj[g_ncj].d = d; g_cj[g_ncj].s = s; g_ncj++;
 }
 void cp_add_range(uint8_t *d, const uint8_t *s, size_t n) { for (size_t o = 0; o < n; o += PG) cp_add(d + o, s + o); }
+#ifdef __APPLE__
+static volatile unsigned g_cp_round = 1;             /* page_ok: what was learnt holds for one cp_run */
+#endif
 static int page_ok(const uint8_t *p) {
     if (!p) return 0;
     uintptr_t u = (uintptr_t)p;
     if (g_win1 && u >= (uintptr_t)g_win1 && u < (uintptr_t)g_win1 + g_wn1) return 1;
     if (u >= WIN2 && u < WIN2 + WN2) return 1;
     MEMORY_BASIC_INFORMATION m;
+#ifdef __APPLE__
+    {   /* (2026-11-27, the first rollbacks on macOS: most of a capture's 15 ms was here) VirtualQuery takes the platform
+         * layer's lock and, for memory it did not map, asks the kernel: twice a page (the page and its copy, which lie in
+         * different regions), on seven threads at once. What it says of a region holds for one run of the copy threads
+         * (the guest threads are held meanwhile), so each thread keeps the last few regions it was told are committed. */
+        static __thread uintptr_t lo[4], hi[4]; static __thread unsigned round, next;
+        if (round != g_cp_round) { round = g_cp_round; memset(hi, 0, sizeof hi); }
+        for (int k = 0; k < 4; k++) if (u >= lo[k] && u < hi[k]) return 1;
+        if (!VirtualQuery(p, &m, sizeof m) || m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+        lo[next & 3] = (uintptr_t)m.BaseAddress; hi[next & 3] = (uintptr_t)m.BaseAddress + m.RegionSize; next++;
+        return 1;
+    }
+#endif
     return VirtualQuery(p, &m, sizeof m) && m.State == MEM_COMMIT && !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD));
 }
 static int cp_recommit(uint8_t *d, const uint8_t *s) {
@@ -388,6 +416,9 @@ void cp_init(void) {
     for (int k = 0; k < g_ncp; k++) { g_cp_go[k] = CreateEventA(NULL, FALSE, FALSE, NULL); g_cp_done[k] = CreateEventA(NULL, FALSE, FALSE, NULL); HANDLE t = CreateThread(NULL, 0, cp_thread, (void *)(intptr_t)k, 0, NULL); SetThreadPriority(t, THREAD_PRIORITY_HIGHEST); CloseHandle(t); }
 }
 void cp_run(void) {
+#ifdef __APPLE__
+    g_cp_round++;
+#endif
     if (g_ncp > 0 && g_ncj >= 64) { for (int k = 0; k < g_ncp; k++) SetEvent(g_cp_go[k]); cp_part(0); WaitForMultipleObjects((DWORD)g_ncp, g_cp_done, TRUE, INFINITE); }
     else { int keep = g_ncp; g_ncp = 0; cp_part(0); g_ncp = keep; }
     g_ncj = 0;
