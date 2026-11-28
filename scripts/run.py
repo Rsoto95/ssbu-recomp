@@ -751,12 +751,15 @@ def main():
     # started WITHOUT rollback, and every Battle Arena fight with him fell back to the game's own netcode ("no opponent
     # found in 10 s"). Before, only main_exe got it.
     old_rb_exe = os.path.splitext(a.exe)[0].endswith('_rb')
-    # (2026-11-27) macOS: the rollback port is being validated: only with SSBU_MAC_ROLLBACK=1 in the environment
-    if a.play and not old_rb_exe and (not a.mac or os.environ.get('SSBU_MAC_ROLLBACK') == '1') and (not rb_moved or ini_get(gini, 'rollback') not in ('off', '0', 'no', 'false')):   # (fork: on unless graphics.ini says off; Windows and Linux)
+    # (2026-11-27) macOS: rollback as on Windows and Linux (the owner's first test started from SSBU.app, which cannot pass a
+    # variable, so nothing asked for rollback and no handshake came); SSBU_MAC_ROLLBACK=0 in the environment: without it
+    if a.play and not old_rb_exe and (not a.mac or os.environ.get('SSBU_MAC_ROLLBACK') != '0') and (not rb_moved or ini_get(gini, 'rollback') not in ('off', '0', 'no', 'false')):   # (fork: on unless graphics.ini says off; Windows and Linux)
         # F1 > Experimental > Rollback netcode: the normal exe and game DLL with SSBU_RB_NET (since R4 the ring saves the fight on
         # the normal build: runtime/rb_learned.c); the old pair ssbu_native_rb.exe + ssbu_game_r1.dll of an older install is not used
         rollback = True
         print('Rollback netcode on (the normal build; no second compile needed)')
+        if a.mac:
+            print('macOS rollback is new (2026-11-27): tested in the offline simulation only; fallback: SSBU_MAC_ROLLBACK=0 or Rollback off in F1.')
         if a.linux:
             print('Linux rollback is experimental: the two-instance stress test is still pending and a long match can still fail; fallback: SSBU_RB_NET_NOROLLBACK=1 or Rollback off in F1.')
     exe = os.path.join(work, a.exe)
