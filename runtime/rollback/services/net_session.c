@@ -894,7 +894,13 @@ static int hs_auto_delay(int dm, int dp, uint64_t waited_ms) {
     if (dm > 0 && dp > 0) return dm > dp ? dm : dp;
     int n; long mid = rtt_mid_us(&n);
     if (n < 10 && waited_ms < 3000) return -1;          /* (pings every 100 ms: about a second) */
-    if (!g_loop && !rb_direct_now() && waited_ms < 2000) return -1;      /* (2026-11-22) the direct path usually answers within a second: its round trips, not the lobby's */
+    /* (2026-11-22) the direct path usually answers within a second: its round trips, not the lobby's. (2026-11-28, owner:
+     * "rollback but at 7 frames of delay and our ping was very low") against Laslowoomy the first path did not answer, the
+     * second port opened and the direct path came up a little after 2 s: the delay had been chosen at 2 s from the round
+     * trips through the lobby (~180 ms -> 7) and the whole match played at 7 over a 10 ms direct path. Now up to 5 s when
+     * direct paths are allowed (the arena's handshake may take 10 s; the second port answers within 1-3 s). */
+    { int net_direct_allowed(void); uint64_t wait_direct = net_direct_allowed() ? 5000 : 2000;
+      if (!g_loop && !rb_direct_now() && waited_ms < wait_direct) return -1; }
     int a = delay_for_rtt(n ? mid : -1), measured = a;
     static char last_opp[64]; static int last_a;
     int kept = 0;
