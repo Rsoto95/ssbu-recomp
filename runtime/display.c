@@ -202,6 +202,54 @@ static int mac_vblank(void *link, const void *now_ts, const void *out_ts, uint64
         if (host && host <= cur && cur - host < 24000000ull) now.QuadPart -= (LONGLONG)((cur - host) * tb.numer / tb.denom / 100);
     }
     LONGLONG dt = prev ? now.QuadPart - prev : 0;
+    {   /* SSBU_MAC_VBLOG=1 (measurement): every 600 callbacks, how far apart they were (the refresh's own times) */
+        static int on = -1; static long long h[7], n; static LONGLONG rawprev; static long long hr[7];
+        if (on < 0) { const char *e = getenv("SSBU_MAC_VBLOG"); on = e && e[0] == '1'; }
+        if (on && dt > 0) {
+            LARGE_INTEGER raw; QueryPerformanceCounter(&raw);
+            double ms = (double)dt / 10000.0, rms = rawprev ? (double)(raw.QuadPart - rawprev) / 10000.0 : 0; rawprev = raw.QuadPart;
+            h[ms < 2 ? 0 : ms < 6 ? 1 : ms < 7.9 ? 2 : ms < 8.8 ? 3 : ms < 12 ? 4 : ms < 18 ? 5 : 6]++;
+            hr[rms < 2 ? 0 : rms < 6 ? 1 : rms < 7.9 ? 2 : rms < 8.8 ? 3 : rms < 12 ? 4 : rms < 18 ? 5 : 6]++;
+            if (++n % 600 == 0) { uint32_t ts = 0; int64_t rp = 0; memcpy(&ts, (const uint8_t *)now_ts + 4, 4); memcpy(&rp, (const uint8_t *)now_ts + 24 + 8, 8);
+                { static LONGLONG t600; static int64_t v600; int64_t vt = 0; uint64_t fl = 0; double rs = 0; memcpy(&vt, (const uint8_t *)now_ts + 8, 8); memcpy(&rs, (const uint8_t *)now_ts + 24, 8); memcpy(&fl, (const uint8_t *)now_ts + 56, 8);
+                  if (t600) printf("display: macOS display link (log): those 600 callbacks took %.1f ms (%.3f Hz); video time went on by %.1f refresh periods; rate scalar %.6f, flags %llx%c", (double)(raw.QuadPart - t600) / 10000.0, 600.0 * 1e7 / (double)(raw.QuadPart - t600), rp ? (double)(vt - v600) / (double)rp : 0.0, rs, (unsigned long long)fl, 10);
+                  t600 = raw.QuadPart; v600 = vt; }
+                printf("display: macOS display link (log): 600 callbacks, refresh times apart <2 / 2-6 / 6-7.9 / 7.9-8.8 / 8.8-12 / 12-18 / more ms: %lld %lld %lld %lld %lld %lld %lld; callbacks themselves: %lld %lld %lld %lld %lld %lld %lld; period now %.3f ms; time scale %u, refresh period field %lld%c",
+                       h[0], h[1], h[2], h[3], h[4], h[5], h[6], hr[0], hr[1], hr[2], hr[3], hr[4], hr[5], hr[6], g_vb_period / 10000.0, ts, (long long)rp, 10);
+                memset(h, 0, sizeof h); memset(hr, 0, sizeof hr); }
+        }
+    }
+    {   /* (2026-11-28, the owner: "veo que mi pantalla dice 130hz", jitter in online fights, the menus at 67 fps) the
+         * callbacks of this screen are not 8.33 ms apart: measured, 15 % of them come 6-7.9 ms and 15 % 8.8-12 ms after
+         * the one before (and the time stamp's host time is no steadier), so the running average below wandered: 8.33 ms
+         * at the start, 7.75-8.0 ms (125-129 Hz) after some minutes. The display lock then put its ticks 15.5-16 ms apart
+         * on a screen that shows a picture every 16.67: the game ran fast and its frames drifted through the refresh
+         * (21-26 % of the fight frames not on screen for 2 refreshes). Now the period is the one the time stamp states
+         * (videoRefreshPeriod / videoTimeScale: 200000 / 24000000 = 8.3333 ms), the refreshes are counted from its video
+         * time, and the time given for a refresh follows the callbacks slowly (5 % of the difference each) instead of
+         * being one callback's own. SSBU_MAC_VBNOM=0: as before. */
+        static int on = -1; static int64_t vprev; static double est;
+        if (on < 0) { const char *e = getenv("SSBU_MAC_VBNOM"); on = !(e && e[0] == '0'); }
+        int32_t scale = 0; int64_t vt = 0, rp = 0;
+        memcpy(&scale, (const uint8_t *)now_ts + 4, 4); memcpy(&vt, (const uint8_t *)now_ts + 8, 8); memcpy(&rp, (const uint8_t *)now_ts + 32, 8);
+        if (on && scale > 0 && rp > 0 && (double)rp / (double)scale > 1.0 / 400.0 && (double)rp / (double)scale < 1.0 / 20.0) {
+            double per = (double)rp * (double)g_freq.QuadPart / (double)scale;
+            LONG64 st = vprev && vt > vprev ? (LONG64)(((double)(vt - vprev)) / (double)rp + 0.5) : 1;
+            if (st < 1) st = 1;
+            vprev = vt;
+            if (est <= 0 || st > 8 || fabs((double)now.QuadPart - (est + (double)st * per)) > 2.0 * per) est = (double)now.QuadPart;      /* the start, or a gap: from this callback */
+            else { est += (double)st * per; est += ((double)now.QuadPart - est) * 0.05; }
+            prev = now.QuadPart;
+            AcquireSRWLockExclusive(&g_vb_lock);
+            g_vb_period = per;
+            if (g_vb_state == 1) { printf("display: macOS display link: refresh %.3f Hz as the screen states it (%.4f ms); its callbacks are counted by their video time%c", (double)g_freq.QuadPart / per, per * 1000.0 / (double)g_freq.QuadPart, 10); InterlockedExchange(&g_vb_state, 2); }
+            g_vb_count += st;
+            g_vb_qpc = (LONGLONG)est;
+            ReleaseSRWLockExclusive(&g_vb_lock);
+            WakeAllConditionVariable(&g_vb_cv);
+            return 0;
+        }
+    }
     prev = now.QuadPart;
     LONG64 steps = 1;
     if (g_vb_state == 1) {                                             /* the first 24 intervals: their median is the refresh period */
@@ -230,14 +278,21 @@ static int mac_vblank(void *link, const void *now_ts, const void *out_ts, uint64
 }
 static DWORD WINAPI vblank_thread(LPVOID arg) {
     (void)arg;
+    /* (2026-11-28) OFF unless SSBU_MAC_VBLANK=1. Measured on the owner's MacBook Pro (a variable-refresh screen): while
+     * the game presents, the display link calls back ~126 times a second, not 120 (600 callbacks in 4.70-4.79 s, rate
+     * scalar 0.89-0.95; 120.0 before the first present), 6 to 12 ms apart. Locked to them the game ran at 63-67 frames per
+     * second instead of 60: the "130 Hz" the owner saw, the jitter of the online fights, and a Mac that ran ahead of the
+     * other game (190 rollbacks in a match on the same network). The game's clock is our own 60.000 Hz clock again, with
+     * the frames held for its tick (pace_options), and an online match runs on the same clock (display_lock_tick_near). */
     const char *e = getenv("SSBU_MAC_VBLANK");
+    if (!e) e = "0";
     void *cv = e && !atoi(e) ? NULL : dlopen("/System/Library/Frameworks/CoreVideo.framework/CoreVideo", RTLD_NOW | RTLD_LOCAL);
     int (*create)(void **) = cv ? (int (*)(void **))dlsym(cv, "CVDisplayLinkCreateWithActiveCGDisplays") : NULL;
     int (*set_cb)(void *, int (*)(void *, const void *, const void *, uint64_t, uint64_t *, void *), void *) = cv ? (int (*)(void *, int (*)(void *, const void *, const void *, uint64_t, uint64_t *, void *), void *))dlsym(cv, "CVDisplayLinkSetOutputCallback") : NULL;
     int (*start)(void *) = cv ? (int (*)(void *))dlsym(cv, "CVDisplayLinkStart") : NULL;
     void *link = NULL;
     if (!create || !set_cb || !start || create(&link) != 0 || !link || set_cb(link, mac_vblank, NULL) != 0) {
-        printf("display: no vblank source (%s): the refresh clock stays our own 60 Hz clock, on-screen times are not measured%c", e && !atoi(e) ? "SSBU_MAC_VBLANK=0" : "CoreVideo's display link cannot be made", 10);
+        printf("display: no vblank source (%s): the refresh clock stays our own 60 Hz clock, on-screen times are not measured%c", e && !atoi(e) ? "macOS: the display link does not follow this screen's refreshes; SSBU_MAC_VBLANK=1 uses it" : "CoreVideo's display link cannot be made", 10);
         InterlockedExchange(&g_vb_state, -1);
         return 0;
     }
@@ -1239,6 +1294,11 @@ void display_present_done(int fight) {
     ReleaseSRWLockShared(&g_vb_lock);
     double since = (double)(now.QuadPart - vq) / period;          /* refreshes since the last vblank seen (more than 1: the vblank thread is behind) */
     LONG64 whole = since > 0 ? (LONG64)since : 0, shown = vc + whole + 1;      /* the vblank after this present */
+#ifdef __APPLE__
+    /* (the display link's callback for a refresh often comes before that refresh's time, see mac_vblank: a present between
+     * the two is before the refresh already counted, not after it) */
+    if (since < 0) { whole = (LONG64)floor(since); shown = vc + whole + 1; }
+#endif
     int ph = (int)((since - (double)whole) * 10.0);
     g_ps_phase[ph < 0 ? 0 : ph > 9 ? 9 : ph]++;
     if (g_ps_prev_qpc) {
