@@ -224,7 +224,20 @@ static __declspec(thread) void *t_thread_fiber;       /* host fiber of the threa
  * waited for it forever (Linux build, frozen after 15 minutes of play, 2026-10-14). These accessors are not inlined
  * and the empty asm keeps the compiler from treating them as pure, so every use reads the running thread's own copy. */
 static __attribute__((noinline)) uint64_t fiber_cur(void) { __asm__ volatile("" ::: "memory"); return t_fiber; }
+#ifdef __APPLE__
+/* (macOS, 2026-11-28, measured: "that fiber is marked as running on thread 0") the rollback's hold asks which fibers run
+ * on a thread now by Obj.run_tid, and after loads that mark is wrong for some of them (the host record was finalized or
+ * set up again in frames that were rolled back): a worker ran such a fiber under a capture and the hold never saw it.
+ * Each host thread also writes the fiber it runs into a slot of its own here; os_mac_fibers_current lists them. */
+static volatile uint64_t g_mac_curfib[256]; static volatile DWORD g_mac_curfib_tid[256]; static volatile LONG g_mac_curfib_n; static __declspec(thread) int t_mac_cf = -1;
+static void mac_curfib_set(uint64_t f) {
+    if (t_mac_cf < 0) { if (!f) return; LONG i = InterlockedIncrement(&g_mac_curfib_n) - 1; t_mac_cf = i < 256 ? (int)i : 256; }
+    if (t_mac_cf < 256) { g_mac_curfib_tid[t_mac_cf] = GetCurrentThreadId(); g_mac_curfib[t_mac_cf] = f; }
+}
+static __attribute__((noinline)) void fiber_set_cur(uint64_t f) { __asm__ volatile("" ::: "memory"); t_fiber = f; mac_curfib_set(f); }
+#else
 static __attribute__((noinline)) void fiber_set_cur(uint64_t f) { __asm__ volatile("" ::: "memory"); t_fiber = f; }
+#endif
 static __attribute__((noinline)) void *thread_fiber(void) {
     __asm__ volatile("" ::: "memory");
     if (!t_thread_fiber) t_thread_fiber = ConvertThreadToFiber(NULL);
@@ -973,6 +986,9 @@ static void CALLBACK fiber_main(void *arg) {
         c->tpidr = o->tp;
         c->x[0] = o->arg;
         hitch_cur_ctx(c);
+#ifdef __APPLE__
+        { void rb_park_fiber_entry(void); rb_park_fiber_entry(); }      /* (rollback: not into a job while the ring copies memory, rb_park.c) */
+#endif
         call_guest(c, o->fn);                         /* returns the fiber to switch to next, or null */
         uint64_t next = c->x[0];
         if (fib_bad_target(next, o->fn)) next = 0;          /* (the fiber's function returned a fiber that does not exist: back to the thread's own context) */
@@ -1108,7 +1124,26 @@ static Obj *obj_peek(uint64_t key) {
     while (f && f->key != key) f = f->next;
     return f;
 }
+#ifdef __APPLE__
+/* (macOS: the record's mark, or the thread whose slot names this fiber, see mac_curfib_set: the load's "is it running
+ * now" must not say no for a fiber a worker is inside, or its host side is reset / its stack copied back under it) */
+DWORD os_r1_fiber_tid(uint64_t key) {
+    Obj *o = obj_peek(key); DWORD t = o ? o->run_tid : 0;
+    if (t || !key) return t;
+    LONG n = g_mac_curfib_n; if (n > 256) n = 256;
+    for (LONG i = 0; i < n; i++) if (g_mac_curfib[i] == key) return g_mac_curfib_tid[i];
+    return 0;
+}
+#else
 DWORD os_r1_fiber_tid(uint64_t key) { Obj *o = obj_peek(key); return o ? o->run_tid : 0; }
+#endif
+#ifdef __APPLE__
+void os_mac_fibers_current(void (*cb)(uint64_t key, Ctx *c)) {
+    LONG n = g_mac_curfib_n; if (n > 256) n = 256;
+    for (LONG i = 0; i < n; i++) { uint64_t f = g_mac_curfib[i]; if (!f) continue; Obj *o = obj_peek(f); cb(f, o ? o->fctx : NULL); }
+}
+Ctx *os_fiber_ctx_of(uint64_t key) { Obj *o = obj_peek(key); return o ? o->fctx : NULL; }      /* (macOS, log) */
+#endif
 long long g_r1_fls_stale;                              /* (R2) notes of a block that belong to another host fiber than the Obj's now */
 void *os_r1_fiber_fls(uint64_t key) { Obj *o = obj_peek(key); if (!o) return NULL; if (o->fls && o->fls_fiber != o->fiber) { g_r1_fls_stale++; return NULL; } return o->fls; }
 void os_r1_fiber_put_fls(uint64_t key, void *fiber, void *fls) { Obj *o = obj_peek(key); if (o) { o->fls = fls; o->fls_fiber = fls ? fiber : NULL; } }      /* (R2) ring load: the note goes back with the host fiber */

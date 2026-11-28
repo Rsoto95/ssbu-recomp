@@ -507,8 +507,64 @@ void call_trace_poll(void) {}
 void sm_capture(long long f) { (void)f; }
 void sm_load(long long f) { (void)f; }
 void sm_report(int final) { (void)final; }
+#ifdef __APPLE__
+/* (macOS, 2026-11-28) the ring audit of debug/ring_audit.c in a small form (that file is not in the POSIX builds):
+ * SSBU_RB_AUDIT=<n>, every n-th capture, right after its copies and with the guest threads still held, every committed
+ * page of the two windows is compared with the value the ring has for it now. A page that differs was written since the
+ * capture before and not taken: the write watch (plat_posix.c) or this file's filter missed it. */
+static void mac_audit_run(const char *what, long long caps);
+void rg_audit(void) {
+    static int every = -1; static long long caps;
+    if (every < 0) { const char *e = getenv("SSBU_RB_AUDIT"); every = e ? atoi(e) : 0; }
+    if (every <= 0 || ++caps % every) return;
+    mac_audit_run("capture", caps);
+}
+/* SSBU_RB_ROUNDTRIP=<n>: the same right after every n-th LOAD, before the threads go: a page that differs was not put back. */
+void rg_roundtrip_after_load(void) {
+    static int every = -1; static long long loads;
+    if (every < 0) { const char *e = getenv("SSBU_RB_ROUNDTRIP"); every = e ? atoi(e) : 0; }
+    if (every <= 0 || ++loads % every) return;
+    mac_audit_run("load", loads);
+}
+static void mac_audit_run(const char *what, long long caps) {
+    static long long runs; static const uint8_t zero[PG];
+    long long checked = 0, bad = 0, nosim = 0, decom = 0; uint8_t *first[16]; int nf = 0;
+    for (int i = 0; i < g_memory_map.range_count; i++) {
+        Rng *r = &g_memory_map.ranges[i];
+        for (size_t p = 0; p < r->n / PG; ) {
+            uint8_t *a = r->a + p * PG; MEMORY_BASIC_INFORMATION m;
+            if (!VirtualQuery(a, &m, sizeof m)) break;
+            size_t run = ((uint8_t *)m.BaseAddress + m.RegionSize - a) / PG; if (!run) run = 1; if (run > r->n / PG - p) run = r->n / PG - p;
+            if (m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) { decom += (long long)run; p += run; continue; }
+            for (size_t q = 0; q < run; q++) {
+                uint8_t *b = a + q * PG; uint32_t id;
+                if (win1_id(b, &id)) { if (g_ns1 && g_ns1[id]) { nosim++; continue; } if (g_dc && g_dc[id]) continue; }
+                else if (win2_id(b, &id)) { if (g_ns2 && g_ns2[id - g_rg_n1]) { nosim++; continue; } }
+                else continue;
+                const uint8_t *src = rg_src(id);
+                if (src == (const uint8_t *)1) continue;
+                checked++;
+                if (memcmp(b, src ? src : zero, PG)) { bad++; if (nf < 16) first[nf++] = b; }
+            }
+            p += run;
+        }
+    }
+    runs++;
+    LOG("r1: RING AUDIT (macOS) %lld (%s %lld): %lld pages checked, %lld DIFFER from the ring's newest value (%lld not simulation, %lld not committed)\n", runs, what, caps, checked, bad, nosim, decom);
+    for (int k = 0; k < nf; k++) {
+        uint32_t id = 0; if (!win1_id(first[k], &id)) win2_id(first[k], &id);
+        const uint8_t *src = rg_src(id); if (!src) src = zero;
+        int off = 0; while (off < PG - 8 && !memcmp(first[k] + off, src + off, 8)) off += 8;
+        uint64_t x, y; memcpy(&x, first[k] + off, 8); memcpy(&y, src + off, 8);
+        int nd = 0; for (int o = 0; o < PG; o += 8) if (memcmp(first[k] + o, src + o, 8)) nd++;
+        void plat_ww_describe(void *addr, char *out, size_t cap); char wd[900]; plat_ww_describe(first[k], wd, sizeof wd); wd[400] = 0;
+        LOG("r1: RING AUDIT (macOS)   page %p (%s): %d words differ, first at +%03x: now %llx, ring %llx; %s\n", (void *)first[k], where(first[k]), nd, off, (unsigned long long)x, (unsigned long long)y, wd);
+    }
+}
+#else
 void rg_audit(void) {}
 void rg_roundtrip_after_load(void) {}
+#endif
 size_t g_async_cap; uint8_t **g_async; size_t g_nfp;
 int is_async(uint8_t *a) { (void)a; return 0; }
 void async_add(uint8_t *a) { (void)a; }

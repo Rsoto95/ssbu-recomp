@@ -468,12 +468,34 @@ static int rg_init(void) {
 }
 RgSlot *rg_slot(int i) { return &g_rg[(g_rg_head + i) % g_rg_cap]; }     /* i = 0 oldest */
 void nnaudio_grant(int n);                                  /* nnaudio.c: the mixer's turn after a capture (see audio_gate_fight) */
+#ifdef __APPLE__
+/* (macOS, measurement) at the end of a copy, before the threads go: a thread the hold has as stopped at a wait must
+ * still be in that import. One that is not ran guest code while the memory was copied. */
+static long long g_mac_left[3];
+static void mac_copy_end_check(int ph) {
+    if (ph < 1 || ph > 2) return;
+    for (int i = 0; i < g_guest_threads.count; i++) {
+        Th *t = &g_guest_threads.table[i];
+        if (!t->held || !t->c || !t->imp) continue;
+        if (ph == 2 && !t->same) continue;
+        const char *now = t->c->in_import; uint64_t from = t->c->import_from;
+        if (now == t->imp && from == t->from) continue;
+        if (++g_mac_left[ph] <= 40) LOG("r1: LEFT ITS WAIT (macOS): thread %s was held at %s @%llx for a %s and is now in %s @%llx (%lld so far)\n", t->name ? t->name : "?", t->imp, (unsigned long long)t->from,
+            ph == 1 ? "capture" : "load", now ? now : "guest code", (unsigned long long)from, g_mac_left[ph]);
+    }
+}
+/* (macOS, 2026-11-28) a hold that found no quiet moment left the park requested: its threads were let go one by one, and
+ * job fibers were never parked at all. Now that they are (rb_park.c park_gate_fiber), the park is ended here. */
+#define MAC_HOLD_FAILED() unpark()
+#else
+#define MAC_HOLD_FAILED() ((void)0)
+#endif
 void r1_ring_let_go(void) { if (g_rg_kept) { unpark(); g_rg_kept = 0; if (g_ra_phase != 2) nnaudio_grant(2); } }      /* after a capture made with g_rg_keep and no load */
 /* (R3 hs11) the threads held for a load that follows at once, WITHOUT a capture of the state that is about to be thrown away
  * (the load finds what was written since the newest capture by its own sweep); r1_ring_load / r1_ring_let_go lets them go */
 int r1_ring_hold(void) {
     if (!g_rg_ready || g_rg_kept) return g_rg_kept;
-    if (!ra_hold_quiet(g_rg_park_ms)) return 0;
+    if (!ra_hold_quiet(g_rg_park_ms)) { MAC_HOLD_FAILED(); return 0; }
     g_rg_kept = 1; return 1;
 }
 long long r1_ring_oldest(void) { return g_rg_count ? rg_slot(0)->frame : -1; }
@@ -553,10 +575,13 @@ int r1_ring_capture(long long frame, Ctx *c) {
         if (g_rg_skip_full <= 10) LOG("r1: RING: capture at frame %lld skipped: the ring is full and its oldest state (frame %lld) is the newest one at or before frame %lld, which a rollback may still need\n", frame, rg_slot(0)->frame, g_rg_need);
         return 0;
     }
-    if (!ra_hold_quiet(g_rg_park_ms)) { g_rgp_seg = seg_was; g_rg_cap_fail++; if (g_rg_cap_fail <= 20 || g_rg_cap_fail % 100 == 0) LOG("r1: RING: capture %lld (frame %lld) skipped: %s not at a wait within %.1f ms\n", g_rg_cap_fail, frame, g_ra_busy_first_save(), g_rg_park_ms); return 0; }
+    if (!ra_hold_quiet(g_rg_park_ms)) { MAC_HOLD_FAILED(); g_rgp_seg = seg_was; g_rg_cap_fail++; if (g_rg_cap_fail <= 20 || g_rg_cap_fail % 100 == 0) LOG("r1: RING: capture %lld (frame %lld) skipped: %s not at a wait within %.1f ms\n", g_rg_cap_fail, frame, g_ra_busy_first_save(), g_rg_park_ms); return 0; }
     int ra_nex_cap_hold(double); void ra_nex_cap_release(void); unsigned long long ra_nex_cycles(void);
     ra_nex_cap_hold(1.0);                                 /* (2026-11-23) the NEX threads too, for the copy (runahead.c) */
     double t1 = now_ms();
+#ifdef __APPLE__
+    { extern volatile int g_mac_rb_copy; extern volatile DWORD g_mac_rb_copy_owner; { extern volatile LONG64 g_mac_rb_copy_t0; LARGE_INTEGER q; QueryPerformanceCounter(&q); g_mac_rb_copy_t0 = q.QuadPart; } g_mac_rb_copy_owner = GetCurrentThreadId(); g_mac_rb_copy = 1; }
+#endif
     if (g_rg_count == g_rg_cap) { rg_slot_drop(rg_slot(0), 1); g_rg_head = (g_rg_head + 1) % g_rg_cap; g_rg_count--; }
     RgSlot *s = rg_slot(g_rg_count);
     s->frame = frame; s->nent = 0; s->pages = 0; s->xpages = 0; s->nex_cyc = ra_nex_cycles();
@@ -589,6 +614,9 @@ int r1_ring_capture(long long frame, Ctx *c) {
         for (size_t n = s->nent; n-- > 0;) { uint32_t id = s->ent[2 * n], old = s->ent[2 * n + 1]; rg_pool_put(g_rg_idx[id]); g_rg_idx[id] = old; rg_remark(id); }
         s->nent = 0; s->frame = -1; s->pages = s->xpages = 0;
         ra_nex_cap_release();
+#ifdef __APPLE__
+    { extern volatile int g_mac_rb_copy; mac_copy_end_check(g_mac_rb_copy); g_mac_rb_copy = 0; }
+#endif
         if (g_rg_keep) g_rg_kept = 1; else unpark();
         g_rg_short = 1; g_rg_short_n++; g_rgp_seg = seg_was;
         if (g_rg_short_n <= 20 || g_rg_short_n % 100 == 0) LOG("r1: RING: capture at frame %lld GIVEN UP: out of pool memory (pool %u buffers made, %u free; %lld old states freed so far; test refusals %lld): %zu pages put back, nothing lost; states kept %d (frames %lld .. %lld), needed from frame %lld\n",
@@ -606,6 +634,9 @@ int r1_ring_capture(long long frame, Ctx *c) {
     sm_capture(frame);                                      /* (debug, SSBU_STATE_MEASURE) fingerprints of the threads and objects at this capture */
     double t4 = now_ms();
     ra_nex_cap_release();
+#ifdef __APPLE__
+    { extern volatile int g_mac_rb_copy; mac_copy_end_check(g_mac_rb_copy); g_mac_rb_copy = 0; }
+#endif
     if (g_rg_keep) g_rg_kept = 1;                          /* a load follows at once (r1_ring_load / r1_ring_let_go lets them go) */
     else { unpark(); if (g_ra_phase != 2) nnaudio_grant(2); }      /* every thread, the audio ones too (a real pass follows); the mixer's turn (2 buffers a frame: the game needs ~1.6) */
     double t5 = now_ms();
@@ -635,7 +666,7 @@ int r1_ring_rebase(long long frame, Ctx *c) {
     double t0 = now_ms();
     r1_ring_let_go();
     r1_ring_release();
-    if (!ra_hold_quiet(200)) { LOG("r1: RING rebase (frame %lld): no quiet moment within 200 ms: next pass\n", frame); return 0; }
+    if (!ra_hold_quiet(200)) { MAC_HOLD_FAILED(); LOG("r1: RING rebase (frame %lld): no quiet moment within 200 ms: next pass\n", frame); return 0; }
     double t1 = now_ms();
     hs_exclude_all();
     int nmod = 0;
@@ -847,6 +878,14 @@ static void rgc_after(void) {                           /* after the copies and 
 long long g_rg_refused;                        /* (R3 pub1) loads refused: a thread still running after the hold */
 long long g_rg_ldpg;                           /* (R3 net3) pages to load, all loads (the written ones: g_cp_wrote) */
 long long g_rg_audio_busy;                     /* loads refused because an audio thread was still in guest code holding a mutex (hostrt.c) */
+#ifdef __APPLE__
+int g_mac_born_n; RgSlot *g_mac_born_g;
+static void mac_born_cb(uint64_t key, Ctx *cx) {       /* a fiber some thread runs now that is not in the state to load */
+    (void)cx; RgSlot *g = g_mac_born_g;
+    for (int i = 0; i < g->nfib; i++) if (g->fib[i].key == key) return;
+    g_mac_born_n++;
+}
+#endif
 int r1_ring_load(long long frame, Ctx *c) {
     int si = -1;
     for (int i = 0; i < g_rg_count; i++) if (rg_slot(i)->frame == frame) si = i;
@@ -878,7 +917,25 @@ int r1_ring_load(long long frame, Ctx *c) {
     }
     for (double tq = now_ms();;) {                        /* each thread at the wait it was held at in that capture, no job running */
         ra_hold_restore();
+#ifdef __APPLE__
+        {   /* (macOS, 2026-11-28) a worker that is inside a fiber the state to load does not have (a job made after that
+             * frame, waiting in the middle of its work) cannot be put back where it was then: this build has no way to
+             * move a thread (Windows sets its context). Loaded under it, that job went on with the memory of an earlier
+             * frame: the fault of the fibers "born inside a rolled-back window". The load waits for such a job like for a
+             * running one; after 200 ms it is refused (tried again next tick) instead of done anyway. */
+            static long long said;
+            int q = ra_fibers_quiet(); g_mac_born_n = 0; g_mac_born_g = g;
+            if (q) { void os_mac_fibers_current(void (*cb)(uint64_t key, Ctx *c)); os_mac_fibers_current(mac_born_cb); }
+            if (q && !g_mac_born_n) break;
+            if (now_ms() - tq > 200) {
+                if (g_mac_born_n) { g_guest_threads.running++; if (said++ < 20) LOG("r1: RING load (macOS): %d worker(s) inside a fiber made after frame %lld for 200 ms: the load is refused\n", g_mac_born_n, frame); }
+                else if (g_ra_busy_fibers) LOG("r1: RING load: %d fibers still busy after 200 ms\n", g_ra_busy_fibers);
+                break;
+            }
+        }
+#else
         if (ra_fibers_quiet() || now_ms() - tq > 200) { if (g_ra_busy_fibers) LOG("r1: RING load: %d fibers still busy after 200 ms\n", g_ra_busy_fibers); break; }
+#endif
         for (int i = 0; i < g_guest_threads.count; i++) if (g_guest_threads.table[i].held) {
 #if defined(__linux__) || defined(__APPLE__)
             rb_park_let_go(g_guest_threads.table[i].c);
@@ -941,6 +998,9 @@ int r1_ring_load(long long frame, Ctx *c) {
         else if (d) g_nex_ran_small++;
     }
     double t1 = now_ms();
+#ifdef __APPLE__
+    { extern volatile int g_mac_rb_copy; extern volatile DWORD g_mac_rb_copy_owner; { extern volatile LONG64 g_mac_rb_copy_t0; LARGE_INTEGER q; QueryPerformanceCounter(&q); g_mac_rb_copy_t0 = q.QuadPart; } g_mac_rb_copy_owner = GetCurrentThreadId(); g_mac_rb_copy = 2; }
+#endif
     sm_load(frame);                                        /* (debug, SSBU_STATE_MEASURE) what differs from the capture, before anything is restored */
     R1_CTR("load (state of frame)", frame, 0);
     rgc_before();
@@ -991,6 +1051,9 @@ int r1_ring_load(long long frame, Ctx *c) {
     osobj_load(frame);                                      /* (SSBU_STATE_OBJS) events and semaphores back to what this capture recorded */
     rg_roundtrip_after_load();                              /* (debug, SSBU_RB_ROUNDTRIP) every page must now be what the ring recorded at this frame */
     double t3 = now_ms();
+#ifdef __APPLE__
+    { extern volatile int g_mac_rb_copy; mac_copy_end_check(g_mac_rb_copy); g_mac_rb_copy = 0; }
+#endif
     unpark();
     { void ra_nex_release(void); ra_nex_release(); }      /* the NEX threads held for this load (above) */
     g_mp[4] += t2a - t2; g_mp[5] += t2b - t2a; g_mp[6] += t2c - t2b; g_mp[7] += t3 - t2c; g_mp[8] += now_ms() - t3; g_mp_n[1]++;

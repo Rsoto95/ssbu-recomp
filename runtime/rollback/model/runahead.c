@@ -448,7 +448,21 @@ static void ra_quiet_cb(uint64_t key, Ctx *c, uint64_t stack, uint64_t size, voi
     if (!os_r1_fiber_tid(key)) return;
     if (!c || !c->in_import || strstr(c->in_import, "SwitchToFiber") || !waiting_import(c->in_import)) g_ra_busy_fibers++;
 }
+#ifdef __APPLE__
+int rb_park_fibers_leaving(void);                      /* rb_park.c: job fibers a let_go released that have not left the gate yet */
+void os_mac_fibers_current(void (*cb)(uint64_t key, Ctx *c));      /* os_threads.c: the fiber each host thread runs now, whatever its record says */
+static void ra_quiet_cur_cb(uint64_t key, Ctx *c) { (void)key; if (!c || !c->in_import || strstr(c->in_import, "SwitchToFiber") || !waiting_import(c->in_import)) g_ra_busy_fibers++; }
+int ra_fibers_quiet(void) {
+    g_ra_busy_fibers = 0;
+    if (rb_park_fibers_leaving() > 0) { g_ra_busy_fibers = 1; return 0; }
+    os_r1_fibers(ra_quiet_cb);
+    { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_MAC_PARK_FIBER"); on = !(e && e[0] == '0'); } if (on) os_mac_fibers_current(ra_quiet_cur_cb); }
+    if (rb_park_fibers_leaving() > 0) g_ra_busy_fibers++;
+    return g_ra_busy_fibers == 0;
+}
+#else
 int ra_fibers_quiet(void) { g_ra_busy_fibers = 0; os_r1_fibers(ra_quiet_cb); return g_ra_busy_fibers == 0; }
+#endif
 static long long g_ra_fiber_waits, g_ra_fiber_skips; static double g_ra_fiber_wait_ms;
 /* hold the threads at a quiet moment: retry until `limit` ms */
 int ra_hold_quiet(double limit) {

@@ -611,8 +611,15 @@ int os_mutexes_held_here(void);                    /* os_threads.c */
 #if defined(__linux__) || defined(__APPLE__)
 void rb_park_gate(Ctx *c);                         /* rollback/rb_park.c */
 #define RB_PARK_GATE(c) rb_park_gate(c)
+#ifdef __APPLE__
+void rb_park_gate_ret(Ctx *c);                     /* (macOS: the gate at an import's RETURN says so, rb_park.c) */
+#define RB_PARK_GATE_RET(c) rb_park_gate_ret(c)
+#else
+#define RB_PARK_GATE_RET(c) RB_PARK_GATE(c)
+#endif
 #else
 #define RB_PARK_GATE(c) ((void)0)                  /* the cooperative gate is POSIX/Linux only */
+#define RB_PARK_GATE_RET(c) ((void)0)
 #endif
 double now_ms(void);                               /* rollback/model/game_state.c */
 /* Audio threads that are running guest code though AUDIO_OFF is on, because they hold a game mutex and parking them with it held would freeze a sim thread that needs it (seen: the game's
@@ -700,8 +707,39 @@ void host_import(Ctx *c, int sym) {
     { int k = 0; for (; k < nras; k++) if (ras[k] == ra) break; if (k == nras && nras < 64) ras[nras++] = ra; }
     InterlockedExchange(&lock, 0);
 }
+#ifdef __APPLE__
+/* (macOS, measurement, 2026-11-28) the ring sets this while it copies memory with the guest threads held (1 a capture, 2 a
+ * load): a guest thread that comes to an import then was running guest code under the copy. Counted, the first 60 logged. */
+volatile int g_mac_rb_copy; volatile DWORD g_mac_rb_copy_owner; volatile LONG64 g_mac_rb_copy_t0; volatile LONG64 g_mac_rb_under[3];
+static void mac_rb_under_log(Ctx *c, int sym, int ph, LONG64 n);
+static void mac_rb_under(Ctx *c, int sym) {
+    int ph = g_mac_rb_copy; if (ph < 1 || ph > 2) return;
+    LONG64 n = InterlockedIncrement64(&g_mac_rb_under[ph]);
+    mac_rb_under_log(c, sym, ph, n);
+    /* ... and it goes no further until the copy is done (SSBU_MAC_RB_UNDER_WAIT=0: counted only). What the holds miss
+     * (a thread back from a condition variable's wait with its mutex, which the gate lets through; a thread that is
+     * never held) then stops at its next import instead of running on under the copy. */
+    { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_MAC_RB_UNDER_WAIT"); on = !(e && e[0] == '0'); }
+      if (on) while (g_mac_rb_copy) { struct timespec ts = {0, 50000}; nanosleep(&ts, NULL); } }
+}
+static void mac_rb_under_log(Ctx *c, int sym, int ph, LONG64 n) {
+    if (g_mac_rb_under[1] + g_mac_rb_under[2] > 60 && n % 500) return;
+    const char *nm = guest_thread_name_of(GetCurrentThreadId());
+    { int os_mutexes_held_here(void); int rb_park_parked(Ctx *c); int rb_park_has_slot(Ctx *c);
+    printf("r1: UNDER THE COPY (macOS): thread %s came to import %s (from %llx) while a %s copied memory (%lld so far); it was in %s; its mutex count %d, gate slot %s, gate state %d\n", nm ? nm : "?", dyn_syms[sym].name,
+           (unsigned long long)c->x[30] - 4, ph == 1 ? "capture" : "load", (long long)n, c->in_import ? c->in_import : "guest code", os_mutexes_held_here(), rb_park_has_slot(c) ? "yes" : "NO", rb_park_parked(c));
+      { uint64_t os_fiber_cur_key(void); extern volatile LONG64 g_mac_rb_copy_t0; LARGE_INTEGER q; QueryPerformanceCounter(&q); uint64_t fk = os_fiber_cur_key();
+        DWORD os_r1_fiber_tid(uint64_t key); Ctx *os_fiber_ctx_of(uint64_t key);
+        printf("r1: UNDER THE COPY (macOS):   fiber %llx, %.3f ms after the copy began, ctx %p; that fiber is marked as running on thread %lu (this thread %lu), its own context %p\n", (unsigned long long)fk, (double)(q.QuadPart - g_mac_rb_copy_t0) / 10000.0, (void *)c,
+               (unsigned long)(fk ? os_r1_fiber_tid(fk) : 0), (unsigned long)GetCurrentThreadId(), (void *)(fk ? os_fiber_ctx_of(fk) : NULL)); } }
+    fflush(stdout);
+}
+#endif
 static void host_import_real(Ctx *c, int sym) {
     static volatile LONG order_count;
+#ifdef __APPLE__
+    if (g_mac_rb_copy && GetCurrentThreadId() != g_mac_rb_copy_owner) mac_rb_under(c, sym);
+#endif
     if (g_guest_frozen) guest_freeze_wait();
     rb_audio_off_gate(c);
     if (!g_import_count_all && g_import_calls[sym] >= 3 && g_handlers[sym]) {
@@ -711,7 +749,7 @@ static void host_import_real(Ctx *c, int sym) {
         c->import_from = c->x[30] - 4;
         RB_PARK_GATE(c);                            /* rollback: hold at a waiting import while memory is copied */
         g_handlers[sym](c);
-        RB_PARK_GATE(c);                            /* ... and at its return, before guest code runs again */
+        RB_PARK_GATE_RET(c);                        /* ... and at its return, before guest code runs again */
         c->in_import = saved_name;
         c->import_from = saved_from;
         if (g_guest_frozen) guest_freeze_wait();
@@ -745,7 +783,7 @@ static void host_import_real(Ctx *c, int sym) {
         if (audit_strict_on()) guest_trap("call to an import that has no handler (SSBU_STRICT)", c->x[30] - 4);
         c->x[0] = 0;
     }
-    RB_PARK_GATE(c);                                /* ... and at its return, before guest code runs again */
+    RB_PARK_GATE_RET(c);                            /* ... and at its return, before guest code runs again */
     c->in_import = saved_name;
     c->import_from = saved_from;
     if (g_guest_frozen) guest_freeze_wait();

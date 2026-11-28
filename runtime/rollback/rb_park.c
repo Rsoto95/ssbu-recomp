@@ -74,6 +74,7 @@ static void park_drop_stale(int all) {
 void rb_park_request(void) {
     g_park_owner = GetCurrentThreadId();
 #ifdef __APPLE__
+    { extern void *volatile g_park_req_ra; g_park_req_ra = __builtin_return_address(0); }
     if (park_stale_on()) {
         AcquireSRWLockExclusive(&g_park_lock);
         park_drop_stale(0);
@@ -98,10 +99,77 @@ void rb_park_release(void) {
     ReleaseSRWLockExclusive(&g_park_lock);
 }
 
+#ifdef __APPLE__
+/* (macOS, 2026-11-28, measured: SSBU_MAC_RB_UNDER counts) a job FIBER has a context of its own (os_threads.c fiber_main)
+ * and no slot here, so the gate let a task worker that runs one through at every import: the hold took the worker as
+ * stopped (its thread's context stays in SwitchToFiber, and the fiber was in its idle wait when ra_fibers_quiet looked),
+ * the fiber came back from that wait and ran the job system under the capture or the load: more than 10000 imports of
+ * TaskWorker1 / 2 under captures in a 100 s loop test, and the faults of the re-run passes that followed. A context
+ * with no slot that is a guest fiber now parks at a waiting import too, until the park ends or any thread is let go (the holds let their threads go to give running jobs time, and
+ * look at the fibers again after that). SSBU_MAC_PARK_FIBER=0: as before. */
+#include <dlfcn.h>
+static volatile LONG g_park_epoch; static volatile LONG64 g_park_fib; void *volatile g_park_req_ra;
+/* (the last hole, measured: bursts of a worker's imports 0.05-0.15 ms into a capture) a parked fiber that a let_go has
+ * released needs that long to wake up, and until then its context still names the wait it was parked at: the hold's
+ * next look found it quiet and the copy began under it. The fibers waiting here and the released ones that have not
+ * left yet are counted (under g_park_lock); ra_fibers_quiet asks rb_park_fibers_leaving, and a fiber released at the
+ * RETURN of its wait clears its import name before it is counted out. */
+static LONG g_park_fib_wait; static volatile LONG g_park_fib_leaving; static __thread int t_gate_ret;
+int rb_park_fibers_leaving(void) { return (int)__atomic_load_n(&g_park_fib_leaving, __ATOMIC_ACQUIRE); }
+void rb_park_gate_ret(Ctx *c) { t_gate_ret = 1; rb_park_gate(c); t_gate_ret = 0; }
+long long rb_park_fiber_parks(void) { return (long long)g_park_fib; }
+uint64_t os_fiber_cur_key(void);
+static void park_gate_fiber(Ctx *c) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_MAC_PARK_FIBER"); on = !(e && e[0] == '0'); }
+    /* (SwitchToFiber too: the hold's look at the fibers, repeated until it finds them quiet, found them so in the middle of
+     * a switch, when neither fiber is marked as running: the fiber switched to then ran on under the capture, all of the
+     * imports counted in the first 0.2 ms of one. Parked at its return from SwitchToFiber it counts as busy at the next
+     * look; the hold lets its threads go for that, which lets this fiber go on to its next wait.) */
+    if (!on || !c->in_import || !waiting_import(c->in_import)) return;
+    if (!os_fiber_cur_key() || os_mutexes_held_here()) return;
+    AcquireSRWLockExclusive(&g_park_lock);
+    if (__atomic_load_n(&g_park_on, __ATOMIC_ACQUIRE)) {
+        LONG e0 = __atomic_load_n(&g_park_epoch, __ATOMIC_ACQUIRE);
+        g_park_fib++;
+        g_park_fib_wait++;
+        int rounds = 0;
+        /* (at SwitchToFiber: only while the ring really copies; a hold that is still looking for its quiet moment has this
+         * fiber as busy and may let no thread go, so after 3 ms without a copy it goes on to its next wait by itself) */
+        extern volatile int g_mac_rb_copy; int sw = strstr(c->in_import, "SwitchToFiber") != NULL; LARGE_INTEGER q0, q1; QueryPerformanceCounter(&q0);
+        while (__atomic_load_n(&g_park_on, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_park_epoch, __ATOMIC_ACQUIRE) == e0) {
+            if (sw) { SleepConditionVariableSRW(&g_park_cv, &g_park_lock, 1, 0); QueryPerformanceCounter(&q1); if (!g_mac_rb_copy && q1.QuadPart - q0.QuadPart > 30000) break; continue; }
+            SleepConditionVariableSRW(&g_park_cv, &g_park_lock, 100, 0);
+            if (++rounds == 3) { static int said; if (said++ < 12) { extern void *volatile g_park_req_ra; Dl_info di; const char *sn = dladdr(g_park_req_ra, &di) && di.dli_sname ? di.dli_sname : "?";
+                printf("r1: PARK (macOS): a job fiber parked for 300 ms at %s: the park was last requested from %s+%lx and is still on\n", c->in_import, sn, (unsigned long)((uintptr_t)g_park_req_ra - (uintptr_t)(dladdr(g_park_req_ra, &di) ? di.dli_saddr : 0))); fflush(stdout); } }
+        }
+        if (__atomic_load_n(&g_park_epoch, __ATOMIC_ACQUIRE) != e0) {      /* released by a let_go: counted as leaving since then */
+            if (t_gate_ret) c->in_import = NULL;                             /* (guest code runs from here; the import's wrapper sets the name it had before) */
+            __atomic_sub_fetch(&g_park_fib_leaving, 1, __ATOMIC_ACQ_REL);
+        } else g_park_fib_wait--;
+    }
+    ReleaseSRWLockExclusive(&g_park_lock);
+}
+/* (the same hole at a fiber's first run: os_threads.c fiber_main enters the job's code with no import before it. A
+ * worker that switched to a new job fiber just as the hold found its quiet moment ran the job under the capture: a
+ * burst of its memcpy calls in the first 0.4 ms. It waits here while the ring copies.) */
+void rb_park_fiber_entry(void) {
+    extern volatile int g_mac_rb_copy;
+    if (!g_mac_rb_copy || !__atomic_load_n(&g_park_on, __ATOMIC_ACQUIRE) || GetCurrentThreadId() == g_park_owner) return;
+    { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_MAC_PARK_FIBER"); on = !(e && e[0] == '0'); } if (!on) return; }
+    AcquireSRWLockExclusive(&g_park_lock);
+    while (__atomic_load_n(&g_park_on, __ATOMIC_ACQUIRE) && g_mac_rb_copy) SleepConditionVariableSRW(&g_park_cv, &g_park_lock, 1, 0);
+    g_park_fib++;
+    ReleaseSRWLockExclusive(&g_park_lock);
+}
+#endif
 void rb_park_let_go(Ctx *c) {
     RbSlot *s = slot_of(c);
     if (!s) return;
     AcquireSRWLockExclusive(&g_park_lock);
+#ifdef __APPLE__
+    __atomic_add_fetch(&g_park_epoch, 1, __ATOMIC_ACQ_REL);
+    if (g_park_fib_wait) { __atomic_add_fetch(&g_park_fib_leaving, g_park_fib_wait, __ATOMIC_ACQ_REL); g_park_fib_wait = 0; }
+#endif
     __atomic_store_n(&s->hold_forever, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s->let_go, 1, __ATOMIC_RELEASE);
     WakeAllConditionVariable(&g_park_cv);
@@ -118,6 +186,9 @@ void rb_park_gate(Ctx *c) {
     if (!__atomic_load_n(&g_park_on, __ATOMIC_ACQUIRE)) return;          /* one load when no park is in progress */
     if (GetCurrentThreadId() == g_park_owner) return;
     RbSlot *s = slot_of(c);
+#ifdef __APPLE__
+    if (!s) { park_gate_fiber(c); return; }
+#endif
     if (!s) return;
     if (!waiting_import(c->in_import)) { __atomic_store_n(&s->state, RB_PARK_RUNNING, __ATOMIC_RELEASE); return; }
     if (os_mutexes_held_here()) { __atomic_store_n(&s->state, RB_PARK_MUTEX, __ATOMIC_RELEASE); return; }
@@ -134,6 +205,9 @@ void rb_park_gate(Ctx *c) {
     ReleaseSRWLockExclusive(&g_park_lock);
 }
 
+#ifdef __APPLE__
+int rb_park_has_slot(Ctx *c) { return slot_of(c) != NULL; }
+#endif
 int rb_park_parked(Ctx *c) { RbSlot *s = slot_of(c); return s ? (int)__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) : RB_PARK_RUNNING; }
 int rb_park_owner(void) { return (int)g_park_owner; }
 uintptr_t rb_park_host_sp(Ctx *c) { RbSlot *s = slot_of(c); return s ? __atomic_load_n(&s->host_sp, __ATOMIC_ACQUIRE) : 0; }

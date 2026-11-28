@@ -633,7 +633,29 @@ LPVOID CreateFiberEx(SIZE_T commit, SIZE_T reserve, DWORD flags, LPFIBER_START_R
     Fiber *f = calloc(1, sizeof *f);
     f->fn = fn; f->param = param;
     f->stack_size = reserve ? reserve : (SIZE_T)1 << 20;
+#ifdef __APPLE__
+    {   /* (macOS, 2026-11-28) with no address asked for, the kernel put these stacks (256 MB each) in the free space of
+         * the game's own address windows: 7107500000 right after the image, 7210970000.. in the middle of the module
+         * area. The rollback leaves a host stack inside a window out of the saved state, page by page, and those marks
+         * stay when the fiber is deleted: whatever the game maps there later is never saved or put back. Now they go
+         * to a range of their own far above the windows; an address that still falls in 7000000000..7800000000 is
+         * given back and the next one tried. SSBU_MAC_FIBER_ARENA=0: as before. */
+        static int on = -1; static volatile uintptr_t next = 0x200000000000ull;
+        if (on < 0) { const char *e = getenv("SSBU_MAC_FIBER_ARENA"); on = !(e && e[0] == '0'); }
+        f->stack = MAP_FAILED;
+        for (int tries = 0; on && tries < 16 && f->stack == MAP_FAILED; tries++) {
+            uintptr_t want = __atomic_fetch_add(&next, (f->stack_size + 0xffffff) & ~(uintptr_t)0xffffff, __ATOMIC_ACQ_REL);
+            if (want >= 0x600000000000ull) { __atomic_store_n(&next, 0x200000000000ull, __ATOMIC_RELEASE); continue; }
+            void *p = mmap((void *)want, f->stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+            if (p == MAP_FAILED) continue;
+            if ((uintptr_t)p >= 0x7000000000ull && (uintptr_t)p < 0x7800000000ull) { munmap(p, f->stack_size); continue; }
+            f->stack = p;
+        }
+        if (f->stack == MAP_FAILED) f->stack = mmap(NULL, f->stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+    }
+#else
     f->stack = mmap(NULL, f->stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+#endif
     if (f->stack == MAP_FAILED) { free(f); return NULL; }
 #if defined(__APPLE__) && defined(__aarch64__)
     memset(&f->uc, 0, sizeof f->uc);
