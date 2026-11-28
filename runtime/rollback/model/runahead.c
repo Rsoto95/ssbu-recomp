@@ -232,7 +232,7 @@ static int ra_hold_save(void) {
         if (!h || GetThreadId(h) == me) continue;
         Th *t = &g_guest_threads.table[g_guest_threads.count++]; memset(t, 0, sizeof *t); t->h = h; t->c = tc; t->name = nm ? nm : "?";
     }
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     mark_network_threads();
 #endif
     g_guest_threads.info_count = 0; while (guest_thread_info(g_guest_threads.info_count, &tc, &nm, &h)) g_guest_threads.info_count++;
@@ -324,7 +324,7 @@ void ra_hold_restore(void) {
     g_guest_threads.mismatch = 0; g_guest_threads.running = 0;
 #ifndef _WIN32
     double t0 = now_ms();
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     static int nw = -1, ww = -1, aw = -1;
     if (nw < 0) { const char *e = getenv("SSBU_RB_NET_THREAD_WAIT"); nw = !(e && e[0] == '0'); }
     if (!os_thread_network_excluded()) nw = 0;           /* a fully rewound network thread must be at the saved wait */
@@ -340,7 +340,7 @@ void ra_hold_restore(void) {
         for (;;) {
             int st = rb_park_parked(t->c);
             int audio = ra_audio(t->name);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
             /* Network/worker/presentation state stays current: do not run a parked thread just to revisit an old wait.
              * The first two are external side channels; every other thread whose wait moved is a service/presentation
              * thread too (VSync count, render dispatch, module manager, file loaders ...). Take it as it is after 5 ms:

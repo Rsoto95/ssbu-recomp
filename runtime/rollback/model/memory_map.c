@@ -5,7 +5,10 @@
 #define _GNU_SOURCE
 #endif
 #include "game_state_internal.h"
-#ifndef _WIN32
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#elif !defined(_WIN32)
 #include <link.h>
 #include <elf.h>
 #endif
@@ -70,7 +73,28 @@ uint8_t *g_ar;
 static int cmp_rng(const void *x, const void *y) { const Rng *a = x, *b = y; return a->a < b->a ? -1 : a->a > b->a; }
 /* host DLLs that run fighter code (fighters_bin\*.dll, track S): their writable sections are simulation state too */
 
-#ifndef _WIN32
+#ifdef __APPLE__
+/* macOS: the same modules (lua2cpp_*, nro_bin) from dyld's image list; a writable segment of a Mach-O image is a
+ * LC_SEGMENT_64 whose initial protection has the write bit (__DATA, __DATA_DIRTY; add_span keeps the read-write parts). */
+static void add_fighter_dlls(void) {
+    if (getenv("SSBU_R1_NO_DLLS")) return;
+    for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
+        const char *p = _dyld_get_image_name(i);
+        const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!p || !mh || mh->magic != MH_MAGIC_64 || (!strstr(p, "lua2cpp_") && !strstr(p, "nro_bin"))) continue;
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        const struct load_command *lc = (const struct load_command *)(mh + 1);
+        for (uint32_t k = 0; k < mh->ncmds; k++, lc = (const struct load_command *)((const uint8_t *)lc + lc->cmdsize)) {
+            const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+            if (lc->cmd != LC_SEGMENT_64 || !(sg->initprot & 2) || !sg->vmsize || !strcmp(sg->segname, "__LINKEDIT")) continue;
+            uintptr_t lo = (uintptr_t)(sg->vmaddr + (uint64_t)slide) & ~(uintptr_t)(PG - 1);
+            uintptr_t hi = ((uintptr_t)(sg->vmaddr + (uint64_t)slide + sg->vmsize) + PG - 1) & ~(uintptr_t)(PG - 1);
+            add_span((uint8_t *)lo, (uint8_t *)hi);
+        }
+    }
+    if (g_session.cycle == 0 && g_session.phase == 0) LOG("r1: fighter modules: their writable segments are in the state\n");
+}
+#elif !defined(_WIN32)
 static int phdr_cb(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size; (void)data;
     const char *p = info->dlpi_name ? info->dlpi_name : "";

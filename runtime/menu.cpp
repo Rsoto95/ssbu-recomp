@@ -1233,7 +1233,7 @@ static void sec_experimental(void) {
         static int rb_have = -1, rb_on = -1, rb_on0;
         if (rb_have < 0) {
             char v[16];
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
             rb_have = 1;
 #else
             rb_have = 0;

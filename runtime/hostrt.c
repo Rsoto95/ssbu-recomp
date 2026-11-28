@@ -387,7 +387,7 @@ void icall_dump(FILE *out, uint64_t main_ctx) {
                     (unsigned long long)g_icall[i].x0, (unsigned long long)g_icall[i].x1, (unsigned long long)g_icall[i].x2);
 }
 
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
 int rb_fault_absorb_icall(Ctx *c, uint64_t addr);      /* rollback/controller/fault_recovery*.c */
 static int rb_icall_absorb(Ctx *c, uint64_t addr) { return rb_fault_absorb_icall(c, addr); }
 #else
@@ -608,7 +608,7 @@ void guest_freeze_wait(void) { while (g_guest_frozen) Sleep(5); }
 volatile LONG g_rb_audio_off;
 const char *guest_thread_name_of(DWORD tid);       /* os_threads.c */
 int os_mutexes_held_here(void);                    /* os_threads.c */
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 void rb_park_gate(Ctx *c);                         /* rollback/rb_park.c */
 #define RB_PARK_GATE(c) rb_park_gate(c)
 #else
@@ -1215,7 +1215,7 @@ static void crash_file_report(int sig, siginfo_t *si, ucontext_t *u) {
     fclose(f);
 }
 static void install_crash_handler(void);
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 int rb_fault_try_absorb(void *uc, void *addr);          /* rollback/controller/fault_recovery_posix.c: the safety net under the rollback */
 #endif
 static void crash_signal(int sig, siginfo_t *si, void *uc) {
@@ -1224,7 +1224,7 @@ static void crash_signal(int sig, siginfo_t *si, void *uc) {
         install_crash_handler();                    /* SA_RESETHAND took the handler away on entry */
         return;
     }
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     if ((sig == SIGSEGV || sig == SIGBUS) && rb_fault_try_absorb(u, si->si_addr)) {   /* a leaf read / plain move in the lifted code during a fight */
         install_crash_handler();
         return;

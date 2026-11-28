@@ -235,7 +235,7 @@ void restore(Ctx *c) {
         for (size_t p = 0; p < r->n / PG; p++) {
             uint8_t *a = r->a + p * PG, *s = r->s + p * PG;
             if (r->async && r->async[p]) continue;
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
             if (is_nosim(a)) continue;                     /* network stacks and other external state are not rewound */
 #endif
             if (memcmp(a, s, PG)) {
@@ -289,7 +289,7 @@ void verify(void) {
         MEMORY_BASIC_INFORMATION m;
         if (!VirtualQuery(r->a, &m, sizeof m) || m.State != MEM_COMMIT || (uint8_t *)m.BaseAddress + m.RegionSize < r->a + r->n) continue;
         for (size_t p = 0; p < r->n / PG; p++) {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
             if (is_nosim(r->a + p * PG)) continue;
 #endif
             if (!r->dirty[p] && !(r->async && r->async[p]) && memcmp(r->a + p * PG, r->s + p * PG, PG)) {

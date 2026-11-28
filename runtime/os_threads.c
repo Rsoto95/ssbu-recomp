@@ -10,10 +10,10 @@
 #include <windows.h>
 #include "runtime.h"
 #include "hostrt.h"
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 #include "rollback/rb_park.h"                     /* rollback: cooperative parking at SDK import boundaries */
 #endif
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 int os_thread_network_excluded(void);             /* rollback/model/threads.c */
 #endif
 void os_mutex_ctx_bind(Ctx *c, int *held, void **stack);
@@ -280,7 +280,7 @@ void os_wait_report(FILE *out) {
  * run's context with the NEW run's thread handle, a context that never changes again (guest code, no import) paired with a
  * live thread. The older slots of the object are stale from then on: no handle is given out for them. */
 static void thread_slots_stale(Obj *o, LONG slot) { for (LONG j = 0; j < slot && j < 256; j++) if (g_threads[j].o == o) g_threads[j].stale = 1; }
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 /* A long session starts more threads than the 256 slots (Pia/NetSystem are started again for every room). Reuse a
  * slot whose run is over instead of appending past the table: a live thread that started after the 256th start would
  * otherwise never be held or marked (the Pia ReceiveThreadStream of the second room in the two-instance run). */
@@ -322,7 +322,7 @@ const char *guest_thread_name_of(DWORD tid) {
     }
     return NULL;
 }
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 /* The online network's own threads (Pia / nn::ldn): their state is an external side channel, not simulation state. The ring
  * holds them at a wait, but must not rewind their guest stack/registers or absorb their faults (rollback/model/threads.c and
  * rollback/controller/fault_recovery_posix.c). */
@@ -343,12 +343,12 @@ static DWORD WINAPI thread_main(LPVOID arg) {
     t_thread = o->key;
     { void display_perf_thread(void); display_perf_thread(); }      /* track V session 14: the game's threads on the performance cores of a hybrid CPU (display.c; SSBU_PCORES=0 off) */
     Ctx *c = new_ctx(o->stack + o->stack_size);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     rb_park_bind(c);
 #endif
     os_mutex_ctx_bind(c, os_mutex_held_slot(), os_mutex_stack_slot());
     wr64(c->tpidr + 0x1f8, o->key);                   /* Horizon thread-local region: the ThreadType pointer lives at +0x1f8 */
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     LONG slot = thread_slot_claim(o, c);
     if (os_thread_is_network_name(o->name ? (const char *)(uintptr_t)o->name : NULL)) {
         printf("r1: NETWORK: %s starts as guest thread %ld (start %ld)\n", (const char *)(uintptr_t)o->name, slot, (long)g_threads_n);
@@ -366,11 +366,11 @@ static DWORD WINAPI thread_main(LPVOID arg) {
     pkey_run_destructors(c);                          /* pthread keys a plugin's Rust std made on this game thread */
     tls_run_destructors(c);
     os_mutex_ctx_unbind(c);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     rb_park_unbind(c);
 #endif
     trace_printf("--- thread %llx finished\n", (unsigned long long)o->key);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     if (os_thread_network_excluded() && os_thread_is_network_name((const char *)(uintptr_t)o->name)) { void r1_sim_clear(uint64_t, uint64_t); r1_sim_clear(o->stack, o->stack_size); }
 #endif
     EnterCriticalSection(&o->cs);
@@ -1244,12 +1244,12 @@ static DWORD WINAPI pthread_main(LPVOID arg) {
     Obj *o = arg;
     t_thread = o->key;
     Ctx *c = new_ctx(o->stack + o->stack_size);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     rb_park_bind(c);
 #endif
     os_mutex_ctx_bind(c, os_mutex_held_slot(), os_mutex_stack_slot());
     wr64(c->tpidr + 0x1f8, o->key);                   /* the ThreadType pointer, as for nn::os threads */
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     LONG slot = thread_slot_claim(o, c);
 #else
     LONG slot = InterlockedIncrement(&g_threads_n) - 1;
@@ -1263,7 +1263,7 @@ static DWORD WINAPI pthread_main(LPVOID arg) {
     pkey_run_destructors(c);
     tls_run_destructors(c);
     os_mutex_ctx_unbind(c);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     rb_park_unbind(c);
 #endif
     trace_printf("--- pthread %llx finished\n", (unsigned long long)o->key);

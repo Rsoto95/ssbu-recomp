@@ -91,7 +91,7 @@ static void park_release_all(void) {
 #endif
     for (int i = 0; i < g_guest_threads.count; i++) g_guest_threads.table[i].held = 0;
 }
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 /* The Linux-only network exclusion. SSBU_RB_NET_THREAD_EXCLUDE=0 rewinds Pia/NetSystem like Windows (stacks,
  * registers and heap together); the network wait exception is then off too (runahead.c). */
 int os_thread_network_excluded(void) {
@@ -128,7 +128,7 @@ void park(int restore_mode) {
             if (!h || GetThreadId(h) == me) continue;
             Th *t = &g_guest_threads.table[g_guest_threads.count++]; memset(t, 0, sizeof *t); t->h = h; t->c = tc; t->name = nm ? nm : "?";
         }
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
         mark_network_threads();
 #endif
         g_guest_threads.info_count = 0; while (guest_thread_info(g_guest_threads.info_count, &tc, &nm, &h)) g_guest_threads.info_count++;
@@ -213,7 +213,7 @@ void restore_thread_regs(void) {     /* callee-saved registers + sp of each thre
     for (int i = 0; i < g_guest_threads.count; i++) {
         Th *t = &g_guest_threads.table[i];
         if (!t->same || (t->imp && strstr(t->imp, "Fiber"))) continue;
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
         if (os_thread_network_excluded() && os_thread_is_network_name(t->name)) continue;   /* network threads keep their current state */
 #endif
         for (int r = 19; r < 32; r++) t->c->x[r] = t->regs.x[r];

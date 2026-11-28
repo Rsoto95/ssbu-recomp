@@ -46,7 +46,7 @@ ecomp_nro.py) gives
 typedef struct { uint64_t lp; void (*fn)(Ctx *, uint64_t); } NroResume;
 int nro_unwind_module(uint64_t pc, uint64_t *base, uint64_t *size, const NroResume **tab, int *count, const char **name);   /* nnro.c */
 int cxxrt_readable(uint64_t p, size_t n);               /* nncxxrt.c */
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
 int rb_fault_absorb_unwind(Ctx *c);                        /* rollback/controller/fault_recovery.c */
 int rb_fault_net_active(void);
 void rb_fault_note_repair(uint64_t where_);
@@ -366,7 +366,7 @@ typedef struct { jmp_buf jb; void (*body)(Ctx *, uint64_t); uint64_t cfa; int he
  * same catch frame (its CFA and body), so the throw finds it instead of terminating. A stale stack reused by another fiber
  * with the same guest CFA and body is the one case this cannot tell apart; the pass is reloaded either way. Windows keeps the
  * hs15 drop: a record on a deleted fiber stack must not be revived there. */
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 int nnunwind_catch_valid(uint64_t cfa, uint64_t jb) {
     if (!cxxrt_readable(jb, sizeof(CatchFrame))) return 0;
     CatchFrame *cf = (CatchFrame *)(uintptr_t)jb;
@@ -686,7 +686,7 @@ static int reload_via_host_catch(Ctx *c, uint64_t exc) {
  * the ring reloads the last healthy state at its safe point. It returns 0 when the net is off or no catch frame is on
  * this stack; it never returns when it recovers. The guard stops a terminate inside the recovery from re-entering it;
  * eh_raise clears it for the next throw. Linux only: Windows keeps its old terminate path. */
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 static __thread volatile LONG g_recovering;
 int nnunwind_recover_terminate(Ctx *c) {
     if (!rb_fault_net_active()) return 0;
@@ -753,6 +753,9 @@ __declspec(noreturn) void nnunwind_bail_trampoline(void) {
     if (best->ctx) { best->ctx->x[0] = 0; best->ctx->x[1] = 0; }      /* the function returns 0 (see reload_via_host_catch) */
     longjmp(best->jb, 1);
 }
+#elif defined(__APPLE__)
+/* macOS (arm64): no cut back to a catch frame yet (the Linux one below reads glibc's x86-64 jmp_buf): the fault is stepped over instead */
+int nnunwind_bail_context_posix(void *uc) { (void)uc; return 0; }
 #elif defined(__linux__)
 /* POSIX version of the cut (Phase 4 of plan/LINUX_ROLLBACK_ONLINE_PLAN.md): a SIGSEGV in a pass that is already tainted is
  * answered by resuming at the innermost nro_catch_call frame of this stack as if its setjmp had returned 1. The kernel
@@ -783,7 +786,7 @@ int nnunwind_bail_context_posix(void *uc) { (void)uc; return 0; }     /* macOS: 
 #endif
 
 static void eh_raise(Ctx *c, int reason) {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     InterlockedExchange(&g_recovering, 0);
 #endif
     uint64_t exc = eh_in_flight(c);
@@ -850,7 +853,7 @@ static void eh_raise(Ctx *c, int reason) {
             eh_terminate(c, "the handler cannot be entered");
         }
         if (!found) {
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
             {   /* which fiber this throw is on, and whether it was born inside a rolled-back window (rollback/model/threads.c) */
                 extern uint64_t os_fiber_cur_key(void); extern const char *rb_born_info(uint64_t key, char *buf, size_t n); extern long long g_rgs_next;
                 static volatile LONG nfib; char bi[160]; uint64_t fk = os_fiber_cur_key();

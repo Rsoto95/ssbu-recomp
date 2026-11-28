@@ -122,7 +122,7 @@ int is_nosim(uint8_t *a) {
     if ((uintptr_t)a >= WIN2 && (uintptr_t)a < WIN2 + WN2) return g_ns2[(size_t)((uintptr_t)a - WIN2) >> 12];
     return 0;
 }
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 /* A network thread ended: its guest stack is ordinary simulation memory again when the game reuses it. (Only the network
  * stack pages are cleared here; host stacks / audio pages are never reused as simulation memory.) */
 void r1_sim_clear(uint64_t a, uint64_t n) {
@@ -140,6 +140,14 @@ void r1_register_heap(void) {
         register_imports(md, 3);
     }
     if (!r1_on() || getenv("SSBU_R1_CRT_HEAP")) return;
+#ifdef __APPLE__
+    /* (2026-11-27, first rollback run on macOS: "sdklift: cannot map the SDK image at 7500000000") left to itself the kernel put
+     * these 32 GB at 0x73001c0000, right behind the game's image and over the place the SDK image is mapped at afterwards
+     * (on Linux an address-less mapping lands far above, near the top of the address space). macOS gives no large mapping
+     * below 0x7000000000 whatever the hint, and honours a hint above it: a place of its own far above the game's ranges. */
+    for (uint64_t at = 0x100000000000ull; !g_ar && at <= 0x400000000000ull; at += 0x100000000000ull) g_ar = VirtualAlloc((void *)(uintptr_t)at, AR_SIZE, MEM_RESERVE, PAGE_NOACCESS);
+    if (!g_ar)
+#endif
     g_ar = VirtualAlloc(NULL, AR_SIZE, MEM_RESERVE, PAGE_NOACCESS);
     if (!g_ar || !VirtualAlloc(g_ar, 1u << 20, MEM_COMMIT, PAGE_READWRITE)) { g_ar = NULL; LOG("r1: guest heap reservation FAILED\n"); return; }
     ARH->bump = 4096; ARH->committed = 1u << 20;

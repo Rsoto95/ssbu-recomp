@@ -617,15 +617,15 @@ void eh_enter_pad(Ctx *c, const EhPad *pad) {
 
 /* ---- terminate and raise */
 static uint64_t g_ti_exception[2];
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 int nnunwind_recover_terminate(Ctx *c);                   /* nnunwind.c: unwind the host stack to a catch frame and reload */
 static __thread volatile LONG g_terminating;
 #endif
 void eh_terminate(Ctx *c, const char *why) {
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
     { void rg_dump_recent_loads(const char *w); rg_dump_recent_loads("the game is about to end (std::terminate)"); }
 #endif
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     /* Before the game ends: with the rollback's safety net on, a throw that could not be walked or delivered is cut back
      * to the innermost nro_catch_call frame of this stack; the pass is tainted and the ring reloads the last healthy
      * state at its next safe point. g_terminating stops a terminate inside that recovery from re-entering it; eh_raise
@@ -665,7 +665,7 @@ void eh_terminate(Ctx *c, const char *why) {
 static EhRaiseFn g_eh_raise;
 void eh_set_unwinder(EhRaiseFn raise) { g_eh_raise = raise; }
 static void eh_raise(Ctx *c, uint64_t exc, int reason, const char *how) {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     InterlockedExchange(&g_terminating, 0);
 #endif
     EhState *st = eh_state(c);

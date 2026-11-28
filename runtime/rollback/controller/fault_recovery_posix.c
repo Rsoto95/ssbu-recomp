@@ -55,6 +55,62 @@ static int fr_note(const char *what, uint64_t where_, uint64_t addr) {
  * "one memory move + ret": the register file is left as if the helper returned 0 (a load) or did nothing (a store), and execution
  * resumes after the helper's ret. A move inside a bigger function is stepped over the same way. Anything else is refused: the pass
  * then ends as before. */
+#if defined(__APPLE__) && defined(__aarch64__)
+/* macOS on Apple Silicon: the lifted host code is arm64, where every instruction is four bytes. A fault in one of the
+ * "loads and stores" of the A64 encoding (bits 27 and 25 = 1, 0) is answered as on x86-64: a load gives 0 (its
+ * destination register(s) cleared), a store is dropped (a store-exclusive reports success), the base register of a
+ * pre / post-indexed form is left as it was, and execution goes on at the next instruction. A leaf helper needs no
+ * form of its own here: its ret runs next and returns the 0. There is no cut back to a catch frame yet
+ * (nnunwind_bail_context_posix answers 0 on macOS): a tainted pass keeps stepping over up to the runaway limit. */
+#include <signal.h>
+#include <sys/ucontext.h>
+static void fr_zero_x(ucontext_t *u, int r) {
+    if (r < 29) u->uc_mcontext->__ss.__x[r] = 0;
+    else if (r == 29) u->uc_mcontext->__ss.__fp = 0;
+    else if (r == 30) u->uc_mcontext->__ss.__lr = 0;       /* 31: the zero register */
+}
+static int fr_emulate_a64(ucontext_t *u, uint32_t in) {
+    if ((in & 0x0a000000u) != 0x08000000u) return 0;       /* not a load or a store */
+    int rt = (int)(in & 31), rt2 = -1, vec = (int)(in >> 26 & 1), load, rs = -1;
+    unsigned cls = in >> 28 & 3;                            /* bits 29:28 */
+    if (cls == 0) {                                         /* exclusive / ordered (V = 0), or SIMD structure loads and stores (V = 1) */
+        load = (int)(in >> 22 & 1);
+        if (!vec) {
+            if (!load && !(in >> 23 & 1)) rs = (int)(in >> 16 & 31);      /* STXR / STLXR / STXP: the status register */
+            if (load && (in >> 21 & 1) && !(in >> 23 & 1)) rt2 = (int)(in >> 10 & 31);      /* LDXP / LDAXP */
+        }
+    } else if (cls == 1) { if (in >> 24 & 1) return 0; load = 1; }      /* load literal */
+    else if (cls == 2) { load = (int)(in >> 22 & 1); rt2 = (int)(in >> 10 & 31); }      /* pairs */
+    else {                                                  /* one register: unsigned offset, unscaled, pre / post-indexed, register offset */
+        unsigned opc = in >> 22 & 3;
+        load = vec ? (int)(opc & 1) : opc != 0;
+    }
+    if (load) {
+        if (vec) { memset(&u->uc_mcontext->__ns.__v[rt], 0, 16); if (rt2 >= 0) memset(&u->uc_mcontext->__ns.__v[rt2], 0, 16); }
+        else { fr_zero_x(u, rt); if (rt2 >= 0) fr_zero_x(u, rt2); }
+    } else if (rs >= 0) fr_zero_x(u, rs);                   /* "the store was done" */
+    u->uc_mcontext->__ss.__pc += 4;
+    return 1;
+}
+static volatile LONG g_fr_testing;                         /* TEST ONLY (SSBU_RB_FAULT_TEST): see rb_fault_test_tick */
+/* Called by hostrt.c's SIGNAL handler before its report. 1 = absorbed, the thread continues at the adjusted context. */
+int rb_fault_try_absorb(void *uc, void *addr) {
+    ucontext_t *u = uc;
+    if (!fr_enabled()) return 0;
+    uintptr_t ip = (uintptr_t)u->uc_mcontext->__ss.__pc;
+    if (!g_fr_testing && guest_function_of(ip) == 0) { InterlockedIncrement64(&g_fr_not_absorbable); LOG("r1: FAULT RECOVERY: a fault at %p is outside the game's code: not absorbable\n", (void *)ip); return 0; }
+    uint32_t in;
+    memcpy(&in, (const void *)ip, 4);
+    _STRUCT_MCONTEXT64 was = *u->uc_mcontext;
+    if (!fr_emulate_a64(u, in)) {
+        InterlockedIncrement64(&g_fr_not_absorbable);
+        LOG("r1: FAULT RECOVERY: a fault at %p is not a load or a store: not absorbable (instruction %08x)\n", (void *)ip, in);
+        return 0;
+    }
+    if (!fr_note(g_fr_pending || g_fr_in_pass >= FR_BAIL ? "stepped over (pass already tainted)" : "load / store stepped over", ip, (uint64_t)(uintptr_t)addr)) { *u->uc_mcontext = was; return 0; }
+    return 1;
+}
+#else
 #include <signal.h>
 #include <ucontext.h>
 
@@ -169,6 +225,8 @@ int rb_fault_try_absorb(void *uc, void *addr) {
     fr_regs_store(&r, u);
     return 1;
 }
+
+#endif
 
 /* call_indirect on an address that is not a function (hostrt.c): skip the call, x0 = 0. */
 int rb_fault_absorb_icall(Ctx *c, uint64_t addr) {

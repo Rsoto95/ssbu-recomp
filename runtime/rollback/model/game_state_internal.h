@@ -410,7 +410,7 @@ void slow_report(const char *when);    /* model/threads.c */
 void unpark(void);    /* model/threads.c */
 void restore_thread_regs(void);    /* model/threads.c */
 void park_report(const char *when);    /* model/threads.c */
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 void mark_network_threads(void);       /* model/threads.c: Pia / NetSystem stacks are not simulation state */
 #endif
 uint64_t map_sym(const char *want);    /* model/threads.c */
@@ -476,7 +476,7 @@ void ra_frame_end(double te);    /* model/runahead.c */
 void ra_init(void);    /* model/runahead.c */
 int is_nosim(uint8_t *a);    /* model/guest_heap.c */
 void r1_nosim(uint64_t a, uint64_t n);    /* model/guest_heap.c: pages not rolled back (audio, host stacks, network threads) */
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 void r1_sim_clear(uint64_t a, uint64_t n);    /* ... and back to simulation when a network thread ends */
 int os_thread_is_network_name(const char *name);    /* os_threads.c: Pia / NetSystem */
 int os_thread_guest_stack(HANDLE h, uint64_t *lo, uint64_t *hi);

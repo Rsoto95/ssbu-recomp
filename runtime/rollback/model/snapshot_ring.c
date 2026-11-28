@@ -29,7 +29,7 @@
  * against a run without it and every re-run frame against the frame it replays. SSBU_RB_SIM_SKIP=<mask>: run-ahead's
  * kick-skip mask in re-run passes except the last one (experiment). SSBU_RB_PARK_MS (default 30): hold limit. */
 #include "game_state_internal.h"
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 #include "../rb_park.h"
 #endif
 /* Functions and variables of other runtime files that only this file uses: */
@@ -763,7 +763,7 @@ static void rgc_before(void) {                          /* threads held, before 
     memcpy(g_rgc_now, (void *)(uintptr_t)g_catch_addr, sizeof g_rgc_now);
 }
 void nnunwind_catch_reinsert(uint64_t cfa, uint64_t jb); void nnunwind_catch_free(unsigned i);   /* nnunwind.c (hs15: its hash and probing) */
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 int nnunwind_catch_valid(uint64_t cfa, uint64_t jb);   /* nnunwind.c: the CatchFrame at jb is still this CFA's */
 static int rgc_revive_ok(uint64_t cfa, uint64_t jb) { return nnunwind_catch_valid(cfa, jb); }
 #else
@@ -869,7 +869,7 @@ int r1_ring_load(long long frame, Ctx *c) {
         for (int i = 0; i < g_guest_threads.count; i++) if (g_guest_threads.table[i].h == cur[j].h) { if (g_guest_threads.table[i].parked && cur[j].from == g_guest_threads.table[i].from && cur[j].imp == g_guest_threads.table[i].imp) { g_guest_threads.table[i].held = 1; g_guest_threads.table[i].rsp = cur[j].rsp; g_guest_threads.table[i].rip = cur[j].rip; g_guest_threads.table[i].cok = cur[j].cok; keep = 1; } break; }
         if (keep) g_rg_kept_same++;
         else {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
             rb_park_let_go(cur[j].c);
 #else
             ResumeThread(cur[j].h);
@@ -880,7 +880,7 @@ int r1_ring_load(long long frame, Ctx *c) {
         ra_hold_restore();
         if (ra_fibers_quiet() || now_ms() - tq > 200) { if (g_ra_busy_fibers) LOG("r1: RING load: %d fibers still busy after 200 ms\n", g_ra_busy_fibers); break; }
         for (int i = 0; i < g_guest_threads.count; i++) if (g_guest_threads.table[i].held) {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
             rb_park_let_go(g_guest_threads.table[i].c);
 #else
             ResumeThread(g_guest_threads.table[i].h);
@@ -905,7 +905,7 @@ int r1_ring_load(long long frame, Ctx *c) {
             unpark();
             Ctx *tc2; const char *nm2; HANDLE h2;                  /* the threads made after that frame (stop_born_threads) go on too */
             for (int i = g_guest_threads.info_count; guest_thread_info(i, &tc2, &nm2, &h2); i++) if (h2 && GetThreadId(h2) != GetCurrentThreadId()) {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
                 rb_park_let_go(tc2);
 #else
                 ResumeThread(h2);
