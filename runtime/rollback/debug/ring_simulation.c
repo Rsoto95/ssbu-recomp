@@ -512,6 +512,8 @@ void rgs_report(void) {
 #ifdef __APPLE__
     { long long rb_park_fiber_parks(void); extern volatile LONG64 g_mac_rb_under[3];
       LOG("r1: PARK (macOS): job fibers parked at a wait %lld times; imports reached by a guest thread while the ring copied memory: %lld under captures, %lld under loads\n", rb_park_fiber_parks(), (long long)g_mac_rb_under[1], (long long)g_mac_rb_under[2]); }
+    { extern volatile LONG64 g_mac_wh_holds, g_mac_wh_waits, g_mac_wh_late;
+      LOG("r1: WORKER HOLD (macOS): %lld passes with the hold (H1 to H2), %lld worker waits at the idle wait's return, %lld let go by the 200 ms limit\n", (long long)g_mac_wh_holds, (long long)g_mac_wh_waits, (long long)g_mac_wh_late); }
 #endif
     LOG("r1: RING loads right after a capture with the threads kept held: %lld (threads kept at the same wait: %lld); fibers %d (last); stale fiber-block notes refused %lld\n", g_rg_kept_n, g_rg_kept_same, g_guest_fibers.count, g_r1_fls_stale);
     LOG("r1: RING capture: median %.3f mean %.3f p99 %.3f ms; parts (means): hold %.3f, sweep + undo log %.3f, page copy (parallel) %.3f, fibers + threads + command buffers + let go %.3f; pages %.0f + extras %.0f mean (%.1f MB)\n",

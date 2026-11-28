@@ -108,6 +108,7 @@ void rb_park_release(void) {
  * with no slot that is a guest fiber now parks at a waiting import too, until the park ends or any thread is let go (the holds let their threads go to give running jobs time, and
  * look at the fibers again after that). SSBU_MAC_PARK_FIBER=0: as before. */
 #include <dlfcn.h>
+#include <time.h>
 static volatile LONG g_park_epoch; static volatile LONG64 g_park_fib; void *volatile g_park_req_ra;
 /* (the last hole, measured: bursts of a worker's imports 0.05-0.15 ms into a capture) a parked fiber that a let_go has
  * released needs that long to wake up, and until then its context still names the wait it was parked at: the hold's
@@ -116,7 +117,22 @@ static volatile LONG g_park_epoch; static volatile LONG64 g_park_fib; void *vola
  * RETURN of its wait clears its import name before it is counted out. */
 static LONG g_park_fib_wait; static volatile LONG g_park_fib_leaving; static __thread int t_gate_ret;
 int rb_park_fibers_leaving(void) { return (int)__atomic_load_n(&g_park_fib_leaving, __ATOMIC_ACQUIRE); }
-void rb_park_gate_ret(Ctx *c) { t_gate_ret = 1; rb_park_gate(c); t_gate_ret = 0; }
+/* (the workers' hold, runahead.c mac_workers_hold: a task worker back from the scheduler's idle wait between H1 and H2) */
+const char *guest_thread_name_of(DWORD tid);
+static void mac_worker_wait(Ctx *c) {
+    extern volatile LONG g_mac_wh; extern volatile LONG64 g_mac_wh_t0, g_mac_wh_waits, g_mac_wh_late;
+    static __thread int worker = -1;
+    if (c->import_from != 0x710354ab58ull) return;
+    if (worker < 0) { const char *n = guest_thread_name_of(GetCurrentThreadId()); if (!n || n[0] == '?') return; worker = strstr(n, "TaskWorker") != NULL; }
+    if (!worker) return;
+    __atomic_add_fetch(&g_mac_wh_waits, 1, __ATOMIC_RELAXED);
+    while (__atomic_load_n(&g_mac_wh, __ATOMIC_ACQUIRE)) {
+        LARGE_INTEGER q; QueryPerformanceCounter(&q);
+        if (q.QuadPart - g_mac_wh_t0 > 2000000) { __atomic_add_fetch(&g_mac_wh_late, 1, __ATOMIC_RELAXED); break; }      /* (10 MHz: 200 ms) */
+        struct timespec ts = {0, 20000}; nanosleep(&ts, NULL);
+    }
+}
+void rb_park_gate_ret(Ctx *c) { extern volatile LONG g_mac_wh; if (g_mac_wh) mac_worker_wait(c); t_gate_ret = 1; rb_park_gate(c); t_gate_ret = 0; }
 long long rb_park_fiber_parks(void) { return (long long)g_park_fib; }
 uint64_t os_fiber_cur_key(void);
 static void park_gate_fiber(Ctx *c) {

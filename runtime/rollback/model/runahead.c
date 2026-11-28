@@ -670,12 +670,32 @@ static void ra_workers_hold(void) {
     InterlockedExchange(&g_ra_wh_on, 1);
     SetEvent(g_ra_wd_ev);
 }
+#ifdef __APPLE__
+/* (macOS, 2026-11-28) THE WORKERS' HOLD of the comment above, which this build did not have: without it a state was
+ * saved with the kick's jobs somewhere in their work (a worker inside a job's fiber at one of its waits, an event taken
+ * or not), and a load could not put that back: a thread is not moved here, and events are host state. The loop test
+ * then failed in one run of three (jobs called through garbage pointers in re-run passes, the sound thread in an endless
+ * loop). Cooperative form: from H1 to H2 a task worker that comes back from its idle wait (WaitLightEvent called at
+ * 710354ab58, the scheduler's) waits at that return (rb_park.c rb_park_gate_ret) instead of taking the kick's jobs; H2,
+ * or 200 ms without one (counted), lets it go. SSBU_MAC_WORKER_HOLD=0: off. */
+volatile LONG g_mac_wh; volatile LONG64 g_mac_wh_t0, g_mac_wh_holds, g_mac_wh_waits, g_mac_wh_late;
+static void mac_workers_hold(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_MAC_WORKER_HOLD"); on = !(e && e[0] == '0'); }
+    if (!on) return;
+    LARGE_INTEGER q; QueryPerformanceCounter(&q);
+    InterlockedExchange64(&g_mac_wh_t0, q.QuadPart); g_mac_wh_holds++;
+    InterlockedExchange(&g_mac_wh, 1);
+}
+#endif
 static void ra_kick2(Ctx *c, void *user) {           /* hook on FUN 0x7103549170 (kick of a job group): points BEFORE the call */
     (void)user;
     uint64_t lr = c->x[30];
     if (lr == GA(0x71037494fcull) && g_ra_site == GA(0x7103749b24ull) && !g_ra_off && (g_ra_phase || ra_fight_on())) {
 #ifdef _WIN32
         ra_workers_hold();      /* H1 */
+#endif
+#ifdef __APPLE__
+        mac_workers_hold();     /* H1, the cooperative form (below) */
 #endif
         {   /* (hs10, test only) SSBU_RB_NET_TEST_H1=<fight frame>,<ms>: a slow pass at the first H1 from that fight frame on (the hold watchdog's case) */
             static long long tf = -2; static int tms;
@@ -686,6 +706,9 @@ static void ra_kick2(Ctx *c, void *user) {           /* hook on FUN 0x7103549170
     if (lr == g_ra_site) { ra_step(c);
 #ifdef _WIN32
         if (g_ra_wh_on) { ra_workers_release(); SetEvent(g_ra_wd_ev); }
+#endif
+#ifdef __APPLE__
+        InterlockedExchange(&g_mac_wh, 0);      /* H2 */
 #endif
         g_ra_wd_pause = g_ra_wd_base; }      /* H2 (R3: rb_rollback.c pauses the watchdog while it runs here, and keeps the long limit during the match) */
     if ((g_ra_phase == 1 && g_ra_skip) || rgs_skip_now()) {      /* SSBU_RUNAHEAD_SKIP (experiment): job groups of the speculative pass whose result is thrown away (R2: SSBU_RB_SIM_SKIP, re-run passes but the last) */
