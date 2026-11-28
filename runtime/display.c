@@ -1169,7 +1169,7 @@ void display_present_flushed(void) { InterlockedExchange64(&g_defer_target, 0); 
  * refresh screen gets the same cadence online as in the menus), 0 = none (then rbg_step's own schedule, as before).
  * SSBU_RB_DISPLAY_TICK=0: as before. */
 int display_lock_tick_near(double t_ms, double *tick_ms, double *period_ms) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)      /* (macOS: the display link gives the ticks, see vblank_thread) */
     static int on = -1;
     if (on < 0) { const char *e = getenv("SSBU_RB_DISPLAY_TICK"); on = !(e && e[0] == '0'); }
     if (!on || old_pacing() || g_lockstep || !g_freq.QuadPart) return 0;
@@ -1190,7 +1190,7 @@ int display_lock_tick_near(double t_ms, double *tick_ms, double *period_ms) {
  * max_ms, for the tick that shows the picture that pass just gave (moved or not, see g_slip_n) and returns its time (now_ms's
  * clock); 0 = that tick was given already, did not come in time, or ticks are never moved: the caller goes on as before. */
 double display_wait_planned_tick(double max_ms) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     if (!tick_slip_on() || old_pacing() || !g_freq.QuadPart) return 0;
     LARGE_INTEGER t0, now;
     QueryPerformanceCounter(&t0);

@@ -644,6 +644,14 @@ void rb_audio_off_gate(Ctx *c) {
         return;
     }
     if (running) { running = 0; if (InterlockedDecrement(&g_audio_running) < 0) InterlockedExchange(&g_audio_running, 0); }
+#ifdef __APPLE__
+    /* (macOS, 2026-11-28) with the sound of online fights on there is nothing to wait for here, and the name of a wait set
+     * for those few instructions, at every import of a sound thread, is what the hold of a capture read now and then: it
+     * has no suspended thread to look at (rb_park.c), took the thread as blocked in a wait and saved the state with it in
+     * the middle of its code ("saved at guest code @0"). Every later load was then refused (the thread never comes back
+     * to that "wait"), or ran under it: the owner's first online match with real rollbacks ended there. */
+    if (!g_rb_audio_off) return;
+#endif
     const char *saved_name = c->in_import; uint64_t saved_from = c->import_from;
     c->in_import = "nn::os::WaitEvent (rollback: audio thread stopped)"; c->import_from = 0;
     while (g_rb_audio_off) Sleep(20);                    /* holds no mutex: safe to stay here until the fight is over */

@@ -64,6 +64,9 @@ typedef struct Obj {
     int rw_readers, rw_wcount, rw_wreads;    /* reader/writer locks: readers, write recursion, reads taken by the writer */
     volatile LONG switch_outs;               /* fibers: times it switched away (rollback/debug/call_trace.c job trace: a job that suspends in the middle) */
     int fib_dead;                            /* fibers: finalized by the game while g_r1_keep_fibers kept its host fiber (os_r1_fibers_reap) */
+#ifdef __APPLE__
+    volatile DWORD mac_owner; int mac_depth; /* mutexes (macOS): the host thread that holds it now and how many times (a pthread mutex does not show its owner) */
+#endif
 } Obj;
 
 #define BUCKETS 65536
@@ -717,11 +720,40 @@ int os_mutexes_held_by(Ctx *c) {
     return 0;
 }
 int os_mutexes_held_here(void) { return t_mtx_held; }
-static void mtx_got(Obj *o) { if (t_mtx_held < HELD_MAX) t_mtx_stack[t_mtx_held] = o; t_mtx_held++; }
+#ifdef __APPLE__
+int os_mutex_counter_of(Ctx *c) {                       /* (macOS, log) the thread's own count of guest mutexes, as its gate reads it */
+    for (int i = 0; i < g_mtx_ctx_n && i < 256; i++) if (g_mtx_ctx[i].c == c) return g_mtx_ctx[i].held ? *g_mtx_ctx[i].held : -1;
+    return -2;
+}
+#endif
+#ifdef __APPLE__
+/* (macOS, 2026-11-28) os_mutex_owner answered 0 for every mutex here, so os_mutexes_held_by said "none" for every thread:
+ * the rollback's holds counted a thread that waits with a guest mutex held as stopped, while the gate (rb_park.c, which
+ * asks the thread's own counter) lets exactly such a thread run on. It came back from its wait in the middle of a save or
+ * a load (the sound thread: saved "at guest code", then every load refused, or dead on the rewound command queue: the
+ * owner's first online match with real rollbacks). The owner is kept here: set and cleared by the thread that owns the
+ * mutex, while it owns it; a condition variable's wait gives the mutex up for its time (MAC_CVW). */
+static void mac_mtx_got(Obj *o) { if (o) { o->mac_depth++; o->mac_owner = GetCurrentThreadId(); } }
+static void mac_mtx_gone(Obj *o) { if (o) { if (o->mac_depth > 0) o->mac_depth--; if (!o->mac_depth) o->mac_owner = 0; } }
+static BOOL mac_cv_wait(CONDITION_VARIABLE *cv, Obj *m, DWORD ms) {
+    DWORD me = GetCurrentThreadId(); int mine = m->mac_owner == me;
+    if (mine) m->mac_owner = 0;
+    BOOL r = SleepConditionVariableCS(cv, &m->cs, ms);
+    if (mine) m->mac_owner = me;
+    return r;
+}
+#define MAC_CVW(cv, m, ms) mac_cv_wait(cv, m, ms)
+#else
+#define mac_mtx_got(o) ((void)0)
+#define mac_mtx_gone(o) ((void)0)
+#define MAC_CVW(cv, m, ms) SleepConditionVariableCS(cv, &(m)->cs, ms)
+#endif
+static void mtx_got(Obj *o) { if (t_mtx_held < HELD_MAX) t_mtx_stack[t_mtx_held] = o; t_mtx_held++; mac_mtx_got(o); }
 static void mtx_released(Obj *o) {                      /* the most recent hold of this mutex (unlocks need not come in reverse order) */
     int n = t_mtx_held < HELD_MAX ? t_mtx_held : HELD_MAX;
     for (int i = n - 1; i >= 0; i--) if (t_mtx_stack[i] == o) { for (int k = i; k + 1 < n; k++) t_mtx_stack[k] = t_mtx_stack[k + 1]; break; }
     if (t_mtx_held > 0) t_mtx_held--;
+    mac_mtx_gone(o);
 }
 DWORD os_mutex_owner(uint64_t key);               /* below: Win32 / glibc owner, macOS 0 */
 /* The recovery paths must not go through obj(): it takes the object table's lock and creates a record on a miss,
@@ -775,7 +807,7 @@ static void mtx_trylock(Ctx *c) { Obj *o = obj(A0); int ok = TryEnterCriticalSec
 #ifdef _WIN32
 DWORD os_mutex_owner(uint64_t key) { return key ? (DWORD)(uintptr_t)obj(key)->cs.OwningThread : 0; }
 #elif defined(__APPLE__)
-DWORD os_mutex_owner(uint64_t key) { (void)key; return 0; }       /* macOS: a pthread mutex does not show its owner */
+DWORD os_mutex_owner(uint64_t key) { return key ? obj(key)->mac_owner : 0; }     /* macOS: a pthread mutex does not show its owner: kept by mac_mtx_got / mac_mtx_gone */
 #else
 DWORD os_mutex_owner(uint64_t key) { return key ? (DWORD)obj(key)->cs.__data.__owner : 0; }     /* glibc: the owner's tid */
 #endif
@@ -819,19 +851,19 @@ static void ev_trywait(Ctx *c) { RET(ev_wait_ms(obj(A0), 0)); }
 static void ev_timedwait(Ctx *c) { uint64_t k_ = A0; L1O("event timedwait >", k_); RET(ev_wait_ms(obj(A0), ns_to_ms((int64_t)A1))); L1O("event timedwait <", k_); }
 
 /* ---------------------------------------------------------------- condition variables */
-static void cv_wait(Ctx *c) { uint64_t k_ = A0; L1O("cv wait >", k_); SleepConditionVariableCS(&obj(A0)->cv, &obj(A1)->cs, INFINITE); L1O("cv wait <", k_); }
+static void cv_wait(Ctx *c) { uint64_t k_ = A0; L1O("cv wait >", k_); MAC_CVW(&obj(A0)->cv, obj(A1), INFINITE); L1O("cv wait <", k_); }
 static void cv_timedwait(Ctx *c) {                    /* returns ConditionVariableStatus: 0 timeout, 1 signalled */
-    RET(SleepConditionVariableCS(&obj(A0)->cv, &obj(A1)->cs, ns_to_ms((int64_t)A2)) ? 1 : 0);
+    RET(MAC_CVW(&obj(A0)->cv, obj(A1), ns_to_ms((int64_t)A2)) ? 1 : 0);
 }
 static void cv_signal(Ctx *c) { L1O("cv SIGNAL", A0); WakeConditionVariable(&obj(A0)->cv); }
 static void cv_broadcast(Ctx *c) { L1O("cv BROADCAST", A0); WakeAllConditionVariable(&obj(A0)->cv); }
 /* std::condition_variable: the argument is a unique_lock<mutex> whose first word is the mutex pointer */
-static void std_cv_wait(Ctx *c) { uint64_t k_ = A0; L1O("std cv wait >", k_); SleepConditionVariableCS(&obj(A0)->cv, &obj(rd64(A1))->cs, INFINITE); L1O("std cv wait <", k_); }
+static void std_cv_wait(Ctx *c) { uint64_t k_ = A0; L1O("std cv wait >", k_); MAC_CVW(&obj(A0)->cv, obj(rd64(A1)), INFINITE); L1O("std cv wait <", k_); }
 static void std_cv_timedwait(Ctx *c) {                /* deadline: system_clock nanoseconds since 1970 */
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     int64_t now = (int64_t)(((((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 116444736000000000ULL) * 100);
-    SleepConditionVariableCS(&obj(A0)->cv, &obj(rd64(A1))->cs, ns_to_ms((int64_t)A2 - now));
+    MAC_CVW(&obj(A0)->cv, obj(rd64(A1)), ns_to_ms((int64_t)A2 - now));
 }
 
 /* ---------------------------------------------------------------- semaphores */
@@ -1351,13 +1383,13 @@ static void pt_setname(Ctx *c) {
 static void pt_sched_yield(Ctx *c) { SwitchToThread(); RET(0); }
 
 /* condition variables (statically initialised ones are all zero: found by address like the mutexes above) */
-static void pcv_wait(Ctx *c) { SleepConditionVariableCS(&obj(A0)->cv, &obj(A1)->cs, INFINITE); RET(0); }
+static void pcv_wait(Ctx *c) { MAC_CVW(&obj(A0)->cv, obj(A1), INFINITE); RET(0); }
 static void pcv_timedwait(Ctx *c) {                   /* (cond, mutex, const struct timespec *abstime): CLOCK_REALTIME deadline */
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     int64_t now = (int64_t)(((((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 116444736000000000ULL) * 100);
     int64_t deadline = (int64_t)rd64(A2) * 1000000000LL + (int64_t)rd64(A2 + 8);
-    if (!SleepConditionVariableCS(&obj(A0)->cv, &obj(A1)->cs, ns_to_ms(deadline - now))) { RET(GetLastError() == ERROR_TIMEOUT ? P_ETIMEDOUT : P_EINVAL); return; }
+    if (!MAC_CVW(&obj(A0)->cv, obj(A1), ns_to_ms(deadline - now))) { RET(GetLastError() == ERROR_TIMEOUT ? P_ETIMEDOUT : P_EINVAL); return; }
     RET(0);
 }
 static void pcv_signal(Ctx *c) { WakeConditionVariable(&obj(A0)->cv); RET(0); }

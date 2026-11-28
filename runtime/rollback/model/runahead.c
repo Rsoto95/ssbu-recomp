@@ -380,6 +380,11 @@ void ra_hold_restore(void) {
                 t->held = 1; g_guest_threads.mismatch++;
                 if (audio || !(waiting_import(t->c->in_import))) g_guest_threads.running++;
                 if (audio) { static int said; if (said++ < 20) LOG("r1: hold for a load: sound thread %s not at its wait after %.1f ms: the load is refused (sound-safe loads)\n", t->name ? t->name : "?", now_ms() - t0); }
+#ifdef __APPLE__
+                int os_mutex_counter_of(Ctx *c);
+                if (audio) { static int said2; if (said2++ < 40) LOG("r1: hold for a load (macOS): %s: saved at %s @%llx, now %s @%llx, gate state %d, guest mutexes held %d, its own count %d\n", t->name ? t->name : "?",
+                    t->imp ? t->imp : "guest code", (unsigned long long)t->from, t->c->in_import ? t->c->in_import : "guest code", (unsigned long long)t->c->import_from, rb_park_parked(t->c), os_mutexes_held_by(t->c), os_mutex_counter_of(t->c)); }
+#endif
                 break;
             }
             SwitchToThread();
