@@ -1015,8 +1015,9 @@ static uintptr_t ww_next(int i, uintptr_t x, uintptr_t xe) {
  * 9.1 ms (more pieces to compare). Tried and dropped the same day: "written at resets one after the other" (the faults
  * came back) and the compare on the copy threads from inside the scan (25 ms a capture). SSBU_MAC_WW_HOT=0: off. */
 #define WW_GAP 32
-#define WW_HOT 4
+#define WW_HOT ww_hot_at()
 #define WW_COOL 128
+static unsigned ww_hot_at(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_MAC_WW_HOT_AT"); v = e && atoi(e) > 0 ? atoi(e) : 2; } return (unsigned)v; }      /* TEST: SSBU_MAC_WW_HOT_AT=<resets> */
 static uintptr_t ww_walk(int i, uintptr_t lo, uintptr_t hi, PVOID *addrs, ULONG_PTR max, ULONG_PTR *got, int reset, int rearm) {
     uintptr_t H = g_hpage, B = ww_base(i), x0 = (lo - B) / H, xe = (hi - B + H - 1) / H;
     uintptr_t nh = ww_pages(i), per = H / PAGE;

@@ -136,7 +136,14 @@ static void drain_pending(void (*fn)(uint32_t id, int w, size_t j)) {
 }
 
 #ifdef __APPLE__
-static long long g_ls_same1;                         /* window-1 pieces reported written that held their saved value (16 KB host pages) */
+#include <dispatch/dispatch.h>
+static long long g_ls_same1, g_ls_listed1;           /* window-1 pieces listed as written; of them, the ones that held their saved value (16 KB host pages, hot pages) */
+typedef struct { const uint32_t *ids; const uint8_t **srcs; uint8_t *diff; size_t n; } MacCmp;
+static void mac_cmp_block(void *ctx, size_t blk) {   /* 64 pieces: does each still hold its saved value? */
+    MacCmp *m = ctx;
+    size_t e = (blk + 1) * 64 < m->n ? (blk + 1) * 64 : m->n;
+    for (size_t k = blk * 64; k < e; k++) if (m->srcs[k]) m->diff[k] = memcmp(g_win1 + (size_t)m->ids[k] * PG, m->srcs[k], PG) != 0;
+}
 #endif
 static void scan_window1(void (*fn)(uint32_t id, int w, size_t j), int reset) {
     if (!g_rg_n1) return;
@@ -157,24 +164,75 @@ static void scan_window1(void (*fn)(uint32_t id, int w, size_t j), int reset) {
             continue;
         }
         g_ls_dirty += cnt;
+#ifdef __APPLE__
+        {   /* (2026-11-27) a host page is 16 KB on macOS: one write marks its four 4 KB pieces, and the pages written in
+             * every frame are listed at every query (plat_posix.c, hot pages): a capture is handed several thousand pieces
+             * of which about 800 changed. A piece that still holds its newest saved value is left out, as window 2 and
+             * the extras do with every page they look at. The compare was 7 ms of a capture on this thread alone (the
+             * owner's first online rollback match: the Mac ran behind its 60 frames a second in every frame, with no
+             * rollback at all): it runs on the system's worker threads (dispatch_apply), in blocks of 64 pieces. */
+            static uint32_t *ids; static const uint8_t **srcs; static uint8_t *diff; static size_t cap;
+            size_t n = 0;
+            if (cap < cnt + 1) { free(ids); free((void *)srcs); free(diff); cap = cnt + 1; ids = malloc(cap * sizeof *ids); srcs = malloc(cap * sizeof *srcs); diff = malloc(cap); }
+            if (ids && srcs && diff) {
+                for (ULONG_PTR i = 0; i < cnt; i++) {
+                    size_t id = (size_t)(((uint8_t *)g_addrs[i] - g_win1) >> 12);
+                    if (g_taken && id < g_taken_n) __atomic_store_n(&g_taken[id], 1, __ATOMIC_RELEASE);
+                    if (!(id < g_rg_n1 && !g_dc[id] && !g_ns1[id])) continue;
+                    uint8_t *src = rg_src((uint32_t)id);
+                    ids[n] = (uint32_t)id; srcs[n] = src && src != (uint8_t *)1 ? src : NULL; diff[n++] = 1;      /* no saved bytes to compare with: taken */
+                }
+                MacCmp mc = {ids, srcs, diff, n};
+                if (n >= 256) dispatch_apply_f((n + 63) / 64, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &mc, mac_cmp_block);
+                else for (size_t k = 0; k < (n + 63) / 64; k++) mac_cmp_block(&mc, k);
+                for (size_t k = 0; k < n; k++) if (diff[k]) fn(ids[k], 0, ids[k]); else g_ls_same1++;
+                g_ls_listed1 += (long long)n;
+                continue;
+            }
+        }
+#endif
         for (ULONG_PTR i = 0; i < cnt; i++) {
             size_t id = (size_t)(((uint8_t *)g_addrs[i] - g_win1) >> 12);
             if (g_taken && id < g_taken_n) __atomic_store_n(&g_taken[id], 1, __ATOMIC_RELEASE);
-#ifdef __APPLE__
-            /* (2026-11-27) a host page is 16 KB on macOS: one write marks its four 4 KB pieces, and a capture took 5,300
-             * pieces where about a quarter had changed (a load then put 21 MB back). A piece that still holds its newest
-             * saved value is left out, as window 2 and the extras do with every page they look at. */
-            if (id < g_rg_n1 && !g_dc[id] && !g_ns1[id]) {
-                uint8_t *src = rg_src((uint32_t)id);
-                if (src && src != (uint8_t *)1 && !memcmp(g_win1 + id * PG, src, PG)) { g_ls_same1++; continue; }
-            }
-#endif
             if (id < g_rg_n1 && !g_dc[id] && !g_ns1[id]) fn((uint32_t)id, 0, id);
         }
     }
 }
+#ifdef __APPLE__
+typedef struct { uint8_t **a; const uint8_t **src; uint8_t *diff; size_t n; } MacCmp2;
+static void mac_cmp2_block(void *ctx, size_t blk) {  /* 64 pages of window 2: do they differ from their saved value? */
+    MacCmp2 *m = ctx;
+    size_t e = (blk + 1) * 64 < m->n ? (blk + 1) * 64 : m->n;
+    for (size_t k = blk * 64; k < e; k++) if (m->src[k]) m->diff[k] = memcmp(m->a[k], m->src[k], PG) != 0;
+}
+#endif
 static void scan_window2(void (*fn)(uint32_t id, int w, size_t j)) {
     if (!g_rg_n1) return;
+#ifdef __APPLE__
+    {   /* (2026-11-27) the same pages, compared on the system's worker threads: every page of window 2 (38 MB in a fight)
+         * is compared at every capture, and on this thread alone that was most of what was left of a capture's sweep. */
+        static uint8_t **pa; static const uint8_t **ps; static uint8_t *pd; static uint32_t *pj; static size_t cap;
+        size_t total = 0, n = 0;
+        for (int r = 0; r < g_nwin2; r++) total += g_win2[r].n / PG + 1;
+        if (cap < total) { free(pa); free((void *)ps); free(pd); free(pj); cap = total; pa = malloc(cap * sizeof *pa); ps = malloc(cap * sizeof *ps); pd = malloc(cap); pj = malloc(cap * sizeof *pj); }
+        if (pa && ps && pd && pj) {
+            for (int r = 0; r < g_nwin2; r++) for (size_t p = 0; p < g_win2[r].n; p += PG) {
+                uint8_t *a = g_win2[r].a + p;
+                size_t j = (size_t)((uintptr_t)a - WIN2) >> 12;
+                if (g_ns2[j]) continue;
+                uint8_t *src = rg_src((uint32_t)(g_rg_n1 + j));
+                g_ls_dirty2++;
+                if (src != (uint8_t *)1 && !src) src = g_zero_page;
+                pa[n] = a; pj[n] = (uint32_t)j; ps[n] = src == (uint8_t *)1 ? NULL : src; pd[n++] = 1;      /* decommitted at the newest capture, or no zero page: taken */
+            }
+            MacCmp2 mc = {pa, ps, pd, n};
+            if (n >= 256) dispatch_apply_f((n + 63) / 64, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &mc, mac_cmp2_block);
+            else for (size_t k = 0; k < (n + 63) / 64; k++) mac_cmp2_block(&mc, k);
+            for (size_t k = 0; k < n; k++) if (pd[k]) fn((uint32_t)(g_rg_n1 + pj[k]), 1, pj[k]);
+            return;
+        }
+    }
+#endif
     for (int r = 0; r < g_nwin2; r++) {
         for (size_t p = 0; p < g_win2[r].n; p += PG) {
             uint8_t *a = g_win2[r].a + p;
@@ -281,6 +339,9 @@ void ls_for_each_learned_page(void (*fn)(uint32_t id, int w, size_t j)) {
     scan_window2(fn);
 }
 void ls_report(void) {
+#ifdef __APPLE__
+    if (g_ls_listed1) LOG("r1: LS (macOS): window-1 pieces listed as written %lld, of them unchanged and left out %lld (%.0f%%)\n", g_ls_listed1, g_ls_same1, 100.0 * (double)g_ls_same1 / (double)g_ls_listed1);
+#endif
     LOG("r1: LS report (POSIX): bases %zu, captures %zu (%zu window-1 pages, %zu window-2 pages compared), loads %zu (%lld extras pages); pending overflow %zu; GetWriteWatch fallbacks %zu\n",
         g_ls_caps, g_ls_caps, g_ls_dirty, g_ls_dirty2, g_ls_loads, g_xls_loadpages, g_ls_overflow, g_ls_overflow);
 }
@@ -419,7 +480,14 @@ void cp_run(void) {
 #ifdef __APPLE__
     g_cp_round++;
 #endif
+#ifdef __APPLE__
+    /* (2026-11-27, profile of a capture on macOS) plat_posix.c's WaitForMultipleObjects looks at its objects between short
+     * sleeps: the wait for the copy threads was most of the copy's 1.4 ms. Each "done" event is signalled once per run and
+     * resets itself, so waiting for them one after the other is the same wait, without the sleeps. */
+    if (g_ncp > 0 && g_ncj >= 64) { for (int k = 0; k < g_ncp; k++) SetEvent(g_cp_go[k]); cp_part(0); for (int k = 0; k < g_ncp; k++) WaitForSingleObject(g_cp_done[k], INFINITE); }
+#else
     if (g_ncp > 0 && g_ncj >= 64) { for (int k = 0; k < g_ncp; k++) SetEvent(g_cp_go[k]); cp_part(0); WaitForMultipleObjects((DWORD)g_ncp, g_cp_done, TRUE, INFINITE); }
+#endif
     else { int keep = g_ncp; g_ncp = 0; cp_part(0); g_ncp = keep; }
     g_ncj = 0;
 }
