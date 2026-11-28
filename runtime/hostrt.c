@@ -1235,6 +1235,9 @@ static void crash_signal(int sig, siginfo_t *si, void *uc) {
     }
 #endif
     uintptr_t rip = UC_PC(u), rsp = UC_SP(u), bad = (uintptr_t)si->si_addr;
+#ifdef __APPLE__
+    { void plat_ww_describe(void *addr, char *out, size_t cap); char wd[900]; plat_ww_describe(si->si_addr, wd, sizeof wd); printf("\nmacOS write watch at the fault address: %s\n", wd); }
+#endif
     printf("\nHOST SIGNAL %d (%s) at address %p\n", sig, sig == SIGSEGV ? "segmentation fault" : sig == SIGBUS ? "bus error" : sig == SIGILL ? "illegal instruction" : sig == SIGFPE ? "arithmetic" : "?", si->si_addr);
     {   char sym[400];
         plat_symbolize(rip, sym, sizeof sym);

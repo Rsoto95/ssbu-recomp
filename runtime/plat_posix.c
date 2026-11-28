@@ -860,7 +860,8 @@ typedef struct { uintptr_t lo, hi; uint8_t *rights, *dirty; uint64_t *sum; } WwR
 static volatile int g_ww_spin;
 static void ww_lock(void) { while (__atomic_exchange_n(&g_ww_spin, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&g_ww_spin, __ATOMIC_RELAXED)) { } } }
 static void ww_unlock(void) { __atomic_store_n(&g_ww_spin, 0, __ATOMIC_RELEASE); }
-static WwRegion g_ww[64];
+#define WW_SLOTS 512                                       /* (2026-11-27: 64 before; the rollback ring watches 77 ranges of its own in a fight, and the ones that found no slot were compared whole at every capture) */
+static WwRegion g_ww[WW_SLOTS];
 static int g_nww;                                          /* slots in use or freed (hi = 0); never moved */
 static struct sigaction g_ww_old_segv, g_ww_old_bus;
 static volatile LONG64 g_ww_faults;
@@ -872,34 +873,67 @@ static int ww_find(uintptr_t a) {
     }
     return -1;
 }
+/* (2026-11-27, rollbacks on macOS that now and then ended in a wild jump or a bad pointer) a host page is 16 KB and the
+ * ranges the ring watches are cut on 4 KB: a range may start inside a host page, and two ranges (or a watched one and
+ * memory nobody watches) may share one. The first form counted its pages from the range's own start and looked only for
+ * the range that holds the faulting ADDRESS: the fault gave the write right back to the whole host page but marked one
+ * range's pieces, so writes to the other range's pieces of that page went unseen, and a write to an unwatched piece of an
+ * armed page found no range at all. Now every index is the REAL host page (counted from the range's start rounded down),
+ * and a fault, a rights change or a prepared write goes to every range that has a piece in the host page. */
+static uintptr_t ww_base(int i) { return g_ww[i].lo & ~(g_hpage - 1); }
+static uintptr_t ww_pages(int i) { return ((g_ww[i].hi + g_hpage - 1) & ~(g_hpage - 1)) / g_hpage - ww_base(i) / g_hpage; }
 static void ww_sum_set(int i, uintptr_t idx) { __atomic_fetch_or(&g_ww[i].sum[idx / WW_GRP / 64], 1ull << (idx / WW_GRP % 64), __ATOMIC_SEQ_CST); }
-/* Gives a watched host page its write right back and marks its pieces written (the marks after the mprotect, the group's
- * bit after the marks). 0 = not a watched page that has the write right. */
-static int ww_unarm(uintptr_t a) {
-    int i = ww_find(a);
-    if (i < 0 || a < g_ww[i].lo) return 0;
-    uintptr_t H = g_hpage, idx = (a - g_ww[i].lo) / H;
-    int r = __atomic_load_n(&g_ww[i].rights[idx], __ATOMIC_ACQUIRE);
-    if (!(r & PROT_WRITE)) return 0;
+/* Gives a watched host page its write right back and marks the pieces written in every range that has some of the page
+ * (under g_ww_spin: the marks after the mprotect, the group's bit after the marks). 0 = no range has pieces in this page,
+ * or the page has no write right of its own. force = 0: only when some range still has a clear piece there. */
+static int ww_unarm(uintptr_t a, int force) {
+    uintptr_t H = g_hpage, h = a & ~(H - 1);
+    int n = __atomic_load_n(&g_nww, __ATOMIC_ACQUIRE), r = 0, need = force;
+    for (int i = 0; i < n; i++) {
+        uintptr_t lo = __atomic_load_n(&g_ww[i].lo, __ATOMIC_ACQUIRE), hi = __atomic_load_n(&g_ww[i].hi, __ATOMIC_ACQUIRE);
+        if (!(lo < h + H && hi > h)) continue;
+        uintptr_t idx = (h - (lo & ~(H - 1))) / H;
+        r |= __atomic_load_n(&g_ww[i].rights[idx], __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&g_ww[i].dirty[idx], __ATOMIC_ACQUIRE) != 0xff) need = 1;
+    }
+    if (!(r & PROT_WRITE) || !need) return 0;
     ww_lock();
-    if (mprotect((void *)(a & ~(H - 1)), H, r)) { ww_unlock(); return 0; }
-    __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
-    ww_sum_set(i, idx);
+    if (mprotect((void *)h, H, r)) { ww_unlock(); return 0; }
+    for (int i = 0; i < n; i++) {
+        uintptr_t lo = __atomic_load_n(&g_ww[i].lo, __ATOMIC_ACQUIRE), hi = __atomic_load_n(&g_ww[i].hi, __ATOMIC_ACQUIRE);
+        if (!(lo < h + H && hi > h)) continue;
+        uintptr_t idx = (h - (lo & ~(H - 1))) / H;
+        __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
+        ww_sum_set(i, idx);
+    }
     ww_unlock();
     return 1;
 }
+/* hostrt.c's crash report: what the write watch and the segment table know of a fault address (no lock: the process is ending) */
+void plat_ww_describe(void *addr, char *out, size_t cap) {
+    uintptr_t a = (uintptr_t)addr, H = hpage(), h = a & ~(H - 1);
+    int n = __atomic_load_n(&g_nww, __ATOMIC_ACQUIRE), w = 0, k = seg_find(a);
+    w += snprintf(out + w, cap - (size_t)w, "host page %p:", (void *)h);
+    if (k < g_nseg && g_seg[k].lo <= a) w += snprintf(out + w, cap - (size_t)w, " segment %p..%p state %x rights %x;", (void *)g_seg[k].lo, (void *)g_seg[k].hi, (unsigned)g_seg[k].state, (unsigned)g_seg[k].prot);
+    else w += snprintf(out + w, cap - (size_t)w, " in no segment of ours;");
+    for (int i = 0; i < n && (size_t)w + 120 < cap; i++) {
+        if (!(g_ww[i].lo < h + H && g_ww[i].hi > h)) continue;
+        uintptr_t idx = (h - ww_base(i)) / H;
+        w += snprintf(out + w, cap - (size_t)w, " watched range %d %p..%p (address %s) rights %x marks %02x;", i, (void *)g_ww[i].lo, (void *)g_ww[i].hi, a >= g_ww[i].lo && a < g_ww[i].hi ? "inside" : "outside", g_ww[i].rights[idx], g_ww[i].dirty[idx]);
+    }
+    {   mach_vm_address_t ra = h; mach_vm_size_t rn = 0; vm_region_basic_info_data_64_t bi; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &ra, &rn, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &obj) == KERN_SUCCESS && ra <= h) snprintf(out + w, cap - (size_t)w, " the kernel's rights now %x", (unsigned)bi.protection);
+        else snprintf(out + w, cap - (size_t)w, " not mapped"); }
+}
 int plat_write_fault(void *addr) {
-    if (!ww_unarm((uintptr_t)addr)) return 0;
+    if (!__atomic_load_n(&g_nww, __ATOMIC_ACQUIRE) || !ww_unarm((uintptr_t)addr, 1)) return 0;
     __atomic_fetch_add(&g_ww_faults, 1, __ATOMIC_RELAXED);
     return 1;
 }
 void plat_prepare_write(void *p, size_t n) {
     if (!n || !__atomic_load_n(&g_nww, __ATOMIC_ACQUIRE)) return;
     uintptr_t H = hpage(), a = (uintptr_t)p, e = a + n;
-    for (uintptr_t h = a & ~(H - 1); h < e; h += H) {
-        int i = ww_find(h);
-        if (i >= 0 && h >= g_ww[i].lo && __atomic_load_n(&g_ww[i].dirty[(h - g_ww[i].lo) / H], __ATOMIC_ACQUIRE) != 0xff) ww_unarm(h);
-    }
+    for (uintptr_t h = a & ~(H - 1); h < e; h += H) ww_unarm(h, 0);
 }
 static void ww_signal(int sig, siginfo_t *si, void *uc) {
     if (plat_write_fault(si->si_addr)) return;
@@ -911,18 +945,23 @@ static void ww_signal(int sig, siginfo_t *si, void *uc) {
 /* The rights a watched host page gets: no write right (armed), even if some pieces are still marked (a write marks them
  * all again). Records the page's own rights for the fault path. g_vm_lock held. */
 static int ww_arm(uintptr_t h, int r) {
-    int i = ww_find(h);
-    if (i < 0 || h < g_ww[i].lo) return r;
-    __atomic_store_n(&g_ww[i].rights[(h - g_ww[i].lo) / g_hpage], (uint8_t)r, __ATOMIC_RELEASE);
-    return r & ~PROT_WRITE;
+    uintptr_t H = g_hpage;
+    int n = __atomic_load_n(&g_nww, __ATOMIC_ACQUIRE), any = 0;
+    h &= ~(H - 1);
+    for (int i = 0; i < n; i++) {
+        if (!(g_ww[i].lo < h + H && g_ww[i].hi > h)) continue;
+        __atomic_store_n(&g_ww[i].rights[(h - ww_base(i)) / H], (uint8_t)r, __ATOMIC_RELEASE);
+        any = 1;
+    }
+    return any ? r & ~PROT_WRITE : r;
 }
 static void ww_add(uintptr_t lo, size_t n) {               /* g_vm_lock held; the caller runs vm_sync over the range */
     static int installed;
     if (getenv("SSBU_NO_WRITEWATCH")) return;
     int slot = -1;
     for (int i = 0; i < g_nww; i++) if (!g_ww[i].hi) { slot = i; break; }
-    if (slot < 0) { if (g_nww == 64) return; slot = g_nww; }
-    uintptr_t H = hpage(), nh = (n + H - 1) / H;
+    if (slot < 0) { if (g_nww == WW_SLOTS) return; slot = g_nww; }
+    uintptr_t H = hpage(), nh = ((lo + n + H - 1) & ~(H - 1)) / H - (lo & ~(H - 1)) / H;
     uint8_t *rights = calloc(nh, 1), *dirty = calloc(nh, 1);
     uint64_t *sum = calloc(nh / WW_GRP / 64 + 1, 8);
     if (!rights || !dirty || !sum) { free(rights); free(dirty); free(sum); return; }
@@ -956,61 +995,67 @@ static uintptr_t ww_next(int i, uintptr_t x, uintptr_t xe) {
     }
     return xe;
 }
-/* Clears the marks of the 4 KB pieces of [lo, hi) (g_vm_lock held); with rearm the written host pages lose the write right
- * again. Under g_ww_spin, so no fault path runs between "write right away" and "marks cleared": a page is never left
- * writable with clear marks, and a write is never left without its mark. (2026-11-27: before, without the lock, the page
- * was protected, cleared and protected again; a thread whose fault fell between the two protects could have its marks
- * cleared and then write on with no fault. And mprotect is the cost here on macOS, tens of microseconds a call: the
- * pages that follow one another with the same rights now lose the write right in ONE call, once.) A group whose pages
- * are all clean afterwards loses its bit. */
-static void ww_reset(int i, uintptr_t lo, uintptr_t hi, int rearm) {
-    uintptr_t H = g_hpage, x0 = (lo - g_ww[i].lo) / H, xe = (hi - g_ww[i].lo + H - 1) / H;
-    uintptr_t nh = (g_ww[i].hi - g_ww[i].lo + H - 1) / H;
+/* Looks at the written 4 KB pieces of [lo, hi) (g_vm_lock held): lists them in addrs when given (at most max in all; *got
+ * counts them) and, with reset, clears their marks and (rearm) takes the write right away from their host pages again.
+ * Returns where it stopped: hi, or the first address it did not look at because the list was full.
+ * The list and the reset are ONE step per run of pages, under g_ww_spin: a fault path cannot run between "these pieces
+ * are listed", "write right away" and "marks cleared", so a page is never left writable with clear marks and no write is
+ * cleared without having been listed. (2026-11-27: the first form listed, then protected, cleared and protected again
+ * with no lock: a write whose fault fell between the list and the reset, or between the two protects, was lost.)
+ * mprotect is the cost on macOS, tens of microseconds a call: a run takes the written pages that follow one another with
+ * the same rights, over gaps of up to WW_GAP pages that are not written (they have no write right already; a piece of
+ * theirs that got written meanwhile is listed and cleared with the others), in ONE call. A group whose pages are all
+ * clean afterwards loses its bit. */
+#define WW_GAP 32
+static uintptr_t ww_walk(int i, uintptr_t lo, uintptr_t hi, PVOID *addrs, ULONG_PTR max, ULONG_PTR *got, int reset, int rearm) {
+    uintptr_t H = g_hpage, B = ww_base(i), x0 = (lo - B) / H, xe = (hi - B + H - 1) / H;
+    uintptr_t nh = ww_pages(i), per = H / PAGE;
     for (uintptr_t x = ww_next(i, x0, xe); x < xe; ) {
         if (!__atomic_load_n(&g_ww[i].dirty[x], __ATOMIC_ACQUIRE)) { x = ww_next(i, x + 1, xe); continue; }
-        /* a run: written host pages one after the other, all with the write right in their own rights (or none of them) */
-        int r = __atomic_load_n(&g_ww[i].rights[x], __ATOMIC_ACQUIRE), arm = rearm && (r & PROT_WRITE);
-        uintptr_t y = x + 1;
-        while (y < xe && y - x < 4096 && __atomic_load_n(&g_ww[i].dirty[y], __ATOMIC_ACQUIRE) && __atomic_load_n(&g_ww[i].rights[y], __ATOMIC_ACQUIRE) == r) y++;
-        ww_lock();
-        if (arm) mprotect((void *)(g_ww[i].lo + x * H), (y - x) * H, r & ~PROT_WRITE);
-        for (uintptr_t z = x; z < y; z++) {
-            uintptr_t h = g_ww[i].lo + z * H, a = h < lo ? lo : h, e = h + H > hi ? hi : h + H;
-            uint8_t mask = 0;
-            for (uintptr_t p = a; p < e; p += PAGE) mask |= (uint8_t)(1u << ((p - h) / PAGE));
-            __atomic_fetch_and(&g_ww[i].dirty[z], (uint8_t)~mask, __ATOMIC_SEQ_CST);
+        int r = __atomic_load_n(&g_ww[i].rights[x], __ATOMIC_ACQUIRE), arm = reset && rearm && (r & PROT_WRITE);
+        uintptr_t y = x + 1, last = x;
+        if (reset) for (; y < xe && y - x < 4096 && y - last <= WW_GAP && __atomic_load_n(&g_ww[i].rights[y], __ATOMIC_ACQUIRE) == r; y++) if (__atomic_load_n(&g_ww[i].dirty[y], __ATOMIC_ACQUIRE)) last = y;
+        y = last + 1;
+        if (addrs && (y - x) * per > max - *got) {         /* the list may not hold the whole run: as many whole pages as it does */
+            y = x + (max - *got) / per;
+            if (y == x) { uintptr_t h = B + x * H; return h < lo ? lo : h; }
         }
-        ww_unlock();
-        for (uintptr_t g = x / WW_GRP; g <= (y - 1) / WW_GRP; g++) {      /* the groups of the run: clean now? (the bit first, then the marks: see above) */
-            uintptr_t ge = (g + 1) * WW_GRP < nh ? (g + 1) * WW_GRP : nh;
-            __atomic_fetch_and(&g_ww[i].sum[g / 64], ~(1ull << (g % 64)), __ATOMIC_SEQ_CST);
-            for (uintptr_t z = g * WW_GRP; z < ge; z++) if (__atomic_load_n(&g_ww[i].dirty[z], __ATOMIC_SEQ_CST)) { ww_sum_set(i, z); break; }
+        if (reset) ww_lock();
+        if (arm) mprotect((void *)(B + x * H), (y - x) * H, r & ~PROT_WRITE);
+        for (uintptr_t z = x; z < y; z++) {
+            uintptr_t h = B + z * H, a = h < lo ? lo : h, e = h + H > hi ? hi : h + H;
+            uint8_t d = __atomic_load_n(&g_ww[i].dirty[z], __ATOMIC_SEQ_CST), mask = 0;
+            for (uintptr_t p = a; p < e; p += PAGE) {
+                uint8_t bit = (uint8_t)(1u << ((p - h) / PAGE));
+                mask |= bit;
+                if (addrs && (d & bit)) addrs[(*got)++] = (PVOID)p;
+            }
+            if (reset && d) __atomic_fetch_and(&g_ww[i].dirty[z], (uint8_t)~mask, __ATOMIC_SEQ_CST);
+        }
+        if (reset) {
+            ww_unlock();
+            for (uintptr_t g = x / WW_GRP; g <= (y - 1) / WW_GRP; g++) {      /* the groups of the run: clean now? (the bit first, then the marks) */
+                uintptr_t ge = (g + 1) * WW_GRP < nh ? (g + 1) * WW_GRP : nh;
+                __atomic_fetch_and(&g_ww[i].sum[g / 64], ~(1ull << (g % 64)), __ATOMIC_SEQ_CST);
+                for (uintptr_t z = g * WW_GRP; z < ge; z++) if (__atomic_load_n(&g_ww[i].dirty[z], __ATOMIC_SEQ_CST)) { ww_sum_set(i, z); break; }
+            }
         }
         x = ww_next(i, y, xe);
     }
+    return hi;
 }
 static void ww_protect(uintptr_t lo, size_t n) {          /* decommitted pieces: not written; vm_sync arms the pages */
     int i = ww_find(lo);
-    if (i >= 0) ww_reset(i, lo, lo + n, 0);
+    ULONG_PTR none = 0;
+    if (i >= 0) ww_walk(i, lo, lo + n, NULL, 0, &none, 1, 0);
 }
 UINT GetWriteWatch(DWORD flags, PVOID base, SIZE_T size, PVOID *addrs, ULONG_PTR *count, ULONG *gran) {
     uintptr_t lo = (uintptr_t)base & ~(uintptr_t)(PAGE - 1), hi = ((uintptr_t)base + size + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
     pthread_mutex_lock(&g_vm_lock);
     int i = ww_find(lo);
     if (i < 0 || hi > g_ww[i].hi || !size) { pthread_mutex_unlock(&g_vm_lock); t_lasterr = ERROR_INVALID_PARAMETER; return 1; }
-    ULONG_PTR max = *count, got = 0;
-    uintptr_t H = g_hpage, x0 = (lo - g_ww[i].lo) / H, xe = (hi - g_ww[i].lo + H - 1) / H, end = hi;
-    for (uintptr_t x = ww_next(i, x0, xe); x < xe && end == hi; x = ww_next(i, x + 1, xe)) {
-        uint8_t d = __atomic_load_n(&g_ww[i].dirty[x], __ATOMIC_ACQUIRE);
-        if (!d) continue;
-        uintptr_t h = g_ww[i].lo + x * H;
-        for (uintptr_t p = h < lo ? lo : h; p < h + H && p < hi; p += PAGE) {
-            if (!(d & (1u << ((p - h) / PAGE)))) continue;
-            if (got == max) { end = p; break; }           /* the caller's list is full: this piece and what follows stay as they are */
-            addrs[got++] = (PVOID)p;
-        }
-    }
-    if ((flags & WRITE_WATCH_FLAG_RESET) && end > lo) ww_reset(i, lo, end, 1);      /* the pieces looked at */
+    ULONG_PTR got = 0;
+    ww_walk(i, lo, hi, addrs, *count, &got, (flags & WRITE_WATCH_FLAG_RESET) != 0, 1);
     pthread_mutex_unlock(&g_vm_lock);
     if (gran) *gran = PAGE;
     *count = got;
@@ -1020,7 +1065,8 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     uintptr_t lo = (uintptr_t)base & ~(uintptr_t)(PAGE - 1), hi = ((uintptr_t)base + size + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
     pthread_mutex_lock(&g_vm_lock);
     int i = ww_find(lo);
-    if (i >= 0) ww_reset(i, lo, hi < g_ww[i].hi ? hi : g_ww[i].hi, 1);
+    ULONG_PTR none = 0;
+    if (i >= 0) ww_walk(i, lo, hi < g_ww[i].hi ? hi : g_ww[i].hi, NULL, 0, &none, 1, 1);
     pthread_mutex_unlock(&g_vm_lock);
     return i < 0;
 }
@@ -1037,12 +1083,14 @@ int plat_writewatch_add(void *addr, size_t size) {
     {   /* memory we did not map (see vm_sync): its rights are the kernel's; a writable page is armed here */
         uintptr_t H = hpage();
         for (uintptr_t h = lo & ~(H - 1); h < hi; h += H) {
-            int k0 = seg_find(h), i = ww_find(h);
-            if ((k0 < g_nseg && g_seg[k0].lo < h + H) || i < 0 || h < g_ww[i].lo) continue;
+            int k0 = seg_find(h);
+            if (k0 < g_nseg && g_seg[k0].lo < h + H) continue;
             mach_vm_address_t ra = h; mach_vm_size_t rn = 0; vm_region_basic_info_data_64_t bi; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
             if (mach_vm_region(mach_task_self(), &ra, &rn, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &obj) != KERN_SUCCESS || ra > h) continue;
             int r = (int)bi.protection & (PROT_READ | PROT_WRITE);
-            __atomic_store_n(&g_ww[i].rights[(h - g_ww[i].lo) / H], (uint8_t)r, __ATOMIC_RELEASE);
+            /* a page another range armed before reads "no write right" from the kernel: its own rights are on record there */
+            for (int j = 0; j < g_nww; j++) if (g_ww[j].lo < h + H && g_ww[j].hi > h && g_ww[j].lo != lo) r |= __atomic_load_n(&g_ww[j].rights[(h - ww_base(j)) / H], __ATOMIC_ACQUIRE) & PROT_WRITE;
+            ww_arm(h, r);
             if (r & PROT_WRITE) mprotect((void *)h, H, r & ~PROT_WRITE);
         }
     }
