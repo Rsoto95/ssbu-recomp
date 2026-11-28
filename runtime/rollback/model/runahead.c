@@ -451,12 +451,26 @@ static void ra_quiet_cb(uint64_t key, Ctx *c, uint64_t stack, uint64_t size, voi
 #ifdef __APPLE__
 int rb_park_fibers_leaving(void);                      /* rb_park.c: job fibers a let_go released that have not left the gate yet */
 void os_mac_fibers_current(void (*cb)(uint64_t key, Ctx *c));      /* os_threads.c: the fiber each host thread runs now, whatever its record says */
-static void ra_quiet_cur_cb(uint64_t key, Ctx *c) { (void)key; if (!c || !c->in_import || strstr(c->in_import, "SwitchToFiber") || !waiting_import(c->in_import)) g_ra_busy_fibers++; }
+/* (measurement, then a rule: SSBU_MAC_IDLE_ONLY) a worker's fiber that waits somewhere else than the scheduler's idle wait
+ * (710354ab58) is in the middle of a job: quiet by the test above, but the state saved then has that job half done. */
+long long g_mac_midjob_checks, g_mac_midjob; static int g_mac_midjob_now; static uint64_t g_mac_midjob_from; static const char *g_mac_midjob_imp;
+static void ra_quiet_cur_cb(uint64_t key, Ctx *c) {
+    (void)key;
+    if (!c || !c->in_import || strstr(c->in_import, "SwitchToFiber") || !waiting_import(c->in_import)) { g_ra_busy_fibers++; return; }
+    if (c->import_from != 0x710354ab58ull) { g_mac_midjob_now++; g_mac_midjob_from = c->import_from; g_mac_midjob_imp = c->in_import; }
+}
 int ra_fibers_quiet(void) {
     g_ra_busy_fibers = 0;
     if (rb_park_fibers_leaving() > 0) { g_ra_busy_fibers = 1; return 0; }
     os_r1_fibers(ra_quiet_cb);
+    g_mac_midjob_now = 0;
     { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_MAC_PARK_FIBER"); on = !(e && e[0] == '0'); } if (on) os_mac_fibers_current(ra_quiet_cur_cb); }
+    if (!g_ra_busy_fibers) {
+        static int idle_only = -1; if (idle_only < 0) { const char *e = getenv("SSBU_MAC_IDLE_ONLY"); idle_only = e && e[0] == '1'; }
+        g_mac_midjob_checks++;
+        if (g_mac_midjob_now) { static int said; if (++g_mac_midjob <= 25 && said++ < 25) LOG("r1: MID-JOB (macOS): the fibers are quiet but %d worker(s) wait inside a job: %s called at %llx (%lld of %lld quiet looks so far)\n", g_mac_midjob_now, g_mac_midjob_imp ? g_mac_midjob_imp : "?", (unsigned long long)g_mac_midjob_from, g_mac_midjob, g_mac_midjob_checks);
+            if (idle_only) g_ra_busy_fibers += g_mac_midjob_now; }
+    }
     if (rb_park_fibers_leaving() > 0) g_ra_busy_fibers++;
     return g_ra_busy_fibers == 0;
 }

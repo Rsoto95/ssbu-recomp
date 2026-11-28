@@ -245,9 +245,25 @@ int rb_fault_try_absorb(void *uc, void *addr) {
 
 #endif
 
+#ifdef __APPLE__
+static int fr_mac_read(uint64_t a, void *out, size_t n) {      /* (log) guest memory if it is committed and readable */
+    MEMORY_BASIC_INFORMATION m;
+    if (a < 0x10000 || !VirtualQuery((void *)(uintptr_t)a, &m, sizeof m) || m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+    memcpy(out, (void *)(uintptr_t)a, n); return 1;
+}
+#endif
 /* call_indirect on an address that is not a function (hostrt.c): skip the call, x0 = 0. */
 int rb_fault_absorb_icall(Ctx *c, uint64_t addr) {
     if (!fr_enabled()) return 0;
+#ifdef __APPLE__
+    {   /* (macOS, measurement) who was called through: the object, its vtable, and the record that names the object */
+        static int said; if (said++ < 6) { uint64_t vt = 0, e158 = 0, e150 = 0, cur = 0; const char *where(uint8_t *a);
+            fr_mac_read(c->x[0], &vt, 8); fr_mac_read(c->x[20] + 0x150, &e150, 8); fr_mac_read(c->x[20] + 0x158, &e158, 8); fr_mac_read(c->x[28] + 0x3ac, &cur, 4);
+            LOG("r1: FAULT RECOVERY (macOS): indirect call to %llx from %llx: x0 %llx (%s), its vtable %llx (%s, %s); x20 %llx (%s), [x20+150] %llx [x20+158] %llx; x28 %llx (%s), [x28+3ac] %llx; x19 %llx x21 %llx sp %llx (%s)\n",
+                (unsigned long long)addr, (unsigned long long)c->x[30] - 4, (unsigned long long)c->x[0], r1_addr_class(c->x[0]), (unsigned long long)vt, r1_addr_class(vt), where((uint8_t *)(uintptr_t)vt),
+                (unsigned long long)c->x[20], r1_addr_class(c->x[20]), (unsigned long long)e150, (unsigned long long)e158, (unsigned long long)c->x[28], r1_addr_class(c->x[28]), (unsigned long long)cur,
+                (unsigned long long)c->x[19], (unsigned long long)c->x[21], (unsigned long long)c->x[31], r1_addr_class(c->x[31])); } }
+#endif
     if (!fr_note("indirect call", c->x[30] - 4, addr)) return 0;
     c->x[0] = 0;
     return 1;
