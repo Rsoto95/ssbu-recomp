@@ -1239,15 +1239,23 @@ static void sec_experimental(void) {
 #else
             rb_have = 0;
 #endif
-            rb_on = !ini_read("rollback", v, sizeof v) || !off_word(v); rb_on0 = rb_on;      /* (2026-11-04) missing = on, as Play SSBU.bat (run.py) */
+            /* (2026-11-28, owner: off must not stay for ever) Play SSBU.bat (run.py ini_rollback_back_on) takes rollback = off
+             * for ONE start and writes on again at once: the file says on during that run. The switch shows THIS run's
+             * state (SSBU_RB_NET) so it never reads "on" while the run plays without rollback (a player pressing it again
+             * and again, the loop the owner warned of). Off = the next start only. */
+            int file_on = !ini_read("rollback", v, sizeof v) || !off_word(v);       /* (2026-11-04) missing = on, as run.py */
+            rb_on = rb_have ? getenv("SSBU_RB_NET") != NULL : file_on;
+            rb_on0 = rb_on;
         }
         if (onoff("rb", rb_on != 0, rb_have || rb_on)) { rb_on = !rb_on; ini("rollback", rb_on ? "on" : "off"); }
         ImGui::SameLine(); ImGui::Text("Rollback netcode");
         tag(1, rb_on != rb_on0);
         ImGui::SameLine();
-        if (rb_have) ImGui::TextDisabled("smooth online fights at high ping (experimental); both players need it on");
+        if (rb_have) ImGui::TextDisabled("smooth online fights at high ping; both players need it on");
         else ImGui::TextDisabled("not in this build yet");
         if (getenv("SSBU_RB_NET")) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "Rollback is active in this run (SSBU_RB_NET=%s).", getenv("SSBU_RB_NET"));
+        else if (rb_have) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1), "Rollback is OFF in this run: arena fights use the game's own netcode. It is on again at the next start.");
+        if (rb_have && !rb_on && rb_on0) ImGui::TextDisabled("Off for the next start only; the start after it has rollback again.");
         /* (2026-11-07, owner: "a button: rollback delay only", friends with 16 GB PCs; short text for quick readers)
          * graphics.ini rollback_delay_only, read at the start (gfx_options.c; rollback_controller.c makes no ring) */
         if (rb_on) {

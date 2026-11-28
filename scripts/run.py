@@ -45,6 +45,37 @@ def ini_on(path, key):
     return False
 
 
+def ini_rollback_back_on(path):
+    """(2026-11-28, owner: "esa opcion no deberia ser para siempre ... luego se tiene que poner el default rollback on")
+    rollback = off in a graphics.ini holds for ONE start: this run plays without rollback and the file says on again, so
+    the next start has it (a friend had turned it off once in F1 and every arena fight with him fell back to the game's
+    own netcode for a whole day). Only that line changes; the file is written whole through a temporary one. True = done."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return False
+    lines = data.split(b'\n')
+    hit = False
+    for i, line in enumerate(lines):
+        k, sep, v = line.partition(b'=')
+        key = k.strip().lower()
+        if key.startswith(b'\xef\xbb\xbf'):
+            key = key[3:].strip()
+        if sep and key == b'rollback' and v.split(b'#')[0].split(b';')[0].strip().lower() in (b'off', b'0', b'no', b'false'):
+            lines[i] = (b'\xef\xbb\xbf' if k.lstrip().startswith(b'\xef\xbb\xbf') else b'') + b'rollback = on' + (b'\r' if line.endswith(b'\r') else b'')
+            hit = True
+    if not hit:
+        return False
+    try:
+        with open(path + '.tmp', 'wb') as f:
+            f.write(b'\n'.join(lines))
+        os.replace(path + '.tmp', path)
+        return True
+    except OSError:
+        return False
+
+
 def ini_get(path, key):
     """The value of `key` in a graphics.ini (lower case, comments cut), or None when the file or the key is missing."""
     try:
@@ -760,6 +791,12 @@ def main():
         print('Rollback netcode on (the normal build; no second compile needed)')
         if a.linux:
             print('Linux rollback is experimental: the two-instance stress test is still pending and a long match can still fail; fallback: SSBU_RB_NET_NOROLLBACK=1 or Rollback off in F1.')
+    elif a.play and not old_rb_exe and not a.mac and rb_moved:
+        # (2026-11-28) off is for this start only (ini_rollback_back_on): F1 shows this run's real state (SSBU_RB_NET, menu.cpp),
+        # not the file's, so it never says "on" while this run plays without rollback
+        back = ini_rollback_back_on(gini)
+        print('Rollback netcode OFF for this start only (graphics.ini rollback = off)%s' %
+              ('; the file says on again, so the next start has rollback' if back else ' - graphics.ini could not be set back to on'))
     exe = os.path.join(work, a.exe)
     native = os.path.join(work, main_exe)
     if not os.path.exists(exe):
