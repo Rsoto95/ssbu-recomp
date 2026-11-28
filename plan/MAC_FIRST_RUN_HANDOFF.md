@@ -113,6 +113,53 @@ cache (`$(getconf DARWIN_USER_CACHE_DIR)com.apple.metal`, four files). An `SSBU_
 are built in 128-byte buffers: a long path cuts them and the run fails with SPIR-V errors). Emptying Metal's cache makes
 the next start take minutes: keep a copy. In zsh, `set -- $var` does not split words.
 
+## Online play and rollback on macOS (2026-11-27, evening and night)
+
+**State:** the macOS build links the real online code and the rollback state, as Linux does. Online without rollback was
+tried by the owner (joined the lobby of the group's server, ranked on the ladder, entered rooms; no fight played).
+Rollback runs in the offline simulation (`SSBU_RB_SIM=30,2`: 53 to 95 rollbacks a run, four runs in a row clean) and has
+NOT been played against another player yet. In `scripts/run.py` rollback on macOS needs `SSBU_MAC_ROLLBACK=1` in the
+environment (`SSBU_MAC_ROLLBACK=1 ./play_mac.sh`) until that test is done; without it the Mac plays with the game's own
+netcode.
+
+**What it took (all macOS-only; Windows and Linux see the same lines as before):**
+- `tools/lifter/build.py`: the macOS branch takes `net_relay.c` and the Linux rollback source list (no `net_off.c`).
+- The guards that were Linux-only take macOS too (`os_threads.c`, `hostrt.c`, `nnunwind.c`, `nncxxrt.c`,
+  `rollback/model/*`); `game_state.c` is the real file on macOS; `memory_map.c` lists the modules from dyld.
+- `fighter_sdk/hook_host.c`: the hook table on arm64 (it patched x86-64 code only, so the ring's safe point and the
+  frame-end hook were not installed). The lifter's entry of a function is `mov x1, #0; b u_<addr>`: the BODY is
+  patched (16 bytes, a jump through x16), a resume (x1 != 0) runs the original. Code pages are changed as a private
+  copy (`mach_vm_protect` + `VM_PROT_COPY`: the ad-hoc signed process goes on), our code is in MAP_JIT memory.
+  Side effect: every hook-based feature now works on the Mac for the first time, `unlock_all` among them.
+- `fault_recovery_posix.c`: an arm64 form (a faulting load or store is stepped over; a reserved page of window 1 is
+  committed and the instruction runs again, as on Windows). `nnunwind_bail_context_posix` answers 0 on macOS.
+- `guest_heap.c`: the 32 GB reservation at 0x100000000000 (the kernel put it over the SDK image's place; macOS gives no
+  large mapping below 0x7000000000 whatever the hint).
+- `memory_map.c`: 0x1000000000 (Apple Silicon's reserved 384 GB) is not a region of the game.
+- `plat_posix.c`, the write watch (mprotect + SIGBUS): real 16 KB host pages; every watched range of a shared host page
+  is marked and armed; a fault inside an armed page but outside every range is resolved; list + reset is one locked
+  step; one mprotect per run of pages; a summary bit per 64 pages; 512 ranges; hot pages keep their write right.
+- `page_tracker_posix.c`: a window-1 piece that holds its saved value is not captured; the page check keeps regions.
+
+**Numbers (scripted battle, one process, `SSBU_RB_SIM=30,2`):** a capture 112 ms at first -> 9.1 ms; a load 96 -> 9.0 ms;
+the game's frame between two safe points 8.1 ms, a re-run frame 3.6 ms. Windows is said to be a few ms a capture: the
+Mac is still slower, and a rollback of 2 frames costs about 9 + 2 x (3.6 + 9.1) = 34 ms. Where the time is now: the
+compare of the listed pieces (hot pages are listed at every query) and VirtualQuery / mprotect.
+
+**How to test rollback offline:** a copy of a save, `SSBU_UNLOCK_ALL=0` (the sequence's screens are those of a save
+without it), `tests/seq_battle_play_fast.txt` with `SSBU_SKIP_MOVIES=1`, `--env SSBU_RB_SIM=30,2 --env SSBU_RB_AUDIO_OFF=1
+--env SSBU_R1_LOG=<file>`; graphics.ini `fight_sound = off` for the run (sound on is a known desync risk, see
+BUILDING_LINUX.md). Read in the r1 log: "RB SIM: N rollbacks", "RING capture / load", "FAULT RECOVERY", and in the game
+log "HOST SIGNAL" (its report now says what the write watch knows of the fault address). `SSBU_DETERMINISTIC=1` (the
+exact compare of BUILDING_LINUX.md) does not get past the title on the Mac yet: not looked into.
+
+**Open:**
+- not played online with rollback yet; not compared frame for frame with a run without rollbacks (determinism above);
+- speed (above); the cut back to a catch frame in the fault recovery (x86-64 only);
+- one early run ended in a wild jump on a fiber's host stack and one in a bad pointer (before the shared-host-page fix
+  and the region fix; not seen in the 11 runs after them);
+- the log says "UPnP is not available on Linux" on the Mac (net_upnp_posix.c's text).
+
 ## Not yet done / later
 
 - Commit: the owner wants a branch (e.g. `fix/mac-build`) off `main`; commit only when asked, never merge without asking.
