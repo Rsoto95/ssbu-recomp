@@ -856,7 +856,7 @@ int plat_write_fault(void *addr) { (void)addr; return 0; }
  * g_ww_spin: held by the fault path around "write right back + marks" and by ww_reset around "write right away + marks
  * cleared", so the two never interleave on a page. Neither touches watched memory while it holds it (no fault inside). */
 #define WW_GRP 64
-typedef struct { uintptr_t lo, hi; uint8_t *rights, *dirty; uint64_t *sum; } WwRegion;    /* rights: the host page's own rights (vm_sync) */
+typedef struct { uintptr_t lo, hi; uint8_t *rights, *dirty, *hot; uint64_t *sum; uint32_t tick; } WwRegion;    /* rights: the host page's own rights (vm_sync); hot, tick: see ww_walk */
 static volatile int g_ww_spin;
 static void ww_lock(void) { while (__atomic_exchange_n(&g_ww_spin, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&g_ww_spin, __ATOMIC_RELAXED)) { } } }
 static void ww_unlock(void) { __atomic_store_n(&g_ww_spin, 0, __ATOMIC_RELEASE); }
@@ -962,9 +962,9 @@ static void ww_add(uintptr_t lo, size_t n) {               /* g_vm_lock held; th
     for (int i = 0; i < g_nww; i++) if (!g_ww[i].hi) { slot = i; break; }
     if (slot < 0) { if (g_nww == WW_SLOTS) return; slot = g_nww; }
     uintptr_t H = hpage(), nh = ((lo + n + H - 1) & ~(H - 1)) / H - (lo & ~(H - 1)) / H;
-    uint8_t *rights = calloc(nh, 1), *dirty = calloc(nh, 1);
+    uint8_t *rights = calloc(nh, 1), *dirty = calloc(nh, 1), *hot = calloc(nh, 1);
     uint64_t *sum = calloc(nh / WW_GRP / 64 + 1, 8);
-    if (!rights || !dirty || !sum) { free(rights); free(dirty); free(sum); return; }
+    if (!rights || !dirty || !hot || !sum) { free(rights); free(dirty); free(hot); free(sum); return; }
     if (!installed) {
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
@@ -974,8 +974,8 @@ static void ww_add(uintptr_t lo, size_t n) {               /* g_vm_lock held; th
         sigaction(SIGBUS, &sa, &g_ww_old_bus); sigaction(SIGSEGV, &sa, &g_ww_old_segv);
         installed = 1;
     }
-    free(g_ww[slot].rights); free(g_ww[slot].dirty); free(g_ww[slot].sum);
-    g_ww[slot].rights = rights; g_ww[slot].dirty = dirty; g_ww[slot].sum = sum;
+    free(g_ww[slot].rights); free(g_ww[slot].dirty); free(g_ww[slot].hot); free(g_ww[slot].sum);
+    g_ww[slot].rights = rights; g_ww[slot].dirty = dirty; g_ww[slot].hot = hot; g_ww[slot].sum = sum; g_ww[slot].tick = 0;
     __atomic_store_n(&g_ww[slot].lo, lo, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ww[slot].hi, lo + n, __ATOMIC_RELEASE);
     if (slot == g_nww) __atomic_store_n(&g_nww, g_nww + 1, __ATOMIC_RELEASE);
@@ -1005,16 +1005,40 @@ static uintptr_t ww_next(int i, uintptr_t x, uintptr_t xe) {
  * mprotect is the cost on macOS, tens of microseconds a call: a run takes the written pages that follow one another with
  * the same rights, over gaps of up to WW_GAP pages that are not written (they have no write right already; a piece of
  * theirs that got written meanwhile is listed and cleared with the others), in ONE call. A group whose pages are all
- * clean afterwards loses its bit. */
+ * clean afterwards loses its bit.
+ * HOT PAGES (2026-11-27). A page the game writes in every frame cost a fault (a signal and an mprotect) in every frame:
+ * about 1,300 a frame in a fight, and as many again when a load writes its pages back. A page found written at WW_HOT
+ * resets keeps its write right and its marks: it is listed as written at every query from then on, with no fault (the
+ * ring leaves out a piece that did not change). One reset in WW_COOL (a different one for each page) takes it back to
+ * the start, so a page nobody writes any more stops being listed. Measured on the scripted battle: the game's frame
+ * between two safe points 16.2 -> 8.1 ms and a re-run frame 7.6 -> 3.6 ms; a capture 7.2 -> 9.3 ms and a load 6.5 ->
+ * 9.1 ms (more pieces to compare). Tried and dropped the same day: "written at resets one after the other" (the faults
+ * came back) and the compare on the copy threads from inside the scan (25 ms a capture). SSBU_MAC_WW_HOT=0: off. */
 #define WW_GAP 32
+#define WW_HOT 4
+#define WW_COOL 128
 static uintptr_t ww_walk(int i, uintptr_t lo, uintptr_t hi, PVOID *addrs, ULONG_PTR max, ULONG_PTR *got, int reset, int rearm) {
     uintptr_t H = g_hpage, B = ww_base(i), x0 = (lo - B) / H, xe = (hi - B + H - 1) / H;
     uintptr_t nh = ww_pages(i), per = H / PAGE;
+    static int hot_on = -1;
+    if (hot_on < 0) hot_on = !(getenv("SSBU_MAC_WW_HOT") && !atoi(getenv("SSBU_MAC_WW_HOT")));
+    uint32_t tick = reset && rearm ? ++g_ww[i].tick : 0;
+#define WW_KEEP(z) (hot_on && reset && rearm && g_ww[i].hot[z] >= WW_HOT && ((tick + (uint32_t)(z)) % WW_COOL) != 0)
     for (uintptr_t x = ww_next(i, x0, xe); x < xe; ) {
         if (!__atomic_load_n(&g_ww[i].dirty[x], __ATOMIC_ACQUIRE)) { x = ww_next(i, x + 1, xe); continue; }
+        if (WW_KEEP(x)) {                                  /* a hot page: listed, left as it is */
+            if (addrs) {
+                if (per > max - *got) { uintptr_t h = B + x * H; return h < lo ? lo : h; }
+                uintptr_t h = B + x * H;
+                uint8_t d = __atomic_load_n(&g_ww[i].dirty[x], __ATOMIC_ACQUIRE);
+                for (uintptr_t p = h < lo ? lo : h; p < h + H && p < hi; p += PAGE) if (d & (1u << ((p - h) / PAGE))) addrs[(*got)++] = (PVOID)p;
+            }
+            x = ww_next(i, x + 1, xe);
+            continue;
+        }
         int r = __atomic_load_n(&g_ww[i].rights[x], __ATOMIC_ACQUIRE), arm = reset && rearm && (r & PROT_WRITE);
         uintptr_t y = x + 1, last = x;
-        if (reset) for (; y < xe && y - x < 4096 && y - last <= WW_GAP && __atomic_load_n(&g_ww[i].rights[y], __ATOMIC_ACQUIRE) == r; y++) if (__atomic_load_n(&g_ww[i].dirty[y], __ATOMIC_ACQUIRE)) last = y;
+        if (reset) for (; y < xe && y - x < 4096 && y - last <= WW_GAP && __atomic_load_n(&g_ww[i].rights[y], __ATOMIC_ACQUIRE) == r; y++) if (__atomic_load_n(&g_ww[i].dirty[y], __ATOMIC_ACQUIRE)) { if (WW_KEEP(y)) break; last = y; }
         y = last + 1;
         if (addrs && (y - x) * per > max - *got) {         /* the list may not hold the whole run: as many whole pages as it does */
             y = x + (max - *got) / per;
@@ -1031,6 +1055,7 @@ static uintptr_t ww_walk(int i, uintptr_t lo, uintptr_t hi, PVOID *addrs, ULONG_
                 if (addrs && (d & bit)) addrs[(*got)++] = (PVOID)p;
             }
             if (reset && d) __atomic_fetch_and(&g_ww[i].dirty[z], (uint8_t)~mask, __ATOMIC_SEQ_CST);
+            if (arm && d) g_ww[i].hot[z] = ((tick + (uint32_t)z) % WW_COOL) == 0 ? 0 : g_ww[i].hot[z] < 250 ? (uint8_t)(g_ww[i].hot[z] + 1) : 250;
         }
         if (reset) {
             ww_unlock();
@@ -1042,6 +1067,7 @@ static uintptr_t ww_walk(int i, uintptr_t lo, uintptr_t hi, PVOID *addrs, ULONG_
         }
         x = ww_next(i, y, xe);
     }
+#undef WW_KEEP
     return hi;
 }
 static void ww_protect(uintptr_t lo, size_t n) {          /* decommitted pieces: not written; vm_sync arms the pages */
