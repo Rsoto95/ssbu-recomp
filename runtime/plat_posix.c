@@ -88,6 +88,11 @@ static int dyld_image_of(void *m, const char **path, uintptr_t *base) {
 #else
 #define PLAT_SO_EXT ".so"
 #endif
+#ifdef __APPLE__
+/* (2026-11-27, online play on macOS) a send on a TCP connection the other side has closed raises SIGPIPE, whose default
+ * action ends the process; Winsock has no such signal and the callers look at send's result: the signal is ignored. */
+__attribute__((constructor)) static void mac_no_sigpipe(void) { signal(SIGPIPE, SIG_IGN); }
+#endif
 static pid_t os_tid(void) {                    /* the kernel's id of the calling thread */
 #ifdef __APPLE__
     uint64_t t = 0;

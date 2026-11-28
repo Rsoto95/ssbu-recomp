@@ -217,7 +217,29 @@ if TARGET_POSIX:
             'rollback/controller/fault_recovery_posix.c']
         HOST_SOURCES = list(dict.fromkeys(HOST_SOURCES))
     else:
-        HOST_SOURCES = [n for n in HOST_SOURCES if n not in ('net_relay.c', 'rollback/model/page_tracker_learned.c', 'rollback/controller/rollback_controller.c', 'rollback/controller/fault_recovery.c') and not n.startswith(('rollback/model/', 'rollback/debug/')) or n in ('rollback/model/game_state.c', 'rollback/model/input_history.c')] + ['plat_posix.c', 'plat_mf.c', 'net_off.c']
+        # macOS (2026-11-27): online play as on Linux (net_relay.c with its lobby and net_upnp_posix.c), delay-based: the
+        # rollback model and controller stay out (no userfaultfd here), their names answered by game_state.c's macOS stubs.
+        # RECOMP_MAC_ONLINE=0: the offline build of before (net_off.c).
+        if os.environ.get('RECOMP_MAC_ONLINE', '1') == '0':
+            HOST_SOURCES = [n for n in HOST_SOURCES if n not in ('net_relay.c', 'rollback/model/page_tracker_learned.c', 'rollback/controller/rollback_controller.c', 'rollback/controller/fault_recovery.c') and not n.startswith(('rollback/model/', 'rollback/debug/')) or n in ('rollback/model/game_state.c', 'rollback/model/input_history.c')] + ['plat_posix.c', 'plat_mf.c', 'net_off.c']
+        elif os.environ.get('RECOMP_MAC_ROLLBACK', '0') != '1':      # online play without the rollback state (game_state.c's macOS stubs); =1: the port in progress (does not compile yet)
+            HOST_SOURCES = [n for n in HOST_SOURCES if n not in ('rollback/model/page_tracker_learned.c', 'rollback/controller/rollback_controller.c', 'rollback/controller/fault_recovery.c') and not n.startswith(('rollback/model/', 'rollback/debug/')) or n in ('rollback/model/game_state.c', 'rollback/model/input_history.c')] + ['plat_posix.c', 'plat_mf.c']
+        else:
+            # the rollback state as on Linux: the POSIX page tracker asks GetWriteWatch, which plat_posix.c answers on
+            # macOS with page protection (no userfaultfd here)
+            HOST_SOURCES = [n for n in HOST_SOURCES if n not in (
+                'rollback/model/page_tracker_learned.c',
+                'rollback/model/tracking_experiments/fast_save.c', 'rollback/model/tracking_experiments/write_marks.c',
+                'rollback/model/tracking_experiments/write_protection.c',
+                'rollback/debug/call_trace.c', 'rollback/debug/ring_audit.c', 'rollback/debug/state_measure.c',
+                'rollback/controller/fault_recovery.c')] + [
+                'plat_posix.c', 'plat_mf.c',
+                'rollback/rb_park.c',
+                'rollback/model/page_tracker_posix.c',
+                'rollback/debug/ring_simulation.c',
+                'rollback/controller/rollback_controller.c',
+                'rollback/controller/fault_recovery_posix.c']
+            HOST_SOURCES = list(dict.fromkeys(HOST_SOURCES))
     LIBS = pkg('--libs') + ['-lGL', '-lm', '-ldl', '-lpthread']      # libGL: the OpenGL front end is linked (not used)
     if TARGET_MACOS:                                     # OpenGL is a system framework; dl / pthread are in libSystem
         LIBS = pkg('--libs') + ['-framework', 'OpenGL', '-lm']

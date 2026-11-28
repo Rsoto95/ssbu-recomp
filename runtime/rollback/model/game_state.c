@@ -63,6 +63,8 @@ int rbg_net_thread_may_run(void) { return 1; }         /* os_threads.c never hol
 int rbg_pad_synced(int id) { (void)id; return 0; }
 int rbg_score_slot(void) { return -1; }                /* menu.cpp: not in an online fight */
 void rbg_after_stop(void) {}
+/* (2026-11-27, online play on macOS: net_relay.c is in the build now) its statistics ask the rollback controller, which is not */
+void rbn_stats(int *delay, int *last, int *maxk) { *delay = 0; *last = 0; *maxk = 0; }
 #else
 #include <stdio.h>
 #include <stdlib.h>
