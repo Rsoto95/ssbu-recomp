@@ -1431,6 +1431,9 @@ int nnpad_selftest(const NnHidHooks *h) {
             { char *f = read_file(path, NULL); char hd[48]; snprintf(hd, sizeof hd, "[type %s]", g_type_key[ty]); ok = f && strstr(f, hd) && strstr(f, "map.A = north"); free(f); }
             check((btn & 1) && from == 1 && !strcmp(t, "north") && ok, "controls: a [type ...] profile binding (A = north) is used at once and written");
             nnpad_target_set(ix, 0, 0, "west");                          /* this controller only: A <- west wins over the profile */
+#ifdef __APPLE__
+            Sleep(5);      /* macOS: the binding above is written to the file in under 4 ms here, and the press latch gives reads less than 4 ms apart the same answer (the read before still had A down) */
+#endif
             h->state(0, &btn, st, &attr); int north_a = (int)(btn & 1);
             vj_clear(j, SDL_GAMEPAD_BUTTON_COUNT, 6); SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_WEST, true); settle(); h->state(0, &btn, st, &attr);
             from = nnpad_target_text(ix, 0, t, sizeof t);
