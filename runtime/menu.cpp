@@ -1488,7 +1488,7 @@ static void sec_gameplay(void) {
     ImGui::SetWindowFontScale(1.0f);
     help("Auto (recommended, and what the game starts with every time): chosen once at the start of every match from the usual "
          "ping (a spike does not change it): 1 frame up to 23 ms of ping, 2 up to 56 ms, 3 up to 90 ms, 4 up to 123 ms, 5 up to "
-         "157 ms, 6 up to 190 ms, 7 above; an input that comes late is fixed by a rollback. A number: lower responds quicker but fighters jump more with a slow connection; higher is smoother "
+         "156 ms, 6 up to 190 ms, 7 above; an input that comes late is fixed by a rollback. A number: lower responds quicker but fighters jump more with a slow connection; higher is smoother "
          "but slower to respond. The match uses the larger of the two players' choices (Auto counts as the measured one). "
          "Kept only until you close the game; used from your next match.");
     if (getenv("SSBU_RB_NET_DELAY")) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "This run was started with input delay %s (SSBU_RB_NET_DELAY, a test): it wins over this setting. Start the game with \"Play SSBU.bat\" to use it.", getenv("SSBU_RB_NET_DELAY"));

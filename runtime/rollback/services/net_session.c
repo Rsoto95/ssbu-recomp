@@ -872,7 +872,7 @@ static long rtt_p75_us(int *n) {
 /* (2026-11-29, owner, after runtime 0b81a13 made rollbacks cheaper: "con lenzz vamos bien a 2f pero a 1f no", "con andgo me fue
  * bien a 3f") the one-way trip + 5 ms, rounded up to frames, WITHOUT the extra frame: Lenzzz 48 ms -> 2 (was 3; 2 played
  * with 17 rollbacks in 8860 frames, 1 froze), AndGo 68 ms -> 3 (was 4; 3: 51 rollbacks in 15779 frames). Round trip up to
- * 23 ms -> 1, 56 -> 2, 90 -> 3, 123 -> 4, 157 -> 5, 190 -> 6, above -> 7. A spike never changes it: it is chosen once per
+ * 23 ms -> 1, 56 -> 2, 90 -> 3, 123 -> 4, 156 -> 5, 190 -> 6, above -> 7. A spike never changes it: it is chosen once per
  * match from the middle round trip (rtt_mid_us); a pad that comes late is a rollback. (Before: the trip rounded up + 1,
  * never below 2; 2026-11-07 the owner had put the floor at 2 after 290 rollbacks at delay 1 / ~20 ms on the older, costlier
  * rollback.) */
