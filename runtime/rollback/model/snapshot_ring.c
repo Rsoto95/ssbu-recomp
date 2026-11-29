@@ -505,7 +505,11 @@ int r1_ring_hold(void) {
  * otherwise only a capture gives. */
 void r1_ring_nocap_step(int hold) {
     if (!g_rg_ready || g_rg_kept) return;
+#ifdef __APPLE__
+    if (hold) { if (ra_hold_quiet(g_rg_park_ms)) unpark(); else MAC_HOLD_FAILED(); }      /* (macOS: a hold that fails leaves the park requested, see MAC_HOLD_FAILED) */
+#else
     if (hold && ra_hold_quiet(g_rg_park_ms)) unpark();
+#endif
     if (g_ra_phase != 2) nnaudio_grant(2);
 }
 long long r1_ring_oldest(void) { return g_rg_count ? rg_slot(0)->frame : -1; }
