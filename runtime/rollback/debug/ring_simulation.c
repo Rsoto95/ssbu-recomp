@@ -514,6 +514,8 @@ void rgs_report(void) {
       LOG("r1: PARK (macOS): job fibers parked at a wait %lld times; imports reached by a guest thread while the ring copied memory: %lld under captures, %lld under loads\n", rb_park_fiber_parks(), (long long)g_mac_rb_under[1], (long long)g_mac_rb_under[2]); }
     { extern volatile LONG64 g_mac_wh_holds, g_mac_wh_waits, g_mac_wh_late;
       LOG("r1: WORKER HOLD (macOS): %lld passes with the hold (H1 to H2), %lld worker waits at the idle wait's return, %lld let go by the 200 ms limit\n", (long long)g_mac_wh_holds, (long long)g_mac_wh_waits, (long long)g_mac_wh_late); }
+    { extern long long g_mac_nex_holds, g_mac_nex_busy; extern volatile LONG64 g_mac_nex_stops, g_mac_nex_late;
+      LOG("r1: NEX HOLD (macOS): the arena's connection threads held for %lld captures and loads, still running at the limit %lld times; stops at an import %lld, let go by the 200 ms limit %lld\n", g_mac_nex_holds, g_mac_nex_busy, (long long)g_mac_nex_stops, (long long)g_mac_nex_late); }
     { extern long long g_mac_midjob_checks, g_mac_midjob; LOG("r1: MID-JOB (macOS): %lld of %lld quiet looks at the fibers found a worker waiting inside a job\n", g_mac_midjob, g_mac_midjob_checks); }
 #endif
     LOG("r1: RING loads right after a capture with the threads kept held: %lld (threads kept at the same wait: %lld); fibers %d (last); stale fiber-block notes refused %lld\n", g_rg_kept_n, g_rg_kept_same, g_guest_fibers.count, g_r1_fls_stale);

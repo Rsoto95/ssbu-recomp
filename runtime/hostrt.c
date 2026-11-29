@@ -738,6 +738,7 @@ static void mac_rb_under_log(Ctx *c, int sym, int ph, LONG64 n) {
 static void host_import_real(Ctx *c, int sym) {
     static volatile LONG order_count;
 #ifdef __APPLE__
+    { extern volatile LONG g_mac_nex_req; void rb_mac_nex_gate(Ctx *c); if (g_mac_nex_req) rb_mac_nex_gate(c); }      /* (the NEX threads' hold: runahead.c mac_nex_hold) */
     if (g_mac_rb_copy && GetCurrentThreadId() != g_mac_rb_copy_owner) mac_rb_under(c, sym);
 #endif
     if (g_guest_frozen) guest_freeze_wait();

@@ -132,7 +132,36 @@ static void mac_worker_wait(Ctx *c) {
         struct timespec ts = {0, 20000}; nanosleep(&ts, NULL);
     }
 }
-void rb_park_gate_ret(Ctx *c) { extern volatile LONG g_mac_wh; if (g_mac_wh) mac_worker_wait(c); t_gate_ret = 1; rb_park_gate(c); t_gate_ret = 0; }
+/* (the NEX threads' hold, runahead.c mac_nex_hold: the arena's connection threads stop here, at the entry and the return
+ * of an import, while a capture or a load asks for it; 200 ms at most, counted) */
+typedef struct { Ctx *c; volatile LONG stopped; } MacNex;
+static MacNex g_mac_nex[16]; static volatile LONG g_mac_nex_n; volatile LONG64 g_mac_nex_stops, g_mac_nex_late;
+int rb_mac_nex_stopped(Ctx *c) {
+    int n = __atomic_load_n(&g_mac_nex_n, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n && i < 16; i++) if (g_mac_nex[i].c == c) return (int)__atomic_load_n(&g_mac_nex[i].stopped, __ATOMIC_ACQUIRE);
+    return 0;
+}
+void rb_mac_nex_gate(Ctx *c) {
+    extern volatile LONG g_mac_nex_req; int ra_mac_nex_name(const char *nm);
+    static __thread int nex = -1; static __thread MacNex *me;
+    if (nex < 0) {
+        const char *n = guest_thread_name_of(GetCurrentThreadId());
+        if (!n || n[0] == '?') return;
+        nex = ra_mac_nex_name(n);
+        if (nex) { LONG k = __atomic_fetch_add(&g_mac_nex_n, 1, __ATOMIC_ACQ_REL); if (k < 16) { g_mac_nex[k].c = c; me = &g_mac_nex[k]; } else nex = 0; }
+    }
+    if (!nex || !me || me->c != c) return;      /* (its own thread context only) */
+    __atomic_store_n(&me->stopped, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_mac_nex_stops, 1, __ATOMIC_RELAXED);
+    LARGE_INTEGER q0, q; QueryPerformanceCounter(&q0);
+    while (__atomic_load_n(&g_mac_nex_req, __ATOMIC_ACQUIRE)) {
+        struct timespec ts = {0, 50000}; nanosleep(&ts, NULL);
+        QueryPerformanceCounter(&q);
+        if (q.QuadPart - q0.QuadPart > 2000000) { __atomic_add_fetch(&g_mac_nex_late, 1, __ATOMIC_RELAXED); break; }      /* (10 MHz: 200 ms) */
+    }
+    __atomic_store_n(&me->stopped, 0, __ATOMIC_RELEASE);
+}
+void rb_park_gate_ret(Ctx *c) { extern volatile LONG g_mac_wh, g_mac_nex_req; if (g_mac_wh) mac_worker_wait(c); if (g_mac_nex_req) rb_mac_nex_gate(c); t_gate_ret = 1; rb_park_gate(c); t_gate_ret = 0; }
 long long rb_park_fiber_parks(void) { return (long long)g_park_fib; }
 uint64_t os_fiber_cur_key(void);
 static void park_gate_fiber(Ctx *c) {

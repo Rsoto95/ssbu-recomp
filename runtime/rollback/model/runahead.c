@@ -115,11 +115,71 @@ static int ra_free(const char *n) {      /* never in a waiting import; its pages
  * Only with the Online menu on (the NEX threads exist only then). SSBU_RB_NEX_HOLD=0: the old way (never held). */
 static HANDLE g_nex_held[16]; static int g_nex_nheld;
 long long g_nex_holds, g_nex_waits, g_nex_busy, g_nex_forced; double g_nex_wait_ms, g_nex_wait_max;
-void ra_nex_release(void) { for (int i = 0; i < g_nex_nheld; i++) ResumeThread(g_nex_held[i]); g_nex_nheld = 0; }
+#ifdef __APPLE__
+/* (macOS, 2026-11-28, the owner's Battle Arena session: "NEX TransportBufferThread(recv" reached imports 1858 times while
+ * captures copied memory) the two holds below stop the NEX threads with SuspendThread, which does nothing here
+ * (plat_posix.c: it fails, and the loops below take that as "nothing to hold"): on this build the NEX threads were never
+ * held, at captures or at loads, and the report counted the loads as held. Cooperative form: while g_mac_nex_req is set a
+ * NEX thread stops at the entry and at the return of its next import (rb_park.c rb_mac_nex_gate; it may hold a guest
+ * mutex there, as a suspended thread does on Windows), and the hold waits until each of them is stopped there or is
+ * inside a blocking call (its Poll / read of the connection, a wait), from which it comes back through that gate.
+ * Not covered: what a blocking call itself writes into guest memory when it completes during the copy.
+ * SSBU_MAC_NEX_HOLD=0: as before (never held). */
+volatile LONG g_mac_nex_req; long long g_mac_nex_holds, g_mac_nex_busy;
+static int nex_name(const char *nm);
+int ra_mac_nex_name(const char *nm) { return nex_name(nm); }
+static int mac_nex_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_MAC_NEX_HOLD"); on = !(e && e[0] == '0'); } return on; }
+static int mac_nex_blocking(const char *imp) {
+    return imp && (waiting_import(imp) || strstr(imp, "Poll") || strstr(imp, "Recv") || strstr(imp, "Read") || strstr(imp, "Select") || strstr(imp, "Accept"));
+}
+static int mac_nex_hold(double limit_ms, int *waited) {
+    int rb_mac_nex_stopped(Ctx *c);
+    DWORD me = GetCurrentThreadId(); Ctx *tc; const char *nm; HANDLE h; double t0 = now_ms();
+    /* (a thread that reaches no import at all in three holds in a row is left out from then on, said once: it would refuse
+     * every load and cost every capture its limit; the offline stand-in showed it, a decoder thread in guest code for good) */
+    static struct { Ctx *c; int strikes; } out[16]; static int nout;
+    InterlockedExchange(&g_mac_nex_req, 1);
+    for (int i = 0; guest_thread_info(i, &tc, &nm, &h); i++) {
+        if (!h || !nm || !tc || !nex_name(nm) || GetThreadId(h) == me) continue;
+        int k = -1; for (int j = 0; j < nout; j++) if (out[j].c == tc) k = j;
+        if (k >= 0 && out[k].strikes >= 3) { if (rb_mac_nex_stopped(tc) || tc->in_import) out[k].strikes = 0; else continue; }
+        uint64_t from0 = tc->import_from; int moved = 0;
+        for (;;) {
+            if (rb_mac_nex_stopped(tc) || mac_nex_blocking(*(const char *volatile *)&tc->in_import)) { if (k >= 0) out[k].strikes = 0; break; }
+            if (tc->in_import || tc->import_from != from0) moved = 1;
+            *waited = 1;
+            if (now_ms() - t0 > limit_ms) {
+                if (!moved) {
+                    if (k < 0 && nout < 16) { k = nout++; out[k].c = tc; out[k].strikes = 0; }
+                    if (k >= 0 && ++out[k].strikes == 3) LOG("r1: NEX HOLD (macOS): thread %s reached no import in three holds in a row: left out of the hold until it does\n", nm);
+                }
+                InterlockedExchange(&g_mac_nex_req, 0); g_mac_nex_busy++; return 0;
+            }
+            SwitchToThread();
+        }
+    }
+    g_mac_nex_holds++;
+    return 1;
+}
+#endif
+void ra_nex_release(void) {
+#ifdef __APPLE__
+    InterlockedExchange(&g_mac_nex_req, 0);
+#endif
+    for (int i = 0; i < g_nex_nheld; i++) ResumeThread(g_nex_held[i]); g_nex_nheld = 0; }
 int ra_nex_hold(double limit_ms) {
     static int on = -1, om = -1;
     if (on < 0) { const char *e = getenv("SSBU_RB_NEX_HOLD"); on = !(e && e[0] == '0'); e = getenv("SSBU_ONLINE_MENU"); om = e && e[0] == '1'; }
     g_nex_nheld = 0;
+#ifdef __APPLE__
+    if (on && (om || getenv("SSBU_RB_NEX_TEST")) && mac_nex_on()) {
+        int w = 0; double t0 = now_ms();
+        if (!mac_nex_hold(limit_ms, &w)) { g_nex_busy++; return 0; }
+        g_nex_holds++;
+        if (w) { double d = now_ms() - t0; g_nex_waits++; g_nex_wait_ms += d; if (d > g_nex_wait_max) g_nex_wait_max = d; }
+        return 1;
+    }
+#endif
     if (!on || !om) return 1;
     DWORD me = GetCurrentThreadId(); Ctx *tc; const char *nm; HANDLE h; double t0 = now_ms(); int waited = 0;
     for (int i = 0; guest_thread_info(i, &tc, &nm, &h); i++) {
@@ -154,6 +214,9 @@ void ra_nex_cap_release(void) {
 #ifdef _WIN32
     for (int i = 0; i < g_nex_ncheld; i++) ResumeThread(g_nex_cheld[i]);
 #endif
+#ifdef __APPLE__
+    InterlockedExchange(&g_mac_nex_req, 0);
+#endif
     g_nex_ncheld = 0;
 }
 int ra_nex_cap_hold(double limit_ms) {
@@ -175,6 +238,13 @@ int ra_nex_cap_hold(double limit_ms) {
     }
     g_nex_cap_holds++;
     if (waited) { double w = now_ms() - t0; g_nex_cap_waits++; if (w > g_nex_cap_wait_max) g_nex_cap_wait_max = w; }
+#elif defined(__APPLE__)
+    if (mac_nex_on()) {      /* the cooperative form (mac_nex_hold above) */
+        int w = 0; double t0 = now_ms();
+        if (!mac_nex_hold(limit_ms, &w)) { g_nex_cap_busy++; return 0; }
+        g_nex_cap_holds++;
+        if (w) { double d = now_ms() - t0; g_nex_cap_waits++; if (d > g_nex_cap_wait_max) g_nex_cap_wait_max = d; }
+    }
 #else
     (void)limit_ms;
 #endif
