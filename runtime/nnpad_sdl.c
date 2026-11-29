@@ -50,6 +50,9 @@ typedef struct {
      * the ones that went down / up since the game's last read, what that read gave, and for the other reads of the same
      * frame what the latch added / took away */
     uint64_t lp_prev, lp_down, lp_up, lp_out, lp_add, lp_cut; LONGLONG lp_t;
+#ifdef __APPLE__
+    int mac_wait;                       /* a port of a GameCube adapter in PC mode that has shown no input yet: no player slot (mac_gcpc below) */
+#endif
 } Dev;
 
 static const char *const g_pro[16] = {"A", "B", "X", "Y", "STICK_L", "STICK_R", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
@@ -428,6 +431,39 @@ static const char *type_name(int t) {
     static const char *const n[] = {"unknown", "standard", "Xbox 360", "Xbox One", "PS3", "PS4", "PS5", "Switch Pro", "Joy-Con left", "Joy-Con right", "Joy-Con pair", "GameCube"};
     return t >= 0 && t < (int)(sizeof n / sizeof n[0]) ? n[t] : "other";
 }
+#ifdef __APPLE__
+/* macOS (2026-11-28, the owner's Mayflash adapter in PC mode, 0079:1844): the adapter is 4 HID devices, one per port, and
+ * SDL's GameCube driver makes 4 joysticks for EACH of them off Windows (SDL_hidapi_gamecube.c: "we get a separate device
+ * for each slot" is under SDL_PLATFORM_WIN32 only), so 16 controllers came in and filled all 8 players; only the first
+ * joystick of each device carries that port's reports (the firmware's 9-byte reports go to slot 0). Here: the other 3 of
+ * each device are ignored, and since PC mode does not say whether a controller is plugged into a port, a port gets
+ * its player slot at its first button or large stick movement (an empty port never does). SSBU_MAC_GCPC=0: as SDL gives them. */
+static int mac_gcpc(SDL_JoystickID id) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_MAC_GCPC"); on = !(e && e[0] == '0'); }
+    Uint16 pr = SDL_GetJoystickProductForID(id);
+    return on && !SDL_IsJoystickVirtual(id) && SDL_GetJoystickVendorForID(id) == 0x0079 && (pr == 0x1843 || pr == 0x1844 || pr == 0x1846);
+}
+static int mac_gcpc_dup(SDL_JoystickID id) {      /* another joystick of the same HID device has a lower id: that one is the port */
+    const char *path = SDL_GetJoystickPathForID(id);
+    int n = 0, dup = 0;
+    SDL_JoystickID *ids = path ? SDL_GetJoysticks(&n) : NULL;
+    for (int k = 0; k < n && ids && !dup; k++) {
+        const char *q;
+        if (ids[k] >= id || !mac_gcpc(ids[k])) continue;
+        q = SDL_GetJoystickPathForID(ids[k]);
+        dup = q && !strcmp(q, path);
+    }
+    SDL_free(ids);
+    return dup;
+}
+static int mac_gcpc_input(const Dev *d) {         /* a button down, or a stick far from its centre */
+    if (!d->js) return 0;
+    for (int b = 0; b < d->nbtn; b++) if (SDL_GetJoystickButton(d->js, b)) return 1;
+    for (int a = 0; a < 4 && a < d->naxes; a++) { int v = SDL_GetJoystickAxis(d->js, a); if (v > 20000 || v < -20000) return 1; }
+    return 0;
+}
+#endif
 static void dev_add(SDL_JoystickID id) {
     Dev *d = NULL;
     for (int i = 0; i < MAXDEV && !d; i++) if (!g_dev[i].used) d = &g_dev[i];
@@ -439,6 +475,9 @@ static void dev_add(SDL_JoystickID id) {
     SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), d->guid, sizeof d->guid);
     snprintf(d->name, sizeof d->name, "%s", SDL_GetJoystickNameForID(id) ? SDL_GetJoystickNameForID(id) : "?");
     if (g_only_virtual && !d->virt) { d->ignored = 1; return; }
+#ifdef __APPLE__
+    if (mac_gcpc(id)) d->mac_wait = 1;      /* (its 3 duplicates never get here: poll_devices) */
+#endif
     if (SDL_IsGamepad(id)) { d->gp = SDL_OpenGamepad(id); if (d->gp) d->js = SDL_GetGamepadJoystick(d->gp); }
     else d->js = SDL_OpenJoystick(id);
     if (!d->js) { d->ignored = 1; return; }
@@ -453,6 +492,9 @@ static void dev_add(SDL_JoystickID id) {
         if (d->has_gyro) SDL_SetGamepadSensorEnabled(d->gp, SDL_SENSOR_GYRO, true);
     }
     d->wireless = SDL_GetJoystickConnectionState(d->js) == SDL_JOYSTICK_CONNECTION_WIRELESS;
+#ifdef __APPLE__
+    if (d->mac_wait) { say("nn::pad: connected \"%s\" GUID %s: a port of a GameCube adapter in PC mode: it becomes a player at its first button press (macOS)\n", d->name, d->guid); return; }
+#endif
     d->slot = assign_slot(d);
     if (d->slot >= 0) { remember(d->guid, d->slot); apply_player_index(d); }
     say("nn::pad: connected \"%s\" (%s, %s%s) GUID %s -> %s", d->name, d->gp ? "gamepad" : "joystick WITHOUT mapping (guessed layout)", d->gp ? type_name(d->gtype) : "raw",
@@ -469,6 +511,9 @@ static void dev_remove(Dev *d) {
 static void reassign_all(void) {                  /* [players] changed in the file */
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) g_dev[i].slot = -1;
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) {
+#ifdef __APPLE__
+        if (g_dev[i].mac_wait) continue;      /* (a port without input yet: poll_devices gives it a slot) */
+#endif
         g_dev[i].slot = assign_slot(&g_dev[i]);
         if (g_dev[i].slot >= 0) { remember(g_dev[i].guid, g_dev[i].slot); apply_player_index(&g_dev[i]); }
         say("nn::pad: \"%s\" -> player %d\n", g_dev[i].name, g_dev[i].slot + 1);
@@ -489,10 +534,18 @@ static void poll_devices(void) {                  /* lock held */
     for (int k = 0; k < n && ids; k++) {
         int have = 0;
         for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && g_dev[i].id == ids[k]) have = 1;
+#ifdef __APPLE__
+        /* (the 12 duplicates of a GameCube adapter in PC mode are not even listed: with them the table of 16 devices was
+         * full and no other controller could come in; the pad self-test, which takes virtual pads only, lists none of the 16) */
+        if (!have && mac_gcpc(ids[k]) && (g_only_virtual || mac_gcpc_dup(ids[k]))) continue;
+#endif
         if (!have) dev_add(ids[k]);
     }
     SDL_free(ids);
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored && g_dev[i].slot < 0) {      /* a slot may have been freed */
+#ifdef __APPLE__
+        if (g_dev[i].mac_wait) { if (!mac_gcpc_input(&g_dev[i])) continue; g_dev[i].mac_wait = 0; }
+#endif
         g_dev[i].slot = assign_slot(&g_dev[i]);
         if (g_dev[i].slot >= 0) { remember(g_dev[i].guid, g_dev[i].slot); apply_player_index(&g_dev[i]); say("nn::pad: \"%s\" -> player %d\n", g_dev[i].name, g_dev[i].slot + 1); }
     }
