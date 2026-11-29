@@ -2571,7 +2571,16 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
         for (int i = 0; i < g_cb_hi; i++) {
             CB *k = &g_cb[i];
             if (k->state != 3 || k->addr != addr || k->size != size) continue;
-            if (g_cb_ww && cb_guest_wrote(k)) { cb_kept_land(k, 4); break; }      /* the game wrote into the range: merged back, then filled again below */
+            if (g_cb_ww && cb_guest_wrote(k)) {      /* the game wrote into the range: merged back, then filled again below */
+                /* (2026-11-29) through a GPU copy into ordinary memory (as an asynchronous landing, made to finish now) instead
+                 * of the CPU reading the write-combined buffer (~20 ms per MB): after every rollback the ring's load rewrites
+                 * these pages, so the write check fires on large ranges; loop test with 2-frame rollbacks: 14.1 s of the
+                 * render thread in such landings over 3600 frames, the longest 72 ms, the next present late. Same bytes merged
+                 * by the same rule (cb_keep_back with src). SSBU_VK_CBASYNC=0: the CPU reads the buffer as before. */
+                if (g_cb_async < 0) g_cb_async = !(getenv("SSBU_VK_CBASYNC") && !atoi(getenv("SSBU_VK_CBASYNC")));
+                if (g_cb_async) { cb_land_start(k); cb_land_force(k, 4); } else cb_kept_land(k, 4);
+                break;
+            }
             k->state = 1; k->dirty = 0; g_cb_live++; g_ck_hits++;
             if (--g_cb_nkept == 0) { g_kept_lo = ~0ull; g_kept_hi = 0; }
             if (addr < g_live_lo) g_live_lo = addr;

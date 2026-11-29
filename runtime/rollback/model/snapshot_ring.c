@@ -498,6 +498,16 @@ int r1_ring_hold(void) {
     if (!ra_hold_quiet(g_rg_park_ms)) { MAC_HOLD_FAILED(); return 0; }
     g_rg_kept = 1; return 1;
 }
+/* (2026-11-29) a real pass whose capture is not needed (rollback_controller.c rbg_capture_not_needed): what a capture does
+ * for the other threads besides saving the state. hold 1: the guest threads are held at a wait and let go, as at a capture
+ * (a sync point every frame: without it the task workers are still busy at the next capture, whose hold then waited 2.7 ms
+ * on average, up to the 30 ms limit, in the loop test); always: the mixer's turn (nnaudio_grant, 2 buffers a frame), which
+ * otherwise only a capture gives. */
+void r1_ring_nocap_step(int hold) {
+    if (!g_rg_ready || g_rg_kept) return;
+    if (hold && ra_hold_quiet(g_rg_park_ms)) unpark();
+    if (g_ra_phase != 2) nnaudio_grant(2);
+}
 long long r1_ring_oldest(void) { return g_rg_count ? rg_slot(0)->frame : -1; }
 long long r1_ring_newest(void) { return g_rg_count ? rg_slot(g_rg_count - 1)->frame : -1; }
 double r1_ring_last_ms(int load) { return g_rg_last[load ? 1 : 0]; }

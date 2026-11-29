@@ -98,7 +98,10 @@ static void r1_frame_end(Ctx *c, void *user) {
     double te = now_ms();
     { extern volatile int g_rgp_seg; if (g_rgp_seg == 2) g_rgp_seg = 3; }
     int rerun = g_session.phase == 2;
-    g_orig_frame_end(c);         /* (round 2 tried skipping the whole frame end in re-run frames: the game crashed in the first one) */
+    extern volatile LONG g_prof15_gate;                 /* prof15.c: SSBU_PROF15=g... samples only here */
+    if (rerun || g_ra_phase == 2) g_prof15_gate = 1;
+    g_orig_frame_end(c);
+    g_prof15_gate = 0;         /* (round 2 tried skipping the whole frame end in re-run frames: the game crashed in the first one) */
     if (lr != GA(0x7103747b7cull)) return;
     if (g_ra > 0) { fls_index_find(); ra_frame_end(te); return; }         /* run-ahead (round 5): the save / restore is at the kick after the submission, not here */
     if (g_session.fight_frame > 0 && g_t_poll > 0 && g_t_fe_prev > 0 && !g_fe_busy) { int k = rerun; g_st[k][0] += te - g_t_poll; g_st[k][1] += now_ms() - te; g_st[k][2] += te - g_t_fe_prev; g_stn[k]++; }

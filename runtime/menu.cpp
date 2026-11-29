@@ -1053,6 +1053,12 @@ static DWORD WINAPI osk_name_thread(LPVOID arg) {          /* the on-screen keyb
 }
 static DWORD WINAPI restart_thread(LPVOID) { Sleep(100); exit(0); return 0; }      /* the exit handlers (UPnP, lobby) run */
 static void restart_game(void) {
+    /* (2026-11-29, owner: a player in North Carolina "se desconecto del handshake y ya despues no agarraba el rollback") two
+     * clicks on "Restart the game now" within the 100 ms before this copy ends started TWO copies (his log: "menu: restarting
+     * the game" twice); both joined the lobby and the arena, and when the extra one left, the arena lost its fighter: the next
+     * handshake found no opponent and the match fell back to the game's own netcode. One restart per copy. */
+    static volatile LONG once = 0;
+    if (InterlockedExchange(&once, 1)) return;
     wchar_t dir[MAX_PATH], pid[16];
     GetCurrentDirectoryW(MAX_PATH, dir);
     swprintf(pid, 16, L"%lu", GetCurrentProcessId());
@@ -1134,6 +1140,8 @@ static DWORD WINAPI osk_name_thread(LPVOID arg) {          /* the player's name:
 extern "C" void report_and_exit(int code);                 /* hostrt.c */
 static DWORD WINAPI restart_thread(LPVOID) { Sleep(100); report_and_exit(0); return 0; }
 static void restart_game(void) {                           /* this exe again, same arguments, environment and standard handles */
+    static volatile LONG once = 0;                          /* (2026-11-29) one restart per copy: see the Windows restart_game */
+    if (InterlockedExchange(&once, 1)) return;
     char pid[16], exe[MAX_PATH], path[MAX_PATH];
     snprintf(pid, sizeof pid, "%d", (int)getpid());
     setenv("SSBU_RESTART_WAIT_PID", pid, 1);
@@ -1239,15 +1247,23 @@ static void sec_experimental(void) {
 #else
             rb_have = 0;
 #endif
-            rb_on = !ini_read("rollback", v, sizeof v) || !off_word(v); rb_on0 = rb_on;      /* (2026-11-04) missing = on, as Play SSBU.bat (run.py) */
+            /* (2026-11-28, owner: off must not stay for ever) Play SSBU.bat (run.py ini_rollback_back_on) takes rollback = off
+             * for ONE start and writes on again at once: the file says on during that run. The switch shows THIS run's
+             * state (SSBU_RB_NET) so it never reads "on" while the run plays without rollback (a player pressing it again
+             * and again, the loop the owner warned of). Off = the next start only. */
+            int file_on = !ini_read("rollback", v, sizeof v) || !off_word(v);       /* (2026-11-04) missing = on, as run.py */
+            rb_on = rb_have ? getenv("SSBU_RB_NET") != NULL : file_on;
+            rb_on0 = rb_on;
         }
         if (onoff("rb", rb_on != 0, rb_have || rb_on)) { rb_on = !rb_on; ini("rollback", rb_on ? "on" : "off"); }
         ImGui::SameLine(); ImGui::Text("Rollback netcode");
         tag(1, rb_on != rb_on0);
         ImGui::SameLine();
-        if (rb_have) ImGui::TextDisabled("smooth online fights at high ping (experimental); both players need it on");
+        if (rb_have) ImGui::TextDisabled("smooth online fights at high ping; both players need it on");
         else ImGui::TextDisabled("not in this build yet");
         if (getenv("SSBU_RB_NET")) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "Rollback is active in this run (SSBU_RB_NET=%s).", getenv("SSBU_RB_NET"));
+        else if (rb_have) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1), "Rollback is OFF in this run: arena fights use the game's own netcode. It is on again at the next start.");
+        if (rb_have && !rb_on && rb_on0) ImGui::TextDisabled("Off for the next start only; the start after it has rollback again.");
         /* (2026-11-07, owner: "a button: rollback delay only", friends with 16 GB PCs; short text for quick readers)
          * graphics.ini rollback_delay_only, read at the start (gfx_options.c; rollback_controller.c makes no ring) */
         if (rb_on) {
@@ -1470,9 +1486,9 @@ static void sec_gameplay(void) {
         }
     }
     ImGui::SetWindowFontScale(1.0f);
-    help("Auto (recommended, and what the game starts with every time): chosen from the ping at the start of every match, with "
-         "one frame of margin (2 frames up to 33 ms of ping, 3 up to 67 ms, 4 up to 100 ms, 5 up to 133 ms, 6 up to 167 ms, 7 above), "
-         "so rollbacks are rare. A number: lower responds quicker but fighters jump more with a slow connection; higher is smoother "
+    help("Auto (recommended, and what the game starts with every time): chosen once at the start of every match from the usual "
+         "ping (a spike does not change it): 1 frame up to 23 ms of ping, 2 up to 56 ms, 3 up to 90 ms, 4 up to 123 ms, 5 up to "
+         "156 ms, 6 up to 190 ms, 7 above; an input that comes late is fixed by a rollback. A number: lower responds quicker but fighters jump more with a slow connection; higher is smoother "
          "but slower to respond. The match uses the larger of the two players' choices (Auto counts as the measured one). "
          "Kept only until you close the game; used from your next match.");
     if (getenv("SSBU_RB_NET_DELAY")) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "This run was started with input delay %s (SSBU_RB_NET_DELAY, a test): it wins over this setting. Start the game with \"Play SSBU.bat\" to use it.", getenv("SSBU_RB_NET_DELAY"));

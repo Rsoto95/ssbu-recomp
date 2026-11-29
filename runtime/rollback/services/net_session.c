@@ -869,15 +869,18 @@ static long rtt_p75_us(int *n) {
  * are rare (owner's matches: 11 ms at delay 2 -> 0 rollbacks, 47 ms at delay 3 -> 1 in 10 000 frames; at delay 1 / 2
  * the same pings gave 61 / 197). Round trip: under 33 ms -> 2, 67 -> 3, 100 -> 4, 133 -> 5, 167 -> 6, above -> 7 (the
  * ring's depth). Before 2026-11-03: one-way - 2 rounded, at most 4 (120 ms -> 2: rollbacks of 2-4 frames, hitches). */
+/* (2026-11-29, owner, after runtime 0b81a13 made rollbacks cheaper: "con lenzz vamos bien a 2f pero a 1f no", "con andgo me fue
+ * bien a 3f") the one-way trip + 5 ms, rounded up to frames, WITHOUT the extra frame: Lenzzz 48 ms -> 2 (was 3; 2 played
+ * with 17 rollbacks in 8860 frames, 1 froze), AndGo 68 ms -> 3 (was 4; 3: 51 rollbacks in 15779 frames). Round trip up to
+ * 23 ms -> 1, 56 -> 2, 90 -> 3, 123 -> 4, 156 -> 5, 190 -> 6, above -> 7. A spike never changes it: it is chosen once per
+ * match from the middle round trip (rtt_mid_us); a pad that comes late is a rollback. (Before: the trip rounded up + 1,
+ * never below 2; 2026-11-07 the owner had put the floor at 2 after 290 rollbacks at delay 1 / ~20 ms on the older, costlier
+ * rollback.) */
 static int delay_for_rtt(long rtt_us) {
     if (rtt_us <= 0) return 3;
-    /* (2026-11-05, owner) a ping under 20 ms was delay 1; (2026-11-07, owner) never below 2: at ~20 ms delay 1 left ~5 ms of
-     * margin, any hitch of either PC was a rollback (owner vs a friend: 290 rollbacks up to 7 frames in a match at delay 1,
-     * 1 in 4 minutes at delay 2 with the same connection). A player may still pick 1 in F1 > Gameplay */
-    if (rtt_us < 20000) return 2;
-    double one_way = rtt_us / 2000.0 / (1000.0 / 60.0);
-    int d = (int)ceil(one_way - 0.001) + 1;
-    return d < 2 ? 2 : d > 7 ? 7 : d;
+    double ms = rtt_us / 2000.0 + 5.0;
+    int d = (int)ceil(ms / (1000.0 / 60.0) - 0.001);
+    return d < 1 ? 1 : d > 7 ? 7 : d;
 }
 /* (2026-11-05, owner: "the delay changes by itself, it does not feel good") the auto delay is measured on at least 10 round
  * trips (1 s; at most 3 s of waiting) and taken from their MIDDLE one (before: the highest of 3 taken during the stage's
@@ -894,7 +897,13 @@ static int hs_auto_delay(int dm, int dp, uint64_t waited_ms) {
     if (dm > 0 && dp > 0) return dm > dp ? dm : dp;
     int n; long mid = rtt_mid_us(&n);
     if (n < 10 && waited_ms < 3000) return -1;          /* (pings every 100 ms: about a second) */
-    if (!g_loop && !rb_direct_now() && waited_ms < 2000) return -1;      /* (2026-11-22) the direct path usually answers within a second: its round trips, not the lobby's */
+    /* (2026-11-22) the direct path usually answers within a second: its round trips, not the lobby's. (2026-11-28, owner:
+     * "rollback but at 7 frames of delay and our ping was very low") against Laslowoomy the first path did not answer, the
+     * second port opened and the direct path came up a little after 2 s: the delay had been chosen at 2 s from the round
+     * trips through the lobby (~180 ms -> 7) and the whole match played at 7 over a 10 ms direct path. Now up to 5 s when
+     * direct paths are allowed (the arena's handshake may take 10 s; the second port answers within 1-3 s). */
+    { int net_direct_allowed(void); uint64_t wait_direct = net_direct_allowed() ? 5000 : 2000;
+      if (!g_loop && !rb_direct_now() && waited_ms < wait_direct) return -1; }
     int a = delay_for_rtt(n ? mid : -1), measured = a;
     static char last_opp[64]; static int last_a;
     int kept = 0;
