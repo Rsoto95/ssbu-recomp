@@ -90,13 +90,19 @@ int rbg_noring_now(void) { return g_rbg_noring; }
  * This catches what the controller can SEE: refused loads, skipped captures, a ring that broke. It does not catch a fault inside the game's code.
  * SSBU_RB_NET_FALLBACK=0 turns it off (test). */
 static const char *g_rbg_fb_why;                         /* why the fallback was asked for (NULL = not asked) */
-static long long g_rbg_fb_refused0, g_rbg_fb_caps, g_rbg_fb_fail; static int g_rbg_fb_run, g_rbg_fb_on = -1;
-enum { RBG_FB_REFUSED = 8, RBG_FB_CAPTURE_RUN = 20 };     /* refused loads in one match; skipped captures in a row */
+static long long g_rbg_fb_refused0, g_rbg_fb_caps, g_rbg_fb_fail, g_rbg_fb_rb; static int g_rbg_fb_run, g_rbg_fb_on = -1;
+long long g_rbg_rb_count(void);
+/* (2026-11-29, owner: "un pico es normal y deberia de ser tolerante") refused loads IN A ROW, with no rollback made in between: a
+ * refused load is tried again next tick, so a thread that was busy for a moment only makes that rollback a frame longer. Before:
+ * 8 in the whole match turned rollback off (owner vs Lenzzz at delay 1: 9 scattered refusals at the start of the match, rollback
+ * off at frame 178, then a wait on every frame: 2677 stalls, 54 s). */
+enum { RBG_FB_REFUSED = 8, RBG_FB_CAPTURE_RUN = 20 };     /* refused loads in a row; skipped captures in a row */
 /* Called every tick of a ring match: looks at the failure counters and records the reason when one has reached its limit. */
 static void rbg_fallback_watch(void) {
     if (g_rbg_fb_on < 0) { const char *e = getenv("SSBU_RB_NET_FALLBACK"); g_rbg_fb_on = !(e && e[0] == '0'); }
     if (!g_rbg_fb_on || g_rbg_noring || g_rbg_fb_why) return;
     if (g_rg_nomem == 2) { g_rbg_fb_why = "the snapshot ring broke during the match"; return; }
+    if (g_rbg_rb_count() != g_rbg_fb_rb) { g_rbg_fb_rb = g_rbg_rb_count(); g_rbg_fb_refused0 = g_rg_refused; }      /* a rollback was made: the run starts again */
     if (g_rg_refused - g_rbg_fb_refused0 >= RBG_FB_REFUSED) { g_rbg_fb_why = "loads were refused again and again (a thread kept running guest code)"; return; }
     if (g_rg_caps != g_rbg_fb_caps) { g_rbg_fb_caps = g_rg_caps; g_rbg_fb_fail = g_rg_cap_fail; g_rbg_fb_run = 0; }       /* a capture worked: the run starts again */
     else if (g_rg_cap_fail != g_rbg_fb_fail) { g_rbg_fb_run += (int)(g_rg_cap_fail - g_rbg_fb_fail); g_rbg_fb_fail = g_rg_cap_fail; }
@@ -106,7 +112,7 @@ static long long g_rbg_fb_at = -1;                       /* the frame where the 
 static int g_rbg_fb_n;                                    /* fallbacks in this match */
 enum { RBG_FB_RETRY_FRAMES = 900, RBG_FB_MAX = 3 };       /* frames to wait before trying rollback again (x the number of fallbacks: 15 s, 30 s, 45 s at 60 fps); fallbacks after which it stays off */
 /* Zeroes the failure counters (a match starts, or rollback has just come back). */
-static void rbg_fallback_counters(void) { g_rbg_fb_why = NULL; g_rbg_fb_refused0 = g_rg_refused; g_rbg_fb_caps = g_rg_caps; g_rbg_fb_fail = g_rg_cap_fail; g_rbg_fb_run = 0; }
+static void rbg_fallback_counters(void) { g_rbg_fb_why = NULL; g_rbg_fb_refused0 = g_rg_refused; g_rbg_fb_rb = g_rbg_rb_count(); g_rbg_fb_caps = g_rg_caps; g_rbg_fb_fail = g_rg_cap_fail; g_rbg_fb_run = 0; }
 /* Starts a match with the failure counters at zero and no fallback made yet. */
 static void rbg_fallback_reset(void) { rbg_fallback_counters(); g_rbg_fb_at = -1; g_rbg_fb_n = 0; }
 /* Ends rollback for the rest of this match (call it only when no guess is outstanding): the ring is let go, page tracking stops, and the
@@ -234,6 +240,7 @@ static int rbg_capture_not_needed(long long i) {
     if (!g_rbg_capskip_on || g_rbg_pend > 0 || i % RBG_CAP_EVERY == 0) return 0;
     return rbn_confirmed() >= i + 1;
 }
+long long g_rbg_rb_count(void) { return g_rbg_rb; }
 void rbn_stats(int *delay, int *last, int *maxk) { *delay = rbn_delay(); *last = (int)g_rbg_last_k; *maxk = (int)g_rbg_max_k; }   /* net_relay.c net_stats_get (F2) */
 
 static void rbg_wait_until(double t) {                  /* a high-resolution timer for the long part, a spin for the last 0.3 ms */

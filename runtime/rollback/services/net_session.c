@@ -869,15 +869,18 @@ static long rtt_p75_us(int *n) {
  * are rare (owner's matches: 11 ms at delay 2 -> 0 rollbacks, 47 ms at delay 3 -> 1 in 10 000 frames; at delay 1 / 2
  * the same pings gave 61 / 197). Round trip: under 33 ms -> 2, 67 -> 3, 100 -> 4, 133 -> 5, 167 -> 6, above -> 7 (the
  * ring's depth). Before 2026-11-03: one-way - 2 rounded, at most 4 (120 ms -> 2: rollbacks of 2-4 frames, hitches). */
+/* (2026-11-29, owner, after runtime 0b81a13 made rollbacks cheaper: "con lenzz vamos bien a 2f pero a 1f no", "con andgo me fue
+ * bien a 3f") the one-way trip + 5 ms, rounded up to frames, WITHOUT the extra frame: Lenzzz 48 ms -> 2 (was 3; 2 played
+ * with 17 rollbacks in 8860 frames, 1 froze), AndGo 68 ms -> 3 (was 4; 3: 51 rollbacks in 15779 frames). Round trip up to
+ * 23 ms -> 1, 56 -> 2, 90 -> 3, 123 -> 4, 157 -> 5, 190 -> 6, above -> 7. A spike never changes it: it is chosen once per
+ * match from the middle round trip (rtt_mid_us); a pad that comes late is a rollback. (Before: the trip rounded up + 1,
+ * never below 2; 2026-11-07 the owner had put the floor at 2 after 290 rollbacks at delay 1 / ~20 ms on the older, costlier
+ * rollback.) */
 static int delay_for_rtt(long rtt_us) {
     if (rtt_us <= 0) return 3;
-    /* (2026-11-05, owner) a ping under 20 ms was delay 1; (2026-11-07, owner) never below 2: at ~20 ms delay 1 left ~5 ms of
-     * margin, any hitch of either PC was a rollback (owner vs a friend: 290 rollbacks up to 7 frames in a match at delay 1,
-     * 1 in 4 minutes at delay 2 with the same connection). A player may still pick 1 in F1 > Gameplay */
-    if (rtt_us < 20000) return 2;
-    double one_way = rtt_us / 2000.0 / (1000.0 / 60.0);
-    int d = (int)ceil(one_way - 0.001) + 1;
-    return d < 2 ? 2 : d > 7 ? 7 : d;
+    double ms = rtt_us / 2000.0 + 5.0;
+    int d = (int)ceil(ms / (1000.0 / 60.0) - 0.001);
+    return d < 1 ? 1 : d > 7 ? 7 : d;
 }
 /* (2026-11-05, owner: "the delay changes by itself, it does not feel good") the auto delay is measured on at least 10 round
  * trips (1 s; at most 3 s of waiting) and taken from their MIDDLE one (before: the highest of 3 taken during the stage's
