@@ -33,6 +33,7 @@ extern volatile LONG64 g_prof15_frame;               /* defined and written by d
 /* (2026-11-29) SSBU_PROF15=g<seconds after the fight began>,<seconds>[,<file>]: samples only while g_prof15_gate is set (game_state.c
  * r1_frame_end: the frame end of a rollback's re-run pass), spinning in between, so a window of a few ms per rollback is caught */
 volatile LONG g_prof15_gate;
+extern int g_ra_phase;                               /* rollback/model/runahead.c */
 #define P15_THREADS 14
 #define P15_TAB (1 << 17)
 #define P15_PAIRS (1 << 16)
@@ -192,7 +193,7 @@ static DWORD WINAPI p15_thread(LPVOID arg) {
     unsigned rounds = 0;
     LONG64 frame0 = g_prof15_frame;
     for (;;) {
-        if (gated && !g_prof15_gate) {
+        if (gated && !g_prof15_gate && g_ra_phase != 2) {      /* (also every re-run pass of a rollback: runahead.c g_ra_phase 2) */
             QueryPerformanceCounter(&t);
             if ((double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart >= (double)dur) break;
             YieldProcessor();

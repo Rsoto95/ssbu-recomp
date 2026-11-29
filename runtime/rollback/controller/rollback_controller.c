@@ -223,12 +223,14 @@ static int rbg_capture(long long i, Ctx *c) { g_rg_need = rbn_confirmed(); if (g
  * state of frame i can never be loaded: the ring keeps its newest state at or before the newest frame with both pads known
  * (g_rg_need), and a later guess is preceded by a capture at its own safe point. Every RBG_CAP_EVERY-th frame is captured
  * anyway, so the pages written since the last capture stay few (a capture after a long quiet stretch would be a spike), and
- * a pending refused load (g_rbg_pend) keeps capturing. A skipped capture still holds and lets go the guest threads and gives the
- * mixer its turn (snapshot_ring.c r1_ring_nocap_step). SSBU_RB_NET_CAPSKIP=0: every real pass captures (as before). */
+ * a pending refused load (g_rbg_pend) keeps capturing. A skipped capture still gives the mixer its turn (snapshot_ring.c
+ * r1_ring_nocap_step; without it the sound thread fell behind and the next capture's hold waited for it, up to 30 ms). Loop test
+ * (delay 4, pads 2 frames late, 3600 frames, same fight hash): work per frame mean 5.72 -> 4.05 ms, p99 8.38 -> 7.11, none
+ * over 16.7 ms; holding the threads at a skipped capture too (SSBU_RB_NET_CAPSKIP=2) gave 4.56. SSBU_RB_NET_CAPSKIP=0: every real pass captures (as before). */
 enum { RBG_CAP_EVERY = 8 };
 static int g_rbg_capskip_on = -1; static long long g_rbg_realskip;
 static int rbg_capture_not_needed(long long i) {
-    if (g_rbg_capskip_on < 0) { const char *e = getenv("SSBU_RB_NET_CAPSKIP"); g_rbg_capskip_on = e && *e ? atoi(e) : 1; }      /* 2: no hold at a skipped capture (test) */
+    if (g_rbg_capskip_on < 0) { const char *e = getenv("SSBU_RB_NET_CAPSKIP"); g_rbg_capskip_on = e && *e ? atoi(e) : 1; }      /* 2: a skipped capture still holds the threads (test) */
     if (!g_rbg_capskip_on || g_rbg_pend > 0 || i % RBG_CAP_EVERY == 0) return 0;
     return rbn_confirmed() >= i + 1;
 }
@@ -442,7 +444,7 @@ static void rbg_step_body(Ctx *c) {
             if (rbg_rollback(c, i, m)) return;
             r1_ring_let_go();
             if (g_rbg_keep != 1 && !rbg_capture(i, c)) g_rbg_capfail++;
-        } else if (rbg_capture_not_needed(i)) { void r1_ring_nocap_step(int hold); r1_ring_nocap_step(g_rbg_capskip_on != 2); g_rbg_realskip++; }
+        } else if (rbg_capture_not_needed(i)) { void r1_ring_nocap_step(int hold); r1_ring_nocap_step(g_rbg_capskip_on == 2); g_rbg_realskip++; }
         else if (!rb_maybe_rebase(i, c) && !rbg_capture(i, c)) g_rbg_capfail++;   /* OPTION 1: when enough pages have been committed outside the ring, the base is remade here instead of a normal capture (snapshot_ring.c) */
         if (g_rbg_test_f == -2) { const char *e = getenv("SSBU_RB_NET_TEST"); g_rbg_test_f = -1; if (e && *e) { long long tf = -1; int ms = 0, k = 0; sscanf(e, "%lld,%d,%d", &tf, &ms, &k); g_rbg_test_f = tf; g_rbg_test_ms = ms; g_rbg_test_k = k; } }
         if (g_rbg_test_f > 0 && i >= g_rbg_test_f && !g_rbg_noring) {    /* (the first real pass from that frame on without a rollback of its own) */
