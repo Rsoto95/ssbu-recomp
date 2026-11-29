@@ -14,7 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 /* Linux build: the sampler suspends threads and reads their contexts with Windows calls; perf does this job here */
-volatile long g_prof15_gate;                         /* (game_state.c sets it; nothing reads it here) */
+volatile int g_prof15_gate;                          /* (game_state.c sets it as a LONG = int32_t here; nothing reads it) */
 void prof15_start(void) { if (getenv("SSBU_PROF15")) printf("prof15: SSBU_PROF15 is not available in the Linux build (use perf record -g -p <pid>)\n"); }
 #else
 #include <stdio.h>
