@@ -1053,6 +1053,12 @@ static DWORD WINAPI osk_name_thread(LPVOID arg) {          /* the on-screen keyb
 }
 static DWORD WINAPI restart_thread(LPVOID) { Sleep(100); exit(0); return 0; }      /* the exit handlers (UPnP, lobby) run */
 static void restart_game(void) {
+    /* (2026-11-29, owner: a player in North Carolina "se desconecto del handshake y ya despues no agarraba el rollback") two
+     * clicks on "Restart the game now" within the 100 ms before this copy ends started TWO copies (his log: "menu: restarting
+     * the game" twice); both joined the lobby and the arena, and when the extra one left, the arena lost its fighter: the next
+     * handshake found no opponent and the match fell back to the game's own netcode. One restart per copy. */
+    static volatile LONG once = 0;
+    if (InterlockedExchange(&once, 1)) return;
     wchar_t dir[MAX_PATH], pid[16];
     GetCurrentDirectoryW(MAX_PATH, dir);
     swprintf(pid, 16, L"%lu", GetCurrentProcessId());
@@ -1134,6 +1140,8 @@ static DWORD WINAPI osk_name_thread(LPVOID arg) {          /* the player's name:
 extern "C" void report_and_exit(int code);                 /* hostrt.c */
 static DWORD WINAPI restart_thread(LPVOID) { Sleep(100); report_and_exit(0); return 0; }
 static void restart_game(void) {                           /* this exe again, same arguments, environment and standard handles */
+    static volatile LONG once = 0;                          /* (2026-11-29) one restart per copy: see the Windows restart_game */
+    if (InterlockedExchange(&once, 1)) return;
     char pid[16], exe[MAX_PATH], path[MAX_PATH];
     snprintf(pid, sizeof pid, "%d", (int)getpid());
     setenv("SSBU_RESTART_WAIT_PID", pid, 1);
