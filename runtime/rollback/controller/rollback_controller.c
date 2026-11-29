@@ -216,6 +216,21 @@ static int g_rbg_pend, g_rbg_refused_tick;
 void rbn_put_mismatch(int m);
 int rb_maybe_rebase(long long i, Ctx *c);      /* snapshot_ring.c (OPTION 1) */
 static int rbg_capture(long long i, Ctx *c) { g_rg_need = rbn_confirmed(); if (g_rbg_pend > 0 && g_rbg_pend - 1 < g_rg_need) g_rg_need = g_rbg_pend - 1; return r1_ring_capture(i, c); }
+/* (2026-11-29, owner: "hay que hacer la 3" = rollbacks as cheap as Street Fighter 6's) a real pass's capture (~2.1 ms median,
+ * p99 ~8 ms in the uploaded logs, paid EVERY frame) is needed only when the NEXT pass will run on a guess: a wrong guess at
+ * frame m loads the state of frame m - 1, and pass m runs on a guess only if the other player's pad of frame m has not
+ * arrived. When it has already arrived at this safe point (the usual case when the input delay covers the trip), the
+ * state of frame i can never be loaded: the ring keeps its newest state at or before the newest frame with both pads known
+ * (g_rg_need), and a later guess is preceded by a capture at its own safe point. Every RBG_CAP_EVERY-th frame is captured
+ * anyway, so the pages written since the last capture stay few (a capture after a long quiet stretch would be a spike), and
+ * a pending refused load (g_rbg_pend) keeps capturing. SSBU_RB_NET_CAPSKIP=0: every real pass captures (as before). */
+enum { RBG_CAP_EVERY = 8 };
+static int g_rbg_capskip_on = -1; static long long g_rbg_realskip;
+static int rbg_capture_not_needed(long long i) {
+    if (g_rbg_capskip_on < 0) { const char *e = getenv("SSBU_RB_NET_CAPSKIP"); g_rbg_capskip_on = !(e && e[0] == '0'); }
+    if (!g_rbg_capskip_on || g_rbg_pend > 0 || i % RBG_CAP_EVERY == 0) return 0;
+    return rbn_confirmed() >= i + 1;
+}
 void rbn_stats(int *delay, int *last, int *maxk) { *delay = rbn_delay(); *last = (int)g_rbg_last_k; *maxk = (int)g_rbg_max_k; }   /* net_relay.c net_stats_get (F2) */
 
 static void rbg_wait_until(double t) {                  /* a high-resolution timer for the long part, a spin for the last 0.3 ms */
@@ -426,7 +441,8 @@ static void rbg_step_body(Ctx *c) {
             if (rbg_rollback(c, i, m)) return;
             r1_ring_let_go();
             if (g_rbg_keep != 1 && !rbg_capture(i, c)) g_rbg_capfail++;
-        } else if (!rb_maybe_rebase(i, c) && !rbg_capture(i, c)) g_rbg_capfail++;   /* OPTION 1: when enough pages have been committed outside the ring, the base is remade here instead of a normal capture (snapshot_ring.c) */
+        } else if (rbg_capture_not_needed(i)) g_rbg_realskip++;
+        else if (!rb_maybe_rebase(i, c) && !rbg_capture(i, c)) g_rbg_capfail++;   /* OPTION 1: when enough pages have been committed outside the ring, the base is remade here instead of a normal capture (snapshot_ring.c) */
         if (g_rbg_test_f == -2) { const char *e = getenv("SSBU_RB_NET_TEST"); g_rbg_test_f = -1; if (e && *e) { long long tf = -1; int ms = 0, k = 0; sscanf(e, "%lld,%d,%d", &tf, &ms, &k); g_rbg_test_f = tf; g_rbg_test_ms = ms; g_rbg_test_k = k; } }
         if (g_rbg_test_f > 0 && i >= g_rbg_test_f && !g_rbg_noring) {    /* (the first real pass from that frame on without a rollback of its own) */
             g_rbg_test_f = -1;                        /* test: a long stall at this safe point, then a rollback (same pads: the timeline must not change) */
@@ -880,7 +896,7 @@ void rbg_fight_off(void) {
     if (g_rbg_in_match == 1) { void net_hall_match_over(void); net_hall_match_over(); }      /* (2026-11-22) in a hall: back to waiting for the next match by itself (nothing without hall = on) */
     { int rbn_agreed(void); int ag = rbn_agreed(); if (ag) g_rbg_agreed_done = ag; }
     g_rbg_in_match = 0; g_rbg_ff_first = -1; g_rbg_ff_reset = g_session.fight_frame; g_rbg_prepad_told = 0;
-    g_rbg_rb = 0; memset(g_rbg_k, 0, sizeof g_rbg_k); g_rbg_rerun = g_rbg_miss = g_rbg_stalls = g_rbg_capfail = g_rbg_capskip = g_rbg_lastlocal = g_rbg_real = g_rbg_gone = 0;
+    g_rbg_rb = 0; memset(g_rbg_k, 0, sizeof g_rbg_k); g_rbg_rerun = g_rbg_miss = g_rbg_stalls = g_rbg_capfail = g_rbg_capskip = g_rbg_lastlocal = g_rbg_real = g_rbg_gone = g_rbg_realskip = 0;
     g_rbg_stall_ms = g_rbg_load_ms = g_rbg_tick0 = g_rbg_next = g_rbg_last_go = 0;
     g_rbg_disp_debt = 0; g_rbg_disp_n = g_rbg_disp_held = g_rbg_disp_free = g_rbg_disp_lock = 0; g_rbg_slip_waits = 0; InterlockedExchange(&g_rbg_owe, 0);
     g_rbg_last_k = 0; g_rbg_max_k = 0; g_rbg_short_waits = 0; g_rg_short = 0; g_rg_need = -1; g_rbg_nw = g_rbg_ng = g_rbg_tick_k = 0; g_rbg_rb_unheld = 0; g_rbg_recap_first = 0;
@@ -906,6 +922,7 @@ void rbg_report(void) {
         g_rbg_real, g_rbg_rb, g_rbg_rerun, g_rbg_k[1], g_rbg_k[2], g_rbg_k[3], g_rbg_k[4], g_rbg_k[5], g_rbg_k[6], g_rbg_k[7], g_rbg_k[RG_MAXSLOT + 1] + g_rbg_k[8], g_rbg_miss);
     LOG("r1: RB NET report: stalls for the other player %lld (%.1f ms in all; %lld of them because the ring was short of memory); captures failed %lld, re-run captures not needed %lld; load mean %.3f ms; peer silent %lld\n",
         g_rbg_stalls, g_rbg_stall_ms, g_rbg_short_waits, g_rbg_capfail, g_rbg_capskip, g_rbg_rb ? g_rbg_load_ms / g_rbg_rb : 0.0, g_rbg_gone);
+    LOG("r1: RB NET report: real-pass captures not needed (the next pass's pads were known: SSBU_RB_NET_CAPSKIP %s) %lld of %lld\n", g_rbg_capskip_on ? "on" : "off", g_rbg_realskip, g_rbg_real);
     LOG("r1: RB NET report: ring memory (hs14, fix %s): captures given up %lld, old states freed early %lld, captures skipped to keep the oldest needed state %lld\n",
         g_rg_poolfix ? "on" : "OFF", g_rg_short_n, g_rg_freed_slots, g_rg_skip_full);
     LOG("r1: RB NET report: task-worker watchdog releases %lld (since the process start), rollbacks with the workers not held %lld (watchdog paused at H2: %s)\n", g_ra_wd_fired, g_rbg_rb_unheld, g_rbg_wdfix ? "yes" : "NO");
