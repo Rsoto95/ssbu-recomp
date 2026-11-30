@@ -780,7 +780,11 @@ static int32_t g_tsq[TSQ]; static int g_tsq_n;          /* clock-offset samples 
  * without it stalls almost every frame: pm1j 1,913 stalls in 2,400 frames). */
 static int g_lockstep, g_my_lockd, g_peerdelay = -1;
 static volatile LONG g_peer_mode = -1;                 /* the other game's mode byte of this match (-1 = none seen yet) */
-static uint8_t my_mode(void) { return (uint8_t)((g_lockstep ? 0x80 : 0) | (g_my_lockd & 0x7f)); }
+/* (2026-11-29) bit 0x40 of the mode byte: "your pads come late here, one more frame of input delay please" (delay_adjust); the
+ * lock delay is 12 at most, so bits 0x40 / 0x20 / 0x10 were always 0, and an older game reads the lock delay only at the start
+ * barrier (the ask is never sent before frame 300): it never sees the bit */
+static volatile LONG64 g_ask_until;
+static uint8_t my_mode(void) { return (uint8_t)((g_lockstep ? 0x80 : 0) | (g_started && g_cur <= g_ask_until ? 0x40 : 0) | (g_my_lockd & 0x3f)); }
 static void send_msg(const RbMsg *m) {
     uint8_t b[RB_PADS_HEAD + RB_MAX_PADS_PER_MSG * RB_PAD_WIRE + 2];
     size_t n = rb_msg_build(b, sizeof b - 2, m);
@@ -988,13 +992,13 @@ static int auto_delay(void) {
          * one-way trip that was a stall on nearly every frame (120 ms: delay 3, the trip 4 frames). Both games take the larger
          * of the two announced trip delays (hs14 mode byte, known on both before frame 1), never less than the agreed one. */
         int d = g_hs_delay;
-        if (!g_loop && g_peerdelay > 0 && (g_lockstep || peer_lockstep())) { int a = g_my_lockd, pd = g_peer_mode >= 0 ? (g_peer_mode & 0x7f) : 0; if (pd > a) a = pd; if (a > d) d = a; }
+        if (!g_loop && g_peerdelay > 0 && (g_lockstep || peer_lockstep())) { int a = g_my_lockd, pd = g_peer_mode >= 0 ? (g_peer_mode & 0x3f) : 0; if (pd > a) a = pd; if (a > d) d = a; }
         return d;
     }
     if (g_delay_cfg >= 0) return g_delay_cfg;
     if (g_lockstep && (!g_peerdelay || g_loop)) return lock_delay();     /* (the old way; the loop test) */
     if (g_lockstep || peer_lockstep()) {                /* (hs14) either game has no ring: both take the larger of the two announced delays */
-        int d = g_my_lockd, pd = g_peer_mode >= 0 ? (g_peer_mode & 0x7f) : 0;
+        int d = g_my_lockd, pd = g_peer_mode >= 0 ? (g_peer_mode & 0x3f) : 0;
         return pd > d ? pd : d;
     }
     if (g_loop) return 2;
@@ -1045,7 +1049,7 @@ void rbn_choose_delay(void) {
     int d = auto_delay(); if (d < 1) d = 1;
     if (g_lockstep && !g_peerdelay) printf("[rbnet] after the start barrier: this game has no snapshot ring (old way, SSBU_RB_NET_PEERDELAY=0): the other game keeps its own delay\n");
     else if (!g_loop && (g_lockstep || peer_lockstep())) printf("[rbnet] after the start barrier: %s snapshot ring: delay-based pacing, both games use input delay %d (announced here %d, there %d; mode byte here %02x, there %02x)\n",
-        g_lockstep && peer_lockstep() ? "neither game has a" : g_lockstep ? "this game has no" : "the other game has no", d, g_my_lockd, g_peer_mode >= 0 ? (int)(g_peer_mode & 0x7f) : -1, my_mode(), (unsigned)(g_peer_mode & 0xff));
+        g_lockstep && peer_lockstep() ? "neither game has a" : g_lockstep ? "this game has no" : "the other game has no", d, g_my_lockd, g_peer_mode >= 0 ? (int)(g_peer_mode & 0x3f) : -1, my_mode(), (unsigned)(g_peer_mode & 0xff));
     else if (!g_loop) printf("[rbnet] after the start barrier: both games have the ring (mode byte here %02x, there %02x)\n", my_mode(), (unsigned)(g_peer_mode & 0xff));
     fflush(stdout);
     if (d == g_delay) {
@@ -1236,9 +1240,11 @@ static RbPad loop_remote_pad(long long f) {             /* with SSBU_RB_NET_LOOP
     return f <= g_delay ? z : rb_pad_rest(bot_pad(loop_bot2(), f - g_delay));
 }
 /* main thread, at the safe point: the messages received since the last call */
+static void delay_adjust(long long cur);
 void rbn_drain(long long cur) {
     if (cur != g_cur) InterlockedExchange64(&g_cur_t_us, (LONG64)now_us());
     InterlockedExchange64(&g_cur, cur);
+    delay_adjust(cur);
     if (g_loop && g_started) {                          /* loop test: the bot's pad of frame f arrives at frame f + delay - lat */
         static long long lat2_from = -2; static int lat2;          /* (hs15, test) SSBU_RB_NET_LOOP_LAT2=<frame>,<lat>: the lateness changes at that frame */
         if (lat2_from == -2) { const char *e = getenv("SSBU_RB_NET_LOOP_LAT2"); lat2_from = -1; if (e && *e) sscanf(e, "%lld,%d", &lat2_from, &lat2); }
@@ -1285,6 +1291,34 @@ void rbn_drain(long long cur) {
 }
 int rbn_take_mismatch(void) { int m = rb_input_take_mismatch(); if (m) g_stat_mis++; return m; }
 void rbn_put_mismatch(int m) { rb_input_put_mismatch(m); if (m) g_stat_mis--; }      /* (R3 pub1) r1_ring_load refused: the wrong guess stays pending */
+/* (2026-11-29, owner: "y si mejor se detecta dentro de la partida si va muy mal se le sube 1 frame de delay?") at delay 1 about one
+ * match in four had one side rolling back 2-5 times a second (Laslowoomy 88 per 1000 frames, Lenzzz 48 at 3 ms of ping: the two
+ * games half a frame apart, the other game's pads just late every time, its side never), and some at delay 2 near 56 ms. Now:
+ *   - ASK: 10 or more wrong guesses (the other player's pads came late and differed) in a window of 300 frames (5 s), from frame
+ *     300 on: the mode byte carries 0x40 for 30 frames; at most 2 asks a match, 600 frames apart.
+ *   - ANSWER: the other game's 0x40 coming on raises this game's input delay by one (rb_input_raise_delay: the gap frame repeats
+ *     the newest pad), at most twice a match, 300 frames apart. This game's pads then reach the other game a frame earlier;
+ *     nothing has to be agreed (every pad carries its frame). Never lowered in a match; the next match starts from the table.
+ * SSBU_RB_NET_RAISE=0: neither. */
+static long long g_ask_win0_f, g_ask_win0_mis, g_ask_last_f = -100000, g_raise_last_f = -100000; static int g_asks, g_raises, g_peer_ask_prev = 1;
+static void delay_adjust(long long cur) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_NET_RAISE"); on = !(e && e[0] == '0'); }
+    if (!on || !g_started || g_spec || g_loop || cur <= 0) return;
+    if (cur - g_ask_win0_f >= 300) {
+        long long mis = g_stat_mis - g_ask_win0_mis;
+        if (cur >= 300 && !g_lockstep && mis >= 10 && g_asks < 2 && cur - g_ask_last_f >= 600) {
+            g_ask_until = cur + 30; g_ask_last_f = cur; g_asks++;
+            printf("[rbnet] frame %lld: the other player's pads came late %lld times in 5 s: asking the other game for one more frame of input delay (%d of 2)\n", cur, mis, g_asks); fflush(stdout);
+        }
+        g_ask_win0_f = cur; g_ask_win0_mis = g_stat_mis;
+    }
+    int ask = g_peer_mode >= 0 && (g_peer_mode & 0x40);
+    if (ask && !g_peer_ask_prev && g_raises < 2 && cur - g_raise_last_f >= 300) {
+        int was = g_delay; g_raises++; g_raise_last_f = cur; g_delay++; rb_input_raise_delay(g_delay);
+        printf("[rbnet] frame %lld: the other game got this game's pads late: input delay %d -> %d frames (%d of 2 in this match)\n", cur, was, g_delay, g_raises); fflush(stdout);
+    }
+    g_peer_ask_prev = ask;
+}
 long long rbn_confirmed(void) { return g_spec ? spec_confirmed() : rb_input_remote_newest_consecutive_frame(g_remote); }
 int rbn_peer_gone(void) {
     if (g_loop || !g_started || g_spec) return 0;      /* (2026-11-02: a spectator never goes on alone: rbn_spec_wait) */
@@ -1429,6 +1463,7 @@ double rbn_offset_ms(void) { return rb_ts_offset() / 1000.0; }
 void rbn_match_reset(void) {
     g_started = 0; g_peer_started = 0; g_f0 = 0; InterlockedExchange(&g_peer_mode, -1); g_peer_ack = 0; g_sent_newest = 0;
     g_stat_pred = g_stat_padget = g_stat_mis = 0; g_ts_n = 0; g_ts_extra = 0; g_ts_left = 0; lt_reset();
+    g_ask_until = 0; g_ask_win0_f = g_ask_win0_mis = 0; g_ask_last_f = g_raise_last_f = -100000; g_asks = g_raises = 0; g_peer_ask_prev = 1;
     g_hacc = 0xcbf29ce484222325ull; g_hlines = 0; g_lacc_n = 0;
     memset(g_hash, 0, sizeof g_hash); memset(g_hframe, 0, sizeof g_hframe); g_hfinal_upto = 0;
     g_desync = 0; g_check_ok = 0; g_desync_first = -1; g_peer_check_f = 0; g_peer_check = 0; memset(g_pcq_f, 0, sizeof g_pcq_f); g_pcq_i = 0;
@@ -1457,6 +1492,7 @@ void rbn_report(FILE *o, long long frames) {
     if (g_hlog) fflush(g_hlog);
     fprintf(o, "[rbnet] report (match %d, id %08x): %lld frames; delay %d; round trip mean %.1f ms (best %.1f, %lld samples); clock offset estimate %.1f ms, time-sync corrections %lld\n",
             g_match_n, g_match_id, frames, g_delay, g_rtt_n ? g_rtt_sum / g_rtt_n / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0, g_rtt_n, rb_ts_offset() / 1000.0, g_ts_n);
+    if (g_asks || g_raises) fprintf(o, "[rbnet] report: in-match delay: asked the other game for one more frame %d time(s); raised this game's delay %d time(s) (delay at the end %d)\n", g_asks, g_raises, g_delay);
     fprintf(o, "[rbnet] report: pads given %lld, predicted %lld (%.1f%%), mispredictions %lld; finalized frames %lld; checksums compared %lld, DESYNCS %lld (first %lld)\n",
             g_stat_padget, g_stat_pred, g_stat_padget ? 100.0 * g_stat_pred / g_stat_padget : 0.0, g_stat_mis, g_hfinal_upto, g_check_ok + g_desync, g_desync, g_desync_first);
     lt_report(o);
