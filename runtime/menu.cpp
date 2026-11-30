@@ -1275,10 +1275,9 @@ static void sec_experimental(void) {
             }
             ImGui::SameLine(); ImGui::Text("Rollback: delay only (saves ~3 GB)");
             tag(1, donly != donly0);
-            if (donly && !donly0) ImGui::TextDisabled("On for the next start only; the start after it has full rollback again.");
             help("Lots of rollbacks or stutter, or 16 GB of RAM? Turn it ON.\n"
                  "Your side stops rolling back and uses ~3 GB less memory. Input delay goes automatic (from the ping). "
-                 "The other player keeps rollback. It holds for the next start only; the start after it has full rollback again.");
+                 "The other player keeps rollback.");
         }
         sec_online();
     }

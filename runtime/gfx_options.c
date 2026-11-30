@@ -71,10 +71,7 @@ static int g_gfx_rb_delay_only;
 static volatile int g_gfx_hall;
 int gfx_hall(void) { const char *e = getenv("SSBU_HALL"); gfx_options(); return e && *e ? e[0] == '1' : g_gfx_hall; }
 void gfx_set_hall(int on) { gfx_options(); g_gfx_hall = on != 0; }
-/* (2026-11-29, owner: "yo subi un cambio para que ese delay only se apagara") delay only holds for ONE start, like rollback = off:
- * run.py reads the file, passes SSBU_RB_DELAY_ONLY=1 to this run and writes rollback_delay_only = off again; the variable wins
- * over the file (a friend kept it on and every match with him was delay-based) */
-int gfx_rb_delay_only(void) { const char *e = getenv("SSBU_RB_DELAY_ONLY"); gfx_options(); return e && *e ? e[0] == '1' : g_gfx_rb_delay_only; }
+int gfx_rb_delay_only(void) { gfx_options(); return g_gfx_rb_delay_only; }
 /* (2026-11-05) the game turned the sound off by itself for this session (a PC at its limit, rollback_controller.c); a player's
  * own choice in F1 (gfx_fight_sound_chosen) is never overridden */
 static volatile int g_gfx_fight_sound_chosen, g_gfx_fight_sound_auto_off;
