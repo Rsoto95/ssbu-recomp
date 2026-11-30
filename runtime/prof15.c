@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 /* Linux build: the sampler suspends threads and reads their contexts with Windows calls; perf does this job here */
+volatile int g_prof15_gate;                          /* (game_state.c sets it as a LONG = int32_t here; nothing reads it) */
 void prof15_start(void) { if (getenv("SSBU_PROF15")) printf("prof15: SSBU_PROF15 is not available in the Linux build (use perf record -g -p <pid>)\n"); }
 #else
 #include <stdio.h>
@@ -29,6 +30,10 @@ const char *guest_thread_name_of(DWORD tid);         /* os_threads.c */
 uint64_t hook_address(const char *name);             /* fighter_sdk\hook_host.c (included by nnro.c) */
 
 extern volatile LONG64 g_prof15_frame;               /* defined and written by display.c at every presented frame */
+/* (2026-11-29) SSBU_PROF15=g<seconds after the fight began>,<seconds>[,<file>]: samples only while g_prof15_gate is set (game_state.c
+ * r1_frame_end: the frame end of a rollback's re-run pass), spinning in between, so a window of a few ms per rollback is caught */
+volatile LONG g_prof15_gate;
+extern int g_ra_phase;                               /* rollback/model/runahead.c */
 #define P15_THREADS 14
 #define P15_TAB (1 << 17)
 #define P15_PAIRS (1 << 16)
@@ -166,6 +171,7 @@ static void p15_pick_threads(void) {
 }
 static DWORD WINAPI p15_thread(LPVOID arg) {
     const char *spec = arg;
+    int gated = spec[0] == 'g'; if (gated) spec++;
     int wall = spec[0] == 'w', start = 0, dur = 0;
     char out[512] = "";
     if (sscanf(spec + wall, "%d,%d,%511s", &start, &dur, out) < 2 || dur <= 0) return 0;
@@ -187,11 +193,18 @@ static DWORD WINAPI p15_thread(LPVOID arg) {
     unsigned rounds = 0;
     LONG64 frame0 = g_prof15_frame;
     for (;;) {
+        if (gated && !g_prof15_gate && g_ra_phase != 2) {      /* (also every re-run pass of a rollback: runahead.c g_ra_phase 2) */
+            QueryPerformanceCounter(&t);
+            if ((double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart >= (double)dur) break;
+            YieldProcessor();
+            continue;
+        }
         for (int i = 0; i < g_p15_nthr; i++) p15_sample(i);
         rounds++;
         QueryPerformanceCounter(&t);
         if ((double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart >= (double)dur) break;
-        Sleep(1);
+        if (!gated) Sleep(1);
+        else { LARGE_INTEGER t2; do { YieldProcessor(); QueryPerformanceCounter(&t2); } while ((t2.QuadPart - t.QuadPart) * 10000 < f.QuadPart * 2); }      /* gated: one round per ~0.2 ms */
     }
     for (int i = 0; i < g_p15_nthr; i++) g_p15_thr[i].cpu1 = p15_cpu(g_p15_thr[i].h);
     double secs = (double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart;

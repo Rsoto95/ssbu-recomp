@@ -71,7 +71,10 @@ static int g_gfx_rb_delay_only;
 static volatile int g_gfx_hall;
 int gfx_hall(void) { const char *e = getenv("SSBU_HALL"); gfx_options(); return e && *e ? e[0] == '1' : g_gfx_hall; }
 void gfx_set_hall(int on) { gfx_options(); g_gfx_hall = on != 0; }
-int gfx_rb_delay_only(void) { gfx_options(); return g_gfx_rb_delay_only; }
+/* (2026-11-29, owner: "yo subi un cambio para que ese delay only se apagara") delay only holds for ONE start, like rollback = off:
+ * run.py reads the file, passes SSBU_RB_DELAY_ONLY=1 to this run and writes rollback_delay_only = off again; the variable wins
+ * over the file (a friend kept it on and every match with him was delay-based) */
+int gfx_rb_delay_only(void) { const char *e = getenv("SSBU_RB_DELAY_ONLY"); gfx_options(); return e && *e ? e[0] == '1' : g_gfx_rb_delay_only; }
 /* (2026-11-05) the game turned the sound off by itself for this session (a PC at its limit, rollback_controller.c); a player's
  * own choice in F1 (gfx_fight_sound_chosen) is never overridden */
 static volatile int g_gfx_fight_sound_chosen, g_gfx_fight_sound_auto_off;
@@ -94,6 +97,7 @@ int gfx_screenshot_key(void) { gfx_options(); return g_gfx_shot_key; }
 /* (2026-11-04) Battle Arenas and rollback on by default: this comment line in a graphics.ini marks that the file has been
  * moved to those defaults once (ini_migrate_online_defaults); a later OFF chosen by the player stays OFF. */
 #define GFX_FIGHT_SOUND_MARK ";   (2026-11-05: the sound of online fights is on by default; F1 > Gameplay turns it off.)\r\n"
+#define GFX_LATENCY_NORMAL_MARK ";   (2026-11-28: latency = lowest of an older file became normal once: every frame is on screen equally long again.)\r\n"
 #define GFX_VSYNC_AUTO_MARK ";   (2026-11-07: vsync = on / clock / mailbox of an older file became auto once: online fights follow the monitor now.)\r\n"
 #define GFX_ONLINE_DEFAULTS_MARK ";   (2026-11-04: Battle Arenas and rollback netcode are on by default; F1 turns them off.)\r\n"
 static const char *const k_default_ini =
@@ -141,7 +145,10 @@ GFX_VSYNC_AUTO_MARK
 ";            reads the controller 2-5 ms later = closer to the screen. Same cadence; with four players a few more late frames.\r\n"
 ";   lowest:  as low, and the picture goes to the window as soon as it is ready (no wait for the tick): about 4 ms\r\n"
 ";            less again, but the frames are no longer all on screen for the same time (judder).\r\n"
-"latency = lowest\r\n"
+";   (2026-11-28) normal is the default: in the logs of a week of play 22.7 % of the fight frames of the games on\r\n"
+";   lowest were not on screen for the usual time (22.7 million frames, about 45 PCs), 0.08 % on normal.\r\n"
+"latency = normal\r\n"
+GFX_LATENCY_NORMAL_MARK
 "\r\n"
 "; runahead = off | on      (track R1, input latency; Vulkan; needs the build with dirty-page marks)\r\n"
 ";   on: in a fight each frame's picture is drawn one game frame earlier: the state is saved after the game's\r\n"
@@ -482,6 +489,55 @@ static void ini_migrate_vsync(const char *path) {
            ok ? "" : " - could NOT be written: the file is read as it is");
     free(old); free(out);
 }
+/* (2026-11-28, owner: "que normal sea el default para todos") latency = lowest was what the file was written with and what
+ * "Play SSBU" forced (run.py PLAY_DEFAULTS) since 2026-11-05. Measured in the logs the games upload (2026-11-22 to 28):
+ * 22.7 % of 22.7 million fight frames NOT on screen for the usual number of refreshes with lowest (about 45 PCs), 0.08 %
+ * of 442 000 with normal; one PC with both (180 Hz): 22.5 % and 0.06 - 0.20 %. Once per file: lowest becomes normal and
+ * the mark line goes after the key (or at the end). With the mark there the file is left as written: F1 can choose lowest
+ * again (a G-Sync / FreeSync monitor). low is kept. */
+static void ini_migrate_latency(const char *path) {
+    static const char mark[] = GFX_LATENCY_NORMAL_MARK;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    char *old = n > 0 ? malloc((size_t)n + 1) : NULL;
+    if (old) { n = (long)fread(old, 1, (size_t)n, f); old[n] = 0; }
+    fclose(f);
+    if (!old || strstr(old, "of an older file became normal once")) { free(old); return; }
+    char *out = malloc((size_t)n + sizeof mark + 64);
+    if (!out) { free(old); return; }
+    size_t o2 = 0; int marked = 0, changed = 0;
+    for (char *p = old; *p; ) {
+        char *e = strchr(p, '\n');
+        size_t l = e ? (size_t)(e - p) + 1 : strlen(p);
+        char line[512]; size_t ll = l < sizeof line - 1 ? l : sizeof line - 1;
+        memcpy(line, p, ll); line[ll] = 0; trim(line);
+        int is_lat = line[0] != ';' && !_strnicmp(line, "latency", 7) && (line[7] == ' ' || line[7] == '\t' || line[7] == '=');
+        const char *q = NULL;
+        if (is_lat) { q = strchr(line, '='); q = q ? q + 1 : ""; while (*q == ' ' || *q == '\t') q++; }
+        if (q && !_stricmp(q, "lowest")) { changed = 1; o2 += (size_t)sprintf(out + o2, "latency = normal\r\n"); }
+        else { memcpy(out + o2, p, l); o2 += l; }
+        if (is_lat && !marked) {
+            if (o2 && out[o2 - 1] != '\n') { out[o2++] = '\r'; out[o2++] = '\n'; }
+            memcpy(out + o2, mark, sizeof mark - 1); o2 += sizeof mark - 1; marked = 1;
+        }
+        p += l;
+    }
+    if (!marked) {
+        if (o2 && out[o2 - 1] != '\n') { out[o2++] = '\r'; out[o2++] = '\n'; }
+        memcpy(out + o2, mark, sizeof mark - 1); o2 += sizeof mark - 1;
+    }
+    char tmp[MAX_PATH + 8]; int ok = 0;
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if ((f = fopen(tmp, "wb")) != NULL) {
+        ok = fwrite(out, 1, o2, f) == o2;
+        ok = !fclose(f) && ok;
+        ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    }
+    printf("graphics options: %s: the input latency is normal by default now (once)%s%s\n", path, changed ? "; latency = lowest became normal" : "",
+           ok ? "" : " - could NOT be written: the file is read as it is");
+    free(old); free(out);
+}
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)arg; (void)ctx;
     GfxOptions *o = &g_opt;
@@ -494,6 +550,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     ini_migrate_online_defaults(o->path);                                     /* (2026-11-04: arenas and rollback on; once) */
     ini_migrate_fight_sound(o->path);                                         /* (2026-11-05: sound of online fights on; once) */
     ini_migrate_vsync(o->path);                                               /* (2026-11-07: vsync on / clock / mailbox -> auto; once) */
+    ini_migrate_latency(o->path);                                             /* (2026-11-28: latency lowest -> normal; once) */
     FILE *f = fopen(o->path, "rb");
     if (!f) {
         char b[MAX_PATH];

@@ -725,6 +725,11 @@ static void ra_report(void) {
     if (rgs_wanted()) rgs_report();
 }
 
+/* (2026-11-29, test) debug_mode.c at SSBU_DEBUG_END with SSBU_RB_TEST_REPORT=1: the reports a match end would write (a test run
+ * ends on a frame count, in the middle of the match) */
+void rbg_report(void);
+void rb_test_reports(void) { if (!getenv("SSBU_RB_TEST_REPORT")) return; if (g_ra > 0) ra_report(); rbg_report(); fflush(g_log); }
+
 void ra_init(void) {
     g_ra = 1;
     if (getenv("SSBU_RUNAHEAD_PARK_MS")) g_ra_park_ms = atof(getenv("SSBU_RUNAHEAD_PARK_MS"));

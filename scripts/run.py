@@ -45,6 +45,38 @@ def ini_on(path, key):
     return False
 
 
+def ini_rollback_back_on(path, key=b'rollback', off_values=(b'off', b'0', b'no', b'false'), new=b'on'):
+    """(2026-11-28, owner: "esa opcion no deberia ser para siempre ... luego se tiene que poner el default rollback on")
+    rollback = off in a graphics.ini holds for ONE start: this run plays without rollback and the file says on again, so
+    the next start has it (a friend had turned it off once in F1 and every arena fight with him fell back to the game's
+    own netcode for a whole day). Only that line changes; the file is written whole through a temporary one. True = done."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return False
+    bkey = key if isinstance(key, bytes) else key.encode()
+    lines = data.split(b'\n')
+    hit = False
+    for i, line in enumerate(lines):
+        k, sep, v = line.partition(b'=')
+        key = k.strip().lower()
+        if key.startswith(b'\xef\xbb\xbf'):
+            key = key[3:].strip()
+        if sep and key == bkey and v.split(b'#')[0].split(b';')[0].strip().lower() in off_values:
+            lines[i] = (b'\xef\xbb\xbf' if k.lstrip().startswith(b'\xef\xbb\xbf') else b'') + bkey + b' = ' + new + (b'\r' if line.endswith(b'\r') else b'')
+            hit = True
+    if not hit:
+        return False
+    try:
+        with open(path + '.tmp', 'wb') as f:
+            f.write(b'\n'.join(lines))
+        os.replace(path + '.tmp', path)
+        return True
+    except OSError:
+        return False
+
+
 def ini_get(path, key):
     """The value of `key` in a graphics.ini (lower case, comments cut), or None when the file or the key is missing."""
     try:
@@ -66,7 +98,9 @@ def ini_get(path, key):
 PLAY_LOBBY = 'lan'
 PLAY_DEFAULTS = {
     # (the input delay: always automatic from the ping since 2026-11-05; SSBU_RB_NET_DELAY only for tests)
-    'SSBU_LATENCY': 'lowest',        # (2026-11-05, owner: "por default tiene que estar en lowest"); graphics.ini latency = low keeps low
+    # (2026-11-28, owner: "que normal sea el default para todos") SSBU_LATENCY is no longer set here: graphics.ini's
+    # latency decides (normal by default; the uploaded logs: 22.7 % of the fight frames off their usual time on screen
+    # with lowest, 0.08 % with normal). It was 'lowest' from 2026-11-05.
     'SSBU_LS_X_WW': '1',             # the ring tracks the writes to the big extras ranges with GetWriteWatch
     'SSBU_RB_AUDIO_OFF': '1',        # the audio threads held in a fight (the main thread empties their queue: SSBU_RB_AUDIO_PUMP)
     # (2026-11-05) re-run passes skip the presentation work that does not change the fight: the preparation kicks + lists
@@ -751,13 +785,27 @@ def main():
     # started WITHOUT rollback, and every Battle Arena fight with him fell back to the game's own netcode ("no opponent
     # found in 10 s"). Before, only main_exe got it.
     old_rb_exe = os.path.splitext(a.exe)[0].endswith('_rb')
+    delay_only_once = False
     if a.play and not old_rb_exe and not a.mac and (not rb_moved or ini_get(gini, 'rollback') not in ('off', '0', 'no', 'false')):   # (fork: on unless graphics.ini says off; Windows and Linux)
         # F1 > Experimental > Rollback netcode: the normal exe and game DLL with SSBU_RB_NET (since R4 the ring saves the fight on
         # the normal build: runtime/rb_learned.c); the old pair ssbu_native_rb.exe + ssbu_game_r1.dll of an older install is not used
         rollback = True
         print('Rollback netcode on (the normal build; no second compile needed)')
+        # (2026-11-29, owner) F1 > Online > "Rollback: delay only" holds for this start only too: this run gets it through
+        # SSBU_RB_DELAY_ONLY (gfx_options.c, it wins over the file) and the file says off again, so the next start rolls back
+        if ini_on(gini, 'rollback_delay_only'):
+            delay_only_once = True
+            back = ini_rollback_back_on(gini, 'rollback_delay_only', (b'on', b'1', b'yes', b'true'), b'off')
+            print('Rollback: delay only for this start only (graphics.ini rollback_delay_only = on)%s' %
+                  ('; the file says off again, so the next start has full rollback' if back else ' - graphics.ini could not be set back to off'))
         if a.linux:
             print('Linux rollback is experimental: the two-instance stress test is still pending and a long match can still fail; fallback: SSBU_RB_NET_NOROLLBACK=1 or Rollback off in F1.')
+    elif a.play and not old_rb_exe and not a.mac and rb_moved:
+        # (2026-11-28) off is for this start only (ini_rollback_back_on): F1 shows this run's real state (SSBU_RB_NET, menu.cpp),
+        # not the file's, so it never says "on" while this run plays without rollback
+        back = ini_rollback_back_on(gini)
+        print('Rollback netcode OFF for this start only (graphics.ini rollback = off)%s' %
+              ('; the file says on again, so the next start has rollback' if back else ' - graphics.ini could not be set back to on'))
     exe = os.path.join(work, a.exe)
     native = os.path.join(work, main_exe)
     if not os.path.exists(exe):
@@ -819,13 +867,13 @@ def main():
         env['SSBU_FIXED_SEED'] = a.seed
     if rollback and 'SSBU_RB_NET' not in env:
         env['SSBU_RB_NET'] = 'net'                    # rollback over the online connection (net_relay); needs online play on
+    if rollback and delay_only_once:
+        env['SSBU_RB_DELAY_ONLY'] = '1'               # (this start only; graphics.ini says off again)
     if a.play and rollback:                           # (fork) the group's settings and lobby, see PLAY_DEFAULTS
         full_rerun = ini_get(gini, 'rerun_lite') in ('off', '0', 'no', 'false')
         for k, v in PLAY_DEFAULTS.items():
             if full_rerun and k == 'SSBU_LS_DECAY':
                 continue
-            if k == 'SSBU_LATENCY' and ini_get(gini, 'latency') in ('low', '1'):
-                v = 'low'                             # (2026-11-05) F1 > Display > Input latency = low is kept (lowest otherwise)
             env.setdefault(k, ('5' if k == 'SSBU_RB_NET_RECAP' else '0') if full_rerun and k in ('SSBU_RB_SIM_SKIP', 'SSBU_RB_SIM_LITE', 'SSBU_RB_NET_LASTLITE', 'SSBU_RB_NET_RECAP') else v)
         if ini_get(gini, 'group_lobby') not in ('off', '0', 'no', 'false'):   # (graphics.ini group_lobby = off: F1 > Online's mode instead)
             env.setdefault('SSBU_ONLINE', PLAY_LOBBY)
