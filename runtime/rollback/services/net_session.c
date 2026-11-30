@@ -36,6 +36,7 @@ int net_mode(void);
 int net_online(void);
 
 static int g_on = -1, g_loop, g_loop_lat = 4, g_local, g_delay_cfg = -1, g_ahead = 7, g_started, g_peer_started;
+static int g_ahead_env = -1, g_ahead_m = 7;              /* (2026-11-29) SSBU_RB_NET_AHEAD; this match's limit (ahead_for_match) */
 static unsigned g_bot_seed; static int g_bot;
 static FILE *g_hlog;
 static volatile LONG64 g_cur;                          /* the frame this game is on (read by the receive thread for PONGs) */
@@ -60,7 +61,7 @@ int rbn_on(void) {
     if ((e = getenv("SSBU_RB_NET_PLAYER"))) g_local = atoi(e) ? 1 : 0;
     if ((e = getenv("SSBU_RB_NET_DELAY"))) g_delay_cfg = atoi(e);
     if ((e = getenv("SSBU_RB_NET_BOT")) && *e) { g_bot = 1; g_bot_seed = (unsigned)strtoul(e, NULL, 0); }
-    if ((e = getenv("SSBU_RB_NET_AHEAD")) && atoi(e) > 0) g_ahead = atoi(e);
+    if ((e = getenv("SSBU_RB_NET_AHEAD")) && atoi(e) > 0) g_ahead = g_ahead_env = atoi(e);
     if ((e = getenv("SSBU_RB_NET_LOG")) && *e) g_hlog = fopen(e, "w");
     printf("[rbnet] on: %s, local player %d, delay %s, ahead at most %d, bot %s\n", g_loop ? "loop test (no network)" : "over net_relay", g_local + 1, g_delay_cfg >= 0 ? "fixed" : "from the round trip", g_ahead, g_bot ? "on" : "off");
     if (g_loop) printf("[rbnet] loop: remote pads arrive %d frames after the frame that would send them\n", g_loop_lat);
@@ -68,7 +69,7 @@ int rbn_on(void) {
     return g_on;
 }
 int rbn_local_player(void) { return g_local; }
-int rbn_ahead(void) { return g_ahead; }
+int rbn_ahead(void) { return g_started ? g_ahead_m : g_ahead; }
 
 /* ---------------------------------------------------------------- the test bot: a pure function of (seed, frame) */
 static uint32_t mix32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
@@ -1000,6 +1001,25 @@ static int auto_delay(void) {
     {   int n; long med = rtt_p75_us(&n);              /* (an older host left both on auto: each game from its own round trips) */
         return delay_for_rtt(n ? med : (g_rtt_min_us > 0 ? g_rtt_min_us : g_rtt_us)); }
 }
+/* (2026-11-29, owner: "subidas de ping rapidas ... como podemos hacerle para que casi no se note el tiron asi de feo?") how far
+ * this game runs on guesses before it waits for the other player. It was always 7 (the ring's depth): a short spike of the
+ * ping (a stretch of 50-100 ms without the other game's messages) became a rollback of 5-7 frames, the fighter jumping and
+ * that frame late (~20 ms of re-runs). In 3 days of logs 12 % of the rollbacks were of 4+ frames and they were 34 % of every
+ * frame run again. Now: the frames the usual one-way trip needs beyond the delay, + 5 (5..7): with the auto delay 5, so a
+ * long spike pauses a frame or two instead of a 6-7 frame jump (limit 5: the shortest pauses and the longest frame lowest); the usual 1-3 frame rollbacks stay. A manual delay below
+ * the trip gets the frames it needs on top. Loop test, 9 spikes of 100 ms at delay 2 (SSBU_RB_NET_LOOP_SPIKE=240,6,6):
+ *   limit 7: rollbacks of 4-7 frames 5, pauses 0, longest frame 56 ms     limit 5: 4+ frames 2, pauses 9 (31 ms each), longest 42
+ *   limit 4: 4+ frames 2 (of 4), pauses 9 (48 ms each), longest 59        limit 3: none, pauses 9 (65 ms each), longest 75
+ * (a pause comes with every long spike, a jump only when the other player changed its input during it). SSBU_RB_NET_AHEAD=<n>
+ * fixes it (7 = as before). */
+static void ahead_for_match(void) {
+    if (g_ahead_env > 0) { g_ahead_m = g_ahead_env; return; }
+    int n = 0; long mid = g_loop ? 0 : rtt_mid_us(&n);
+    if (!n && !g_loop) mid = g_rtt_min_us > 0 ? g_rtt_min_us : g_rtt_us;
+    int trip = g_loop ? g_loop_lat : mid > 0 ? (int)ceil(mid / 2000.0 / (1000.0 / 60.0)) : g_delay;
+    int a = trip - g_delay + 5;
+    g_ahead_m = a < 5 ? 5 : a > 7 ? 7 : a;
+}
 void rbn_start(long long f0) {
     g_f0 = f0; g_started = 1; g_match_n++; g_last_tag = pads_tag();
     if (g_hlog) { fprintf(g_hlog, "m %d id %08x\n", g_match_n, g_match_id); fflush(g_hlog); }      /* (rbn_cmp.py: frames are per match) */
@@ -1009,6 +1029,7 @@ void rbn_start(long long f0) {
     g_delay = auto_delay();
     if (g_delay < 1) g_delay = 1;                        /* (frames 1..delay are empty on both sides: no rollback can reach the base state, made before the start barrier) */
     rb_input_reset(2, g_local, g_delay);
+    ahead_for_match();
     rb_ts_reset(16683);
     if (!g_loop && rbn_handshake_wanted() && !g_spec) { hs_block_capture(); hs_block_send(); }     /* the match block check (not a spectator's: it writes to no fighter) */
     InterlockedExchange(&g_rbs_match_tx, 0); if (g_rbs_fighter) rbs_hist_reset();      /* (2026-11-02) a fighter with spectators: its pad history from frame 1 */
@@ -1027,10 +1048,18 @@ void rbn_choose_delay(void) {
         g_lockstep && peer_lockstep() ? "neither game has a" : g_lockstep ? "this game has no" : "the other game has no", d, g_my_lockd, g_peer_mode >= 0 ? (int)(g_peer_mode & 0x7f) : -1, my_mode(), (unsigned)(g_peer_mode & 0xff));
     else if (!g_loop) printf("[rbnet] after the start barrier: both games have the ring (mode byte here %02x, there %02x)\n", my_mode(), (unsigned)(g_peer_mode & 0xff));
     fflush(stdout);
-    if (d == g_delay) return;
+    if (d == g_delay) {
+        if (!g_lockstep && !peer_lockstep()) { printf("[rbnet] guesses at most %d frames ahead of the other player's newest pad in this match (input delay %d%s)\n", g_ahead_m, g_delay,
+               g_ahead_env > 0 ? ", fixed by SSBU_RB_NET_AHEAD" : "; a longer late stretch pauses instead of rolling back further"); fflush(stdout); }
+        return;
+    }
     printf("[rbnet] after the start barrier: input delay %d -> %d frames (round trip %.1f ms, best %.1f ms)\n", g_delay, d, g_rtt_us > 0 ? g_rtt_us / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0);
     fflush(stdout);
     g_delay = d; rb_input_reset(2, g_local, g_delay); if (g_rbs_fighter) rbs_hist_reset();
+    ahead_for_match();
+    printf("[rbnet] guesses at most %d frames ahead of the other player's newest pad in this match (input delay %d%s)\n", g_ahead_m, g_delay,
+           g_ahead_env > 0 ? ", fixed by SSBU_RB_NET_AHEAD" : "; a longer late stretch pauses instead of rolling back further");
+    fflush(stdout);
 }
 int rbn_started(void) { return g_started; }
 int rbn_delay(void) { return g_started ? g_delay : 0; }
@@ -1216,6 +1245,15 @@ void rbn_drain(long long cur) {
         static int jit = -2; static unsigned jseed;                /* (hs15, test) SSBU_RB_NET_LOOP_JIT=<seed>: lateness g_loop_lat or one less, changing every 4..20 frames */
         if (jit == -2) { const char *e = getenv("SSBU_RB_NET_LOOP_JIT"); jit = e && *e; if (jit) jseed = (unsigned)strtoul(e, NULL, 0); }
         int lat = lat2_from >= 0 && cur >= lat2_from ? lat2 : g_loop_lat;
+        {   static int sp_every = -2, sp_len, sp_extra;              /* (2026-11-29, test) SSBU_RB_NET_LOOP_SPIKE=<every>,<frames>,<extra>: a ping spike: */
+            if (sp_every == -2) { const char *e = getenv("SSBU_RB_NET_LOOP_SPIKE"); sp_every = -1; if (e && *e) sscanf(e, "%d,%d,%d", &sp_every, &sp_len, &sp_extra); }
+            static long long sp_next; static double sp_end;      /* every n frames, for `frames` frames of TIME (the game may pause meanwhile), the pads come `extra` frames later, then all at once */
+            if (sp_every > 0) {
+                if (!sp_next) sp_next = sp_every;
+                if (cur >= sp_next) { sp_next = cur + sp_every; sp_end = now_us() / 1000.0 + sp_len * 16.683; }
+                if (now_us() / 1000.0 < sp_end) lat += sp_extra;
+            }
+        }
         if (jit) { uint32_t h = mix32(jseed * 0x9E3779B9u ^ (uint32_t)(cur / (4 + (mix32(jseed) % 17))) * 0x85EBCA6Bu); lat -= (int)(h & 1); }
         long long upto = cur + g_delay - lat;
         for (long long f = rb_input_remote_newest_consecutive_frame(g_remote) + 1; f <= upto; f++) rb_input_remote_put(g_remote, (int)f, loop_remote_pad(f));
