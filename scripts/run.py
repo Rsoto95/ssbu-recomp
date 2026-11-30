@@ -76,6 +76,39 @@ def ini_rollback_back_on(path):
         return False
 
 
+DELAY_ONLY_RESTORE = {'a2f1f902', '2414b402', '1575d74c'}    # share_id.txt of OBEDDD, Hitboy, Laslowoomy (their log names)
+
+
+def delay_only_restore(gini, config_dir):
+    """(2026-11-29, owner: "a obedd, hitboy y laslowoomy enciendeles devuelta esa opcion ... solo 1 vez obvio ya luego si ellos
+    la apagan es cuestion de ellos") runtime 9649ae0 (delay only for one start) turned their F1 > Online > Rollback: delay only
+    off; on these three copies (config/share_id.txt) it is set on again ONCE: delay_only_restored = 1 marks it done, and
+    whatever they choose afterwards is never touched."""
+    try:
+        sid = open(os.path.join(config_dir, 'share_id.txt')).read().strip()
+    except OSError:
+        return
+    if sid not in DELAY_ONLY_RESTORE or ini_get(gini, 'delay_only_restored'):
+        return
+    try:
+        with open(gini, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return
+    nl = b'\r\n' if b'\r\n' in data else b'\n'
+    lines = [l for l in data.split(nl) if l.split(b'=')[0].strip().lower().lstrip(b'\xef\xbb\xbf') not in (b'rollback_delay_only', b'delay_only_restored')]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    lines += [b'rollback_delay_only = on', b'delay_only_restored = 1', b'']
+    try:
+        with open(gini + '.tmp', 'wb') as f:
+            f.write(nl.join(lines))
+        os.replace(gini + '.tmp', gini)
+        print('F1 > Online > Rollback: delay only is ON again (it was turned off by an update; once only, your later choice stays)')
+    except OSError:
+        pass
+
+
 def ini_get(path, key):
     """The value of `key` in a graphics.ini (lower case, comments cut), or None when the file or the key is missing."""
     try:
@@ -784,6 +817,8 @@ def main():
     # started WITHOUT rollback, and every Battle Arena fight with him fell back to the game's own netcode ("no opponent
     # found in 10 s"). Before, only main_exe got it.
     old_rb_exe = os.path.splitext(a.exe)[0].endswith('_rb')
+    if a.play:
+        delay_only_restore(gini, os.path.join(os.path.dirname(gini)))
     if a.play and not old_rb_exe and not a.mac and (not rb_moved or ini_get(gini, 'rollback') not in ('off', '0', 'no', 'false')):   # (fork: on unless graphics.ini says off; Windows and Linux)
         # F1 > Experimental > Rollback netcode: the normal exe and game DLL with SSBU_RB_NET (since R4 the ring saves the fight on
         # the normal build: runtime/rb_learned.c); the old pair ssbu_native_rb.exe + ssbu_game_r1.dll of an older install is not used
