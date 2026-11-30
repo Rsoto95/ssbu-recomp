@@ -212,6 +212,40 @@ static long long g_rbg_test_f = -2; static int g_rbg_test_ms, g_rbg_test_k;    /
  * held (the old way), 2 = the threads held without a capture (default; the capture was thrown away by the load), 0 = neither. */
 static int g_rbg_recap = -1, g_rbg_keep = -1, g_rbg_cur_k; static long long g_rbg_recap_first;
 static double g_rbg_t_pre, g_rbg_t_load, g_rbg_t_rerun, g_rbg_t_recap, g_rbg_t_pass0; static long long g_rbg_n_rerun, g_rbg_n_recap;
+/* (2026-11-29, owner: "varios amigos reportan que las primeras partidas van con muchos rollback pero despues se estabiliza")
+ * the start window: the logs of 74 sessions had 6.6 rollbacks in the first 600 frames of a session's FIRST match against
+ * 1.9 in the later ones (the rest of every match ~0.5 per 600), with the other game's pads late after gaps of 33+ ms: a game
+ * hitching at its first fight. This says where the time of this game's slow frames goes in the first 1200 frames of every
+ * match: the game's own pass (its logic, loading, the frame end), the capture and the rest after it, a rollback; and the
+ * ticks that started late. Lines for the worst frames, a summary at frames 600 and 1200. SSBU_RB_NET_STARTLOG=0: off */
+static int g_sw_on = -1, g_sw_match, g_sw_lines; static double g_sw_sp, g_sw_rb0, g_sw_pass, g_sw_cap, g_sw_rbt, g_sw_worst, g_sw_gapmax;
+static long long g_sw_n17, g_sw_n33, g_sw_gap25, g_sw_gapw, g_sw_worst_f;
+static double rbg_sw_rb_now(void) { return g_rbg_t_pre + g_rbg_t_load + g_rbg_t_rerun + g_rbg_t_recap; }
+static void rbg_sw_clear(void) { g_sw_pass = g_sw_cap = g_sw_rbt = g_sw_worst = g_sw_gapmax = 0; g_sw_n17 = g_sw_n33 = g_sw_gap25 = g_sw_gapw = g_sw_worst_f = 0; }
+static void rbg_sw_frame(long long i, double tw) {
+    if (g_sw_on < 0) { const char *e = getenv("SSBU_RB_NET_STARTLOG"); g_sw_on = !(e && e[0] == '0'); }
+    if (!g_sw_on || g_rbg_real > 1200) return;
+    double work = tw - g_rbg_tick0, rb = rbg_sw_rb_now() - g_sw_rb0;
+    double pass = g_sw_sp >= g_rbg_tick0 && g_sw_sp <= tw ? g_sw_sp - g_rbg_tick0 : 0, rest = work - pass - rb;
+    if (rb < 0) rb = 0;
+    if (rest < 0) rest = 0;
+    if (work > 1000.0 / 60.0) { g_sw_n17++; g_sw_pass += pass; g_sw_cap += rest; g_sw_rbt += rb; }
+    if (work > 33.3) g_sw_n33++;
+    if (work > g_sw_worst) { g_sw_worst = work; g_sw_worst_f = i; }
+    if (work > 25.0 && g_sw_lines < 30) { g_sw_lines++;
+        LOG("r1: RB NET start: match %d frame %lld: %.1f ms of work (the game's pass %.1f, capture and the rest %.1f, rollback %.1f)\n", g_sw_match, i, work, pass, rest, rb); }
+    if (g_rbg_real == 600 || g_rbg_real == 1200) {
+        LOG("r1: RB NET start window (match %d of this session, frames %lld-%lld): frames with over 16.7 ms of work %lld (in them: the game's pass %.0f ms, capture and the rest %.0f, rollback %.0f), over 33 ms %lld, worst %.1f ms at frame %lld; ticks started over 25 ms after the one before %lld (%lld after waiting for the other player), longest %.1f ms\n",
+            g_sw_match, g_rbg_real - 599, g_rbg_real, g_sw_n17, g_sw_pass, g_sw_cap, g_sw_rbt, g_sw_n33, g_sw_worst, g_sw_worst_f, g_sw_gap25, g_sw_gapw, g_sw_gapmax);
+        rbg_sw_clear();
+    }
+}
+static void rbg_sw_go(double gap, int stalled) {
+    if (!g_sw_on || g_rbg_real > 1200 || gap <= 25.0) return;
+    g_sw_gap25++; if (stalled) g_sw_gapw++;
+    if (gap > g_sw_gapmax) g_sw_gapmax = gap;
+    if (gap > 40.0 && g_sw_lines < 30) { g_sw_lines++; LOG("r1: RB NET start: match %d frame %lld: tick started %.1f ms after the one before%s\n", g_sw_match, g_rbg_real, gap, stalled ? " (waited for the other player)" : ""); }
+}
 
 /* (hs14) every capture of the match tells the ring the oldest frame a rollback may still need (r1_ring.c g_rg_need): the
  * newest frame with both players' pads known (a wrong guess can only be at a later frame, and loads the state before it) */
@@ -388,6 +422,7 @@ static void rbg_step_body(Ctx *c) {
             double tw = now_ms(); while (rbn_confirmed() < 1 && now_ms() - tw < 5000) { rbn_drain(i); rbg_wait_until(now_ms() + 0.5); }
         }
         g_rbg_tick0 = now_ms(); g_rbg_next = 0; g_rbg_cyc_go = rgs_cyc_now();
+        g_sw_match++; g_sw_lines = 0; rbg_sw_clear(); g_sw_rb0 = rbg_sw_rb_now(); g_sw_sp = 0;
         return;
     }
     rb_fault_test_tick();                               /* (SSBU_RB_FAULT_TEST=<n>: a deliberate fault in a leaf read every n real passes) */
@@ -431,13 +466,13 @@ static void rbg_step_body(Ctx *c) {
         if (--g_rgs_left > 0) { g_rbg_t_pass0 = now_ms(); return; }
         g_ra_phase = 0; g_ra_after_quiet = 1; g_rgs_left = 0;
     } else if (g_rbg_noring) {                          /* (hs13) a real pass ended, no ring: nothing to capture, nothing ran on a guess */
-        g_rgs_next = i + 1; g_rbg_real++;
+        g_rgs_next = i + 1; g_rbg_real++; g_sw_sp = now_ms();
         rbn_drain(i);
         int m = rbn_take_mismatch();
         if (m > 0 && m <= i) { g_rbg_miss++; if (g_rbg_miss <= 10) LOG("r1: RB NET: wrong guess at frame %d WITHOUT the ring (frame %lld): cannot be rolled back (desync)\n", m, i); }
         else rbg_fallback_try_recover(i, c);              /* after a fallback: rollback comes back once things have been quiet for a while */
     } else {                                            /* a real pass ended */
-        g_rgs_next = i + 1; g_rbg_real++;
+        g_rgs_next = i + 1; g_rbg_real++; g_sw_sp = now_ms();
         if (g_rbg_owe == 1) InterlockedExchange(&g_rbg_owe, 2);      /* the first one after a rollback: its picture was given at its submission, just before this safe point */
         rbn_drain(i);
         int m = rbg_sched(i, rbn_take_mismatch());
@@ -482,6 +517,7 @@ static void rbg_step_body(Ctx *c) {
     if (g_rbg_real % 120 == 0) rbg_fibers_reap();      /* every 2 s of real frames: the kept host fibers nothing can use any more */
     /* the next pass is a real one (frame i + 1): pending wrong guesses first, then the other player, then the tick */
     double tw = now_ms();
+    if (g_rbg_tick0 > 0) rbg_sw_frame(i, tw);
     if (g_rbg_tick0 > 0 && g_rbg_nw < RBG_NT) { g_rbg_work[g_rbg_nw] = (float)(tw - g_rbg_tick0); g_rbg_wcyc[g_rbg_nw] = (float)((rgs_cyc_now() - g_rbg_cyc_go) / 1e6); g_rbg_wk[g_rbg_nw] = (unsigned char)(g_rbg_tick_k > 255 ? 255 : g_rbg_tick_k); g_rbg_nw++; }
     g_rbg_tick0 = 0;
     int stalled = 0; double ts = 0;
@@ -579,7 +615,8 @@ static void rbg_step_body(Ctx *c) {
     }
     double go = now_ms();
     if (g_rbg_last_go > 0 && g_rbg_ng < RBG_NT) g_rbg_gap[g_rbg_ng++] = (float)(go - g_rbg_last_go);
-    g_rbg_last_go = go; g_rbg_tick0 = go; g_rbg_tick_k = 0; g_rbg_cyc_go = rgs_cyc_now();
+    if (g_rbg_last_go > 0) rbg_sw_go(go - g_rbg_last_go, stalled);
+    g_rbg_last_go = go; g_rbg_tick0 = go; g_sw_rb0 = rbg_sw_rb_now(); g_rbg_tick_k = 0; g_rbg_cyc_go = rgs_cyc_now();
     if (g_rbg_real % 600 == 0) LOG("r1: RB NET: frame %lld: %lld rollbacks (%lld frames again), %lld stalls (%.0f ms), round trip %d ms, delay %d, remote pads up to %lld, clock ahead of the other game by %.1f ms\n",
                                    i, g_rbg_rb, g_rbg_rerun, g_rbg_stalls, g_rbg_stall_ms, rbn_rtt_ms(), rbn_delay(), rbn_confirmed(), rbn_offset_ms());
 }
