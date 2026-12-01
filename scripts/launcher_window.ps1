@@ -1,6 +1,7 @@
 # The launcher of the Super Smash Bros. Ultimate native PC port (GPL-3.0). `SSBU Launcher.bat` starts this file:
 #   powershell -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File scripts\launcher_window.ps1
-# Windows PowerShell 5.1 + System.Windows.Forms only, like scripts\installer_window.ps1; nothing is installed or sent anywhere.
+# Windows PowerShell 5.1 + System.Windows.Forms only, like scripts\installer_window.ps1; nothing is installed. The Home page
+# reads the public ranking table (http://<Battle Arenas server>:8080/ladder.json) to show this player's rank by its name.
 #
 # What it does: shows whether the game is installed, starts it (Play SSBU.bat), and edits the settings the game reads at start:
 # <install location>\config\graphics.ini (display, graphics, sound, language, competitive, online) and controllers.ini
@@ -188,16 +189,20 @@ $settings = @(
     @{ Page = 'Competitive'; F = 'G'; S = ''; K = 'menu'; Label = 'In-game settings menu (F1)'; Kind = 'choice'; Values = @('on', 'off'); Def = 'on'
        Help = 'The settings menu over the game: F1, a controller''s Home button, or - and + held together for 1 second.' }
 
-    @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_mode'; Label = 'Online play'; Kind = 'choice'; Values = @('lobby', 'lan', 'host', 'join', 'off'); Def = 'lobby'
-       Help = 'Experimental. lobby: the project''s public lobby (default). lan: games on the same network. host: you make a room code (the log and the F1 menu show it). join: you enter a friend''s room code below. off: no network. Then use the game''s own Local Wireless: Create Room / Rooms List.' }
-    @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_server'; Label = 'Lobby server'; Kind = 'text'; Def = 'opensmash-lobby.duckdns.org:39500'
-       Help = 'host:port of the lobby (for lobby mode). The default is the project''s public lobby.' }
+    @{ Page = 'Online'; F = 'G'; S = ''; K = 'player_name'; Label = 'Your name'; Kind = 'text'; Def = ''
+       Help = 'The name the other players see, and your name in the ranking (the Home page shows your rank by it). Empty = your Windows user name.' }
+    @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_menu'; Label = 'Battle Arenas'; Kind = 'choice'; Values = @('on', 'off'); Def = 'on'
+       Help = 'on: the game''s own Online menu works on the project''s server. In the game: Online > Battle Arenas, then make an arena or join one. Every online 1-on-1 game counts for your rank.' }
+    @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_menu_server'; Label = 'Battle Arenas server'; Kind = 'text'; Def = '160.34.219.118'; Check = '^\d{1,3}(\.\d{1,3}){3}$'
+       Help = 'The project''s server (an IPv4 address). Change it only if the organizer tells you to.' }
+    @{ Page = 'Online'; F = 'G'; S = ''; K = 'rollback'; Label = 'Rollback netcode'; Kind = 'choice'; Values = $onoff; Def = 'on'
+       Help = 'Smooth fights at high ping: a late input rolls the game back a few frames instead of slowing both players. Both players need it on and the same game version. off: for the next start only, then it is on again.' }
+    @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_mode'; Label = 'Local Wireless rooms'; Kind = 'choice'; Values = @('lobby', 'lan', 'host', 'join', 'off'); Def = 'lobby'
+       Help = 'For the game''s Local Wireless menu (Create Room / Rooms List), apart from Battle Arenas. lobby: the lobby below. lan: games on the same network. host: you make a room code (the log and the F1 menu show it). join: you enter a friend''s room code below. off: no Local Wireless network.' }
+    @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_server'; Label = 'Local Wireless lobby'; Kind = 'text'; Def = 'opensmash-lobby.duckdns.org:39500'
+       Help = 'host:port of the lobby for Local Wireless rooms (lobby mode).' }
     @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_join'; Label = 'Room code to join'; Kind = 'text'; Def = ''
        Help = 'The ROOM CODE your friend got as host (for join mode), like XXXXX-XXXXX.' }
-    @{ Page = 'Online'; F = 'G'; S = ''; K = 'player_name'; Label = 'Your name'; Kind = 'text'; Def = ''
-       Help = 'The name the other players see. Empty = your Windows user name.' }
-    @{ Page = 'Online'; F = 'G'; S = ''; K = 'rollback'; Label = 'Rollback netcode (experimental)'; Kind = 'choice'; Values = $onoff; Def = 'on'
-       Help = 'Smooth fights at high ping: a late input rolls the game back a few frames instead of slowing both players. Both players need it on and the same game version. off: for the next start only, then it is on again.' }
     @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_upnp'; Label = 'Open the router port (UPnP)'; Kind = 'choice'; Values = @('on', 'off'); Def = 'on'
        Help = 'For host mode: asks your router to let the other player in (UDP 39500). If it fails, forward that port by hand or use the lobby.' }
     @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_direct'; Label = 'Direct connections'; Kind = 'choice'; Values = @('on', 'off'); Def = 'on'
@@ -266,8 +271,11 @@ With the game closed: the saves are in the Saves folder (button on the Home page
 - Set Input latency to low (or lowest on a PC that holds 60 fps).
 - In the game: Smash > rules (stock, time, items off, hazards off) and pick a stage. Save your ruleset there.
 
-# 7. Online (experimental)
-Online page: lobby (default), LAN, host a room or join with a code. Then in the game use Local Wireless: one player Create Room, the others Rooms List. Both players need the same game version and the same mods. There is no encryption: play with people you know.
+# 7. Online
+- In the game open Online > Battle Arenas: make an arena or join one. It runs on the project's server, with rollback netcode.
+- Set your name on the Online page: it is the name the others see and your name in the ranking.
+- Every online 1-on-1 game counts for your rank. The first 10 games are placement; then the Home page shows your rank, your rating and your place. The ranking page (Home page, Ranking page) has the whole table.
+- Both players need the same game version and the same mods.
 '@
 $trouble = @'
 # The game does not start: "ssbu_game_eh_o1.dll is missing"
@@ -483,7 +491,7 @@ $navButtons = @{}
 $pageOrder = @(
     @('Home', 'Home'), @('Display', 'Display'), @('Graphics', 'Graphics'), @('Audio', 'Audio && Language'), @('Competitive', 'Competitive'),
     @('Online', 'Online'), @('Controls', 'Controls'), @('Keyboard', 'Keyboard'), @('Saves', 'Saves'), @('Folders', 'Folders'), @('Guide', 'Setup guide'), @('Trouble', 'Troubleshooting'), @('About', 'About'))
-$titles = @{ Home = 'Home'; Display = 'Display'; Graphics = 'Graphics'; Audio = 'Audio & Language'; Competitive = 'Competitive'; Online = 'Online (experimental)'
+$titles = @{ Home = 'Home'; Display = 'Display'; Graphics = 'Graphics'; Audio = 'Audio & Language'; Competitive = 'Competitive'; Online = 'Online'
     Controls = 'Controllers'; Keyboard = 'Keyboard keys'; Saves = 'Saves'; Folders = 'Folders'; Guide = 'Setup guide'; Trouble = 'Troubleshooting'; About = 'About' }
 # Segoe MDL2 Assets glyphs: Home, TVMonitor, Color, Volume, Flag, Globe, Game, KeyboardClassic, Save, Folder, Help, Repair, Info
 $navGlyph = @{ Home = 0xE80F; Display = 0xE7F4; Graphics = 0xE790; Audio = 0xE767; Competitive = 0xE7C1; Online = 0xE774; Controls = 0xE7FC; Keyboard = 0xE765
@@ -493,7 +501,7 @@ $intros = @{
     Graphics = 'Picture quality and shaders. Used at the next start of the game. On a weak or integrated GPU start with the profile low.'
     Audio = 'Sound volume and the language of the game. Used at the next start.'
     Competitive = 'For players who want to go straight into competitive play. Used at the next start.'
-    Online = 'Play over the game''s own Local Wireless mode across a network. Both players need the same game version and the same mods. No encryption: play with people you know. Used at the next start.'
+    Online = 'Play online on the project''s server: in the game open Online > Battle Arenas. Every online 1-on-1 game counts for your rank (shown on the Home page and on the ranking page). Both players need the same game version and the same mods. Used at the next start.'
     Controls = 'Controllers through SDL (Xbox, PlayStation, Switch, GameCube adapter, ...). Saved to controllers.ini and used within a second, also while the game runs. Every button of every controller can be remapped in the game''s F1 menu (Controls).'
     Keyboard = 'Which PC key is which Switch button for the keyboard player. Saved to controllers.ini, used within a second.'
     Saves = 'Back up and restore your save, or bring in a save from your Switch or an emulator. Close the game first: restoring or importing replaces the save the game uses (your current one is backed up before).'
@@ -587,6 +595,32 @@ $script:loading = $false
 $kh = New-Label $keyHelp $null $cDim; $kh.MaximumSize = New-Object System.Drawing.Size((S 580), 0); $kh.Margin = New-Object System.Windows.Forms.Padding(0, (S 10), 0, 0)
 [void]$pages['Keyboard'].Controls.Add($kh)
 
+# --- (2026-12-01) Online page: the ranking first, the Local Wireless rooms under a heading of their own (advanced)
+function Get-ArenaServer {
+    $s = Get-IniValue $script:files.G '' 'online_menu_server' '160.34.219.118'
+    if ($s -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $s = '160.34.219.118' }
+    return $s
+}
+function Open-Ranking { Start-Process ("http://$(Get-ArenaServer):8080/ladder") }
+$onPg = $pages['Online']
+$rkCard = New-Card
+[void]$rkCard.Controls.Add((New-Label 'Ranks and the ranking page' $fontH2))
+$rkText = New-Label 'Hierro, Bronce, Plata, Oro, Platino and Diamante (each III, II, I), Maestro and Gran Maestro; the season''s #1 is Leyenda. Your rank shows on the Home page, in the game (F1 > Online, and next to your name in the fight) and on the ranking page with every player and game.' $null $cDim
+$rkText.MaximumSize = New-Object System.Drawing.Size((S 620), 0); [void]$rkCard.Controls.Add($rkText)
+$rkBtn = New-Button 'Open the ranking page' 210 -Primary; $rkBtn.Add_Click({ Open-Ranking }); [void]$rkCard.Controls.Add($rkBtn)
+[void]$onPg.Controls.Add($rkCard); $onPg.Controls.SetChildIndex($rkCard, 2)      # after the title and the introduction
+$lwHead = New-Label 'Local Wireless rooms (advanced)' $fontH2
+$lwHead.Margin = New-Object System.Windows.Forms.Padding(0, (S 18), 0, (S 2))
+$lwText = New-Label 'Only for the game''s Local Wireless menu (Create Room / Rooms List) over the internet. Battle Arenas do not need any of this.' $null $cDim
+$lwText.MaximumSize = New-Object System.Drawing.Size((S 660), 0); $lwText.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, (S 10))
+foreach ($c in $controls) {
+    if ($c.Def.K -eq 'online_mode') {
+        $at = $onPg.Controls.GetChildIndex($c.Ctl.Parent)
+        [void]$onPg.Controls.Add($lwHead); [void]$onPg.Controls.Add($lwText)
+        $onPg.Controls.SetChildIndex($lwHead, $at); $onPg.Controls.SetChildIndex($lwText, $at + 1)
+    }
+}
+
 function Get-ControlValue($c) { return ([string]$c.Ctl.Text).Trim() }
 function Save-Settings {
     $bad = @()
@@ -627,21 +661,142 @@ $bannerFile = Join-Path $repo 'media\og-image.png'      # the project's own bann
 if (Test-Path -LiteralPath $bannerFile) {
     try {
         $src = [System.Drawing.Image]::FromFile($bannerFile)
-        $bw = (S 680); $bh = [int]($bw * 0.36)
+        $bw = (S 680); $bh = [int]($bw * 0.24)      # (2026-12-01: a lower band, the player card sits under it)
         $crop = New-Object System.Drawing.Bitmap($bw, $bh)
         $g = [System.Drawing.Graphics]::FromImage($crop); $g.InterpolationMode = 'HighQualityBicubic'
-        $sh = [int]($src.Width * 0.36)
-        $g.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, $bw, $bh)), (New-Object System.Drawing.Rectangle(0, [int](($src.Height - $sh) * 0.35), $src.Width, $sh)), 'Pixel')
+        $sh = [int]($src.Width * 0.24)
+        $g.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, $bw, $bh)), (New-Object System.Drawing.Rectangle(0, [int](($src.Height - $sh) * 0.38), $src.Width, $sh)), 'Pixel')
         $g.Dispose(); $src.Dispose()
         $banner = New-Object System.Windows.Forms.PictureBox
         $banner.Image = $crop; $banner.Size = $crop.Size; $banner.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, (S 14))
         [void]$homePg.Controls.Add($banner); $homePg.Controls.SetChildIndex($banner, 0)
     } catch {}
 }
-$homeSub = New-Label 'Super Smash Bros. Ultimate as a native PC program: your own game, built on your PC.' $null $cDim
-$homeSub.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, (S 16)); [void]$homePg.Controls.Add($homeSub)
+# (2026-12-01) the player card (name, rank emblem, rank, rating, place; from the public ranking table) and a big Play
+$hero = New-Object System.Windows.Forms.TableLayoutPanel
+$hero.ColumnCount = 2; $hero.RowCount = 1; $hero.AutoSize = $true; $hero.BackColor = $cBg; $hero.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, (S 10))
+[void]$hero.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', (S 420))))
+[void]$hero.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', (S 260))))
+$prof = New-Object System.Windows.Forms.Panel
+$prof.Size = New-Object System.Drawing.Size((S 410), (S 156)); $prof.BackColor = $cCard; $prof.Margin = New-Object System.Windows.Forms.Padding(0, 0, (S 10), 0)
+$profStrip = New-Object System.Windows.Forms.Panel; $profStrip.Dock = 'Left'; $profStrip.Width = (S 5); $profStrip.BackColor = $cBorder
+$profPic = New-Object System.Windows.Forms.PictureBox
+$profPic.Size = New-Object System.Drawing.Size((S 96), (S 96)); $profPic.Location = New-Object System.Drawing.Point((S 20), (S 30)); $profPic.SizeMode = 'CenterImage'; $profPic.BackColor = $cCard
+$profName = New-Label '' (New-Object System.Drawing.Font('Segoe UI Semibold', 15)) $cFg
+$profName.AutoSize = $false; $profName.AutoEllipsis = $true; $profName.Size = New-Object System.Drawing.Size((S 270), (S 34)); $profName.Location = New-Object System.Drawing.Point((S 130), (S 18))
+$profRank = New-Label '' (New-Object System.Drawing.Font('Segoe UI Semibold', 12)) $cDim
+$profRank.AutoSize = $false; $profRank.Size = New-Object System.Drawing.Size((S 270), (S 26)); $profRank.Location = New-Object System.Drawing.Point((S 131), (S 54))
+$profInfo = New-Label '' $null $cDim
+$profInfo.AutoSize = $false; $profInfo.Size = New-Object System.Drawing.Size((S 270), (S 40)); $profInfo.Location = New-Object System.Drawing.Point((S 131), (S 82))
+$profLink = New-Object System.Windows.Forms.LinkLabel
+$profLink.Text = 'Ranking page'; $profLink.AutoSize = $true; $profLink.Location = New-Object System.Drawing.Point((S 131), (S 124)); $profLink.BackColor = $cCard
+$profLink.LinkColor = $cAccentHi; $profLink.ActiveLinkColor = $cAccent; $profLink.VisitedLinkColor = $cAccentHi; $profLink.LinkBehavior = 'HoverUnderline'
+$profLink.Add_LinkClicked({ Open-Ranking })
+$profLink2 = New-Object System.Windows.Forms.LinkLabel
+$profLink2.Text = 'Refresh'; $profLink2.AutoSize = $true; $profLink2.Location = New-Object System.Drawing.Point((S 240), (S 124)); $profLink2.BackColor = $cCard
+$profLink2.LinkColor = $cDim; $profLink2.ActiveLinkColor = $cFg; $profLink2.VisitedLinkColor = $cDim; $profLink2.LinkBehavior = 'HoverUnderline'
+$profLink2.Add_LinkClicked({ Start-RankFetch })
+foreach ($c in @($profName, $profRank, $profInfo, $profLink, $profLink2, $profPic)) { $c.BackColor = $cCard; $prof.Controls.Add($c) }
+$prof.Controls.Add($profStrip)
+$playCard = New-Object System.Windows.Forms.Panel
+$playCard.Size = New-Object System.Drawing.Size((S 260), (S 156)); $playCard.BackColor = $cCard; $playCard.Margin = New-Object System.Windows.Forms.Padding(0)
+$bigPlay = New-Button 'PLAY' 220 (New-Object System.Drawing.Font('Segoe UI Semibold', 20)) -Primary
+$bigPlay.Height = (S 70); $bigPlay.Location = New-Object System.Drawing.Point((S 20), (S 22)); $bigPlay.Add_Click({ $btnPlay.PerformClick() })
+$playNote = New-Label '' $fontSmall $cDim
+$playNote.AutoSize = $false; $playNote.Size = New-Object System.Drawing.Size((S 224), (S 44)); $playNote.Location = New-Object System.Drawing.Point((S 20), (S 102)); $playNote.BackColor = $cCard
+$playCard.Controls.Add($bigPlay); $playCard.Controls.Add($playNote)
+$hero.Controls.Add($prof, 0, 0); $hero.Controls.Add($playCard, 1, 0)
+[void]$homePg.Controls.Add($hero)
+
+# the rank: codes as tools/net/ladder.py (2..19 Hierro III .. Diamante I, 20 Maestro, 21 Gran Maestro, 22 Leyenda), the
+# pictures of media/ranks (the game and /ladder use the same ones), a colour per rank (light on dark, darker on light)
+$rankMetal = @('Hierro', 'Bronce', 'Plata', 'Oro', 'Platino', 'Diamante')
+$rankFileM = @('iron', 'bronze', 'silver', 'gold', 'platinum', 'diamond')
+$rankHex = if ($dark) { @('9aa0a8', 'd08a52', 'dfe5ec', 'f5cf55', '7fe0d3', '9cc0ff', 'b386ff', 'd98cff', 'ffe38f') } else { @('5c6168', '9a5a2c', '6f7a86', 'a87a00', '1f8a7d', '2f5fc4', '6d28d9', '8a2fb0', 'a8811a') }
+function Get-RankInfo([int]$code) {      # @(name, picture file, colour) or $null
+    if ($code -ge 2 -and $code -le 19) { $i = $code - 2; $m = [Math]::Floor($i / 3); $d = $i % 3
+        return @(("{0} {1}" -f $rankMetal[$m], @('III', 'II', 'I')[$d]), ("{0}-{1}" -f $rankFileM[$m], @('iii', 'ii', 'i')[$d]), $rankHex[$m]) }
+    if ($code -eq 20) { return @('Maestro', 'master', $rankHex[6]) }
+    if ($code -eq 21) { return @('Gran Maestro', 'grandmaster', $rankHex[7]) }
+    if ($code -eq 22) { return @('Leyenda', 'legend', $rankHex[8]) }
+    return $null
+}
+function HexColor([string]$h) { return [System.Drawing.Color]::FromArgb([Convert]::ToInt32($h.Substring(0, 2), 16), [Convert]::ToInt32($h.Substring(2, 2), 16), [Convert]::ToInt32($h.Substring(4, 2), 16)) }
+function Get-EmblemImage([string]$file) {      # the picture made small with a good filter (a PictureBox's own zoom is rough)
+    $bm = New-Object System.Drawing.Bitmap((S 96), (S 96))
+    $g = [System.Drawing.Graphics]::FromImage($bm); $g.InterpolationMode = 'HighQualityBicubic'; $g.SmoothingMode = 'AntiAlias'; $g.PixelOffsetMode = 'HighQuality'
+    $path = Join-Path $repo "media\ranks\$file.png"
+    if ($file -and (Test-Path -LiteralPath $path)) {
+        try { $src = [System.Drawing.Image]::FromFile($path); $g.DrawImage($src, 0, 0, (S 96), (S 96)); $src.Dispose() } catch {}
+    } else {                                   # placement / unknown: a dashed shield with "?"
+        $pen = New-Object System.Drawing.Pen($cDim, [float](S 3)); $pen.DashStyle = 'Dash'
+        $w = [float](S 96)
+        $pts = @((New-Object System.Drawing.PointF(($w * 0.18), ($w * 0.12))), (New-Object System.Drawing.PointF(($w * 0.82), ($w * 0.12))), (New-Object System.Drawing.PointF(($w * 0.82), ($w * 0.5))),
+                 (New-Object System.Drawing.PointF(($w * 0.5), ($w * 0.9))), (New-Object System.Drawing.PointF(($w * 0.18), ($w * 0.5))))
+        $g.DrawPolygon($pen, [System.Drawing.PointF[]]$pts); $pen.Dispose()
+        $f = New-Object System.Drawing.Font('Segoe UI Semibold', 22); $br = New-Object System.Drawing.SolidBrush($cDim)
+        $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
+        $g.DrawString('?', $f, $br, (New-Object System.Drawing.RectangleF(0, (-$w * 0.04), $w, $w)), $sf); $f.Dispose(); $br.Dispose()
+    }
+    $g.Dispose()
+    return $bm
+}
+function Set-RankCard([string]$state, $row = $null, [int]$place = 0) {
+    $name = $script:rankFor
+    $profName.Text = $(if ($name) { $name } else { 'No name yet' })
+    $file = ''; $col = $cBorder; $rk = ''; $info = ''
+    switch ($state) {
+        'loading' { $rk = 'Rank'; $info = 'Looking up your rank on the server...' }
+        'noname' { $rk = 'No rank'; $info = 'Set your name on the Online page: your rank is found by it.' }
+        'offline' { $rk = 'Rank'; $info = 'The ranking server did not answer. Refresh to try again.' }
+        'unranked' { $rk = 'No ranked games yet'; $info = 'Every online 1-on-1 game counts (Online > Battle Arenas). The first 10 are placement.' }
+        'ok' {
+            $ri = Get-RankInfo ([int]$row.rank)
+            if ($ri -and [int]$row.rank -ge 2) {
+                $rk = $ri[0]; $file = $ri[1]; $col = HexColor $ri[2]
+                $info = "Rating $($row.rating)  -  #$place  -  $($row.wins) W  $($row.losses) L"
+            } else {
+                $n = [Math]::Min([int]$row.placed, [int]$row.placement)
+                $rk = "Placement $n of $($row.placement)"
+                $info = "$([int]$row.placement - $n) more online games and your rank shows.  $($row.wins) W  $($row.losses) L"
+            }
+        }
+    }
+    $old = $profPic.Image; $profPic.Image = Get-EmblemImage $file; if ($old) { $old.Dispose() }
+    $profRank.Text = $rk; $profRank.ForeColor = $(if ($file) { $col } else { $cDim }); $profStrip.BackColor = $col; $profInfo.Text = $info
+}
+Add-Type -AssemblyName System.Net.Http
+$script:rankTask = $null; $script:rankFor = ''; $script:rankAt = [DateTime]::MinValue
+$rankTimer = New-Object System.Windows.Forms.Timer; $rankTimer.Interval = 150
+$rankTimer.Add_Tick({      # the request runs on the network's own threads; this window only looks at it here, on its own thread
+    $t = $script:rankTask
+    if (-not $t -or -not $t.IsCompleted) { return }
+    $rankTimer.Stop(); $script:rankTask = $null
+    if ($t.Status -ne 'RanToCompletion') { Set-RankCard 'offline'; return }
+    try {
+        $rows = ConvertFrom-Json $t.Result      # (PowerShell 5.1: a JSON array comes back as one array; foreach walks it)
+        $place = 0; $me = $null
+        foreach ($r in $rows) {
+            if ([int]$r.rank -ge 2) { $place++ }
+            if ([string]$r.name -ieq $script:rankFor) { $me = $r; $mePlace = $place; break }
+        }
+        if ($me) { Set-RankCard 'ok' $me $mePlace } else { Set-RankCard 'unranked' }
+    } catch { Set-RankCard 'offline' }
+})
+function Start-RankFetch {
+    $script:rankFor = (Get-IniValue (Read-IniLines $P.Graphics) '' 'player_name' '').Trim()
+    $script:rankAt = Get-Date
+    if (-not $script:rankFor) { Set-RankCard 'noname'; return }
+    Set-RankCard 'loading'
+    try {
+        if (-not $script:http) { $script:http = New-Object System.Net.Http.HttpClient; $script:http.Timeout = [TimeSpan]::FromSeconds(5) }
+        $script:rankTask = $script:http.GetStringAsync("http://$(Get-ArenaServer):8080/ladder.json")
+        $rankTimer.Start()
+    } catch { Set-RankCard 'offline' }
+}
+
 $statusCard = New-Card
-[void]$statusCard.Controls.Add((New-Label 'Status' $fontH2))
+[void]$statusCard.Controls.Add((New-Label 'Ready to play' $fontH2))
 $statusBox = New-Object System.Windows.Forms.TableLayoutPanel
 $statusBox.ColumnCount = 2; $statusBox.AutoSize = $true; $statusBox.BackColor = $cCard; $statusBox.Margin = New-Object System.Windows.Forms.Padding(0, (S 6), 0, 0)
 [void]$statusBox.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', (S 30))))
@@ -707,9 +862,16 @@ function Update-Home {
     Add-Status $(if ($dlc) { 'ok' } else { 'warn' }) $(if ($dlc) { "$dlc downloadable contents listed." } else { 'No DLC listed (optional: put your DLC .nsp files next to the game and run the installer).' })
     $ua = Get-IniValue $script:files.G '' 'unlock_all' 'off'
     Add-Status $(if ($ua -eq 'on') { 'ok' } else { 'warn' }) $(if ($ua -eq 'on') { 'Every fighter and stage is unlocked (Competitive page).' } else { 'Fighters and stages unlock as in the game. Competitive page: Unlock fighters and stages.' })
-    if (Get-Process -Name 'ssbu_native' -ErrorAction SilentlyContinue) { Add-Status 'warn' 'The game is running now. Game settings saved here are used at its next start.' }
+    $running = [bool](Get-Process -Name 'ssbu_native' -ErrorAction SilentlyContinue)
+    if ($running) { Add-Status 'warn' 'The game is running now. Game settings saved here are used at its next start.' }
     $statusBox.ResumeLayout()
-    $btnPlay.Enabled = $installed
+    $btnPlay.Enabled = $installed; $bigPlay.Enabled = $installed
+    $om = (Get-IniValue $script:files.G '' 'online_menu' 'on') -ne 'off'
+    $playNote.Text = $(if (-not $installed) { 'Install the game first (Install / repair / update below).' }
+                       elseif ($running) { 'The game is running already.' }
+                       elseif ($om) { "Online: Battle Arenas on $(Get-ArenaServer). In the game: Online > Battle Arenas." }
+                       else { 'Online: Battle Arenas are off (Online page).' })
+    if (((Get-Date) - $script:rankAt).TotalSeconds -gt 60 -and -not $script:rankTask) { Start-RankFetch }
 }
 
 # --- Controls page: the controller test
@@ -1132,7 +1294,7 @@ if ($TestMove) { $form.Add_Shown({ Show-Page 'Folders'; Move-Install; $tt = New-
 if (-not $pages.Contains($Page)) { $Page = 'Home' }
 Show-Page $Page
 if ($Shot) {      # test only: a picture of every page, then close
-    $shotT = New-Object System.Windows.Forms.Timer; $shotT.Interval = 1500
+    $shotT = New-Object System.Windows.Forms.Timer; $shotT.Interval = 3000
     $shotT.Add_Tick({
         $shotT.Stop()
         if (-not (Test-Path -LiteralPath $Shot)) { New-Item -ItemType Directory -Force -Path $Shot | Out-Null }
@@ -1141,6 +1303,13 @@ if ($Shot) {      # test only: a picture of every page, then close
             $bm = New-Object System.Drawing.Bitmap($form.Width, $form.Height)
             $form.DrawToBitmap($bm, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
             $bm.Save((Join-Path $Shot "$k.png"), [System.Drawing.Imaging.ImageFormat]::Png); $bm.Dispose()
+            $pg = $pages[$k].Parent      # a page taller than the window: a second picture scrolled to its end
+            if ($pg.DisplayRectangle.Height -gt $pg.ClientSize.Height) {
+                $pg.AutoScrollPosition = New-Object System.Drawing.Point(0, $pg.DisplayRectangle.Height); $form.Refresh()
+                $bm = New-Object System.Drawing.Bitmap($form.Width, $form.Height)
+                $form.DrawToBitmap($bm, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
+                $bm.Save((Join-Path $Shot "$k-end.png"), [System.Drawing.Imaging.ImageFormat]::Png); $bm.Dispose()
+            }
         }
         $form.Close()
     })
