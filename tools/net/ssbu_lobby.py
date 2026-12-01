@@ -2304,7 +2304,7 @@ def status_json(lobby, started, now):
 
 
 LADDER_PAGE = """<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SSBU ranking</title>
 <style>
 :root { --bg: #f4f3ef; --fg: #1b1a17; --muted: #6d6a62; --line: #e2dfd6; --card: #ffffff; --card2: #faf9f6; --accent: #d9480f; --accent2: #f59f00;
@@ -2380,49 +2380,107 @@ button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; b
 th { color: var(--muted); font-weight: 600; font-size: 13px; }
 #admin { margin-top: 30px; } #admin .card { margin-bottom: 10px; }
 .msg { font-size: 14px; } .msg.err { color: var(--loss); } .msg.ok { color: var(--win); }
+.hero { position: relative; }
+.lang { position: absolute; top: 12px; right: 16px; display: flex; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; overflow: hidden; }
+.lang button { border: 0; border-radius: 0; background: transparent; color: #fff; padding: 3px 11px; font-size: 13px; font-weight: 700; opacity: .75; }
+.lang button.on { background: rgba(255,255,255,.25); opacity: 1; }
 </style></head><body><main>
-<header class="hero"><h1>&#127942; Ranking SSBU</h1><p id="season">&nbsp;</p><div class="stats" id="hstats"></div></header>
+<header class="hero"><div class="lang" role="group" aria-label="Idioma / Language"><button data-lang="es">ES</button><button data-lang="en">EN</button></div>
+<h1>&#127942; <span data-i="title"></span></h1><p id="season">&nbsp;</p><div class="stats" id="hstats"></div></header>
 <div class="podium" id="podium"></div>
-<h2>Tabla</h2>
+<h2 data-i="table"></h2>
 <div class="list" id="t"></div>
 <section id="hist"></section>
-<h2>Últimos games</h2>
+<h2 data-i="latest"></h2>
 <div class="sets" id="gs"></div>
-<h2>Rangos</h2><div class="tiers" id="tiers"></div>
-<h2>Reglas</h2>
+<h2 data-i="ranks"></h2><div class="tiers" id="tiers"></div>
+<h2 data-i="rules"></h2>
 <div class="info">
-<details class="card"><summary>&#128214; Cómo funciona</summary><div><ul>
-<li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>
-<li>Tu rango es <b>tu PC</b>. Si reinstalas el juego o cambias de nombre, conservas tu rango.</li>
-<li>Primero juegas <b>10 games de clasificación</b> ("Sin rango 4/10"); después aparece tu rango.</li>
-<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>
-<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>
-</ul></div></details>
-<details class="card"><summary>&#129309; Juego limpio</summary><div><ul>
-<li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>
-<li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>
-<li>Un game ganado sin perder un stock y demasiado rápido queda en <b>revisión</b> (alguien se dejó ganar).</li>
-<li>Para pasar de <b>Oro</b> necesitas haberle ganado a <b>3 personas distintas</b> en la temporada; a 5 para Diamante; a 8 para Maestro; a 10 para Gran Maestro.</li>
-<li>Salir de un game a la mitad (cerrar el juego) cuenta como <b>derrota</b>.</li>
-</ul></div></details>
+<details class="card"><summary data-i="how"></summary><div><ul data-i="howList"></ul></div></details>
+<details class="card"><summary data-i="fair"></summary><div><ul data-i="fairList"></ul></div></details>
 </div>
-<div id="msw" hidden><h2>Últimos sets de la cola</h2>
+<div id="msw" hidden><h2 data-i="sets"></h2>
 <div class="sets" id="ms"></div></div>
 <section id="admin"></section>
 </main><script>
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// ---- (2026-12-01) the page's language: Spanish or English (the ES | EN switch; kept in the browser; else the browser's own)
+const TX = {
+  es: {
+    title: "Ranking SSBU", table: "Tabla", latest: "Últimos games", ranks: "Rangos", rules: "Reglas", sets: "Últimos sets de la cola",
+    how: "&#128214; Cómo funciona", fair: "&#129309; Juego limpio",
+    howList: "<li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>" +
+      "<li>Tu rango es <b>tu PC</b>. Si reinstalas el juego o cambias de nombre, conservas tu rango.</li>" +
+      "<li>Primero juegas <b>10 games de clasificación</b> (\\"Sin rango 4/10\\"); después aparece tu rango.</li>" +
+      "<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>" +
+      "<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>",
+    fairList: "<li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>" +
+      "<li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>" +
+      "<li>Un game ganado sin perder un stock y demasiado rápido queda en <b>revisión</b> (alguien se dejó ganar).</li>" +
+      "<li>Para pasar de <b>Oro</b> necesitas haberle ganado a <b>3 personas distintas</b> en la temporada; a 5 para Diamante; a 8 para Maestro; a 10 para Gran Maestro.</li>" +
+      "<li>Salir de un game a la mitad (cerrar el juego) cuenta como <b>derrota</b>.</li>",
+    placementGames: n => "clasificación: " + n + " games", players: "jugadores", ranked: "con rango", games: "games",
+    placement: "Clasificación", nobody: "Nadie todavía.", noGames: "Todavía no hay games esta temporada.", noSets: "Todavía no hay sets.",
+    before: "Antes", winPct: "% de victorias", W: "G", L: "P", won: "Ganó", lost: "Perdió", noRanked: "Todavía no jugó games de ranking.",
+    under: n => "menos de " + n, orMore: n => n + " o más", top: "el #1 de la temporada (Diamante o más)", locale: "es",
+    metals: ["Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante"], master: "Maestro", grand: "Gran Maestro", legend: "Leyenda", unranked: "Sin rango",
+    why: ["", "misma red: no suma", "límite del día contra este rival", "en revisión", "no contó (los dos juegos no coincidieron)", "empate",
+          "rival sin cuenta", "el rival se salió", "te saliste", "vale menos (muchos games seguidos contra este rival)", "anulado"],
+    st: {ok: "", left: "", draw: "empate", disputed: "no contó", unrated: "no suma", review: "en revisión", void: "anulado"},
+    done: "Hecho.", adminKey: "La clave de admin del servidor. No se envía: el navegador solo firma una prueba.", enter: "Entrar",
+    reviewT: "Games en revisión y que no sumaron", game: "Game", state: "Estado", count: "Contar", reject: "Rechazar", nothing: "Nada pendiente.",
+    mergeT: "Unir cuentas", mergeD: "(la segunda pasa a ser parte de la primera; se queda el rating de la primera)", merge: "Unir",
+    voidT: "Anular un game ya contado", gameNo: "# del game", voidB: "Anular", account: "Cuenta", ban: "Banear", unban: "Quitar ban", logout: "salir"
+  },
+  en: {
+    title: "SSBU Ranking", table: "Table", latest: "Latest games", ranks: "Ranks", rules: "Rules", sets: "Latest queue sets",
+    how: "&#128214; How it works", fair: "&#129309; Fair play",
+    howList: "<li><b>Every online 1-on-1 game counts</b>: Battle Arenas, Smash online, the ladder queue and tournaments. Nothing to turn on: just play.</li>" +
+      "<li>Your rank belongs to <b>your PC</b>. A reinstalled game or a new name keeps it.</li>" +
+      "<li>You first play <b>10 placement games</b> (\\"Unranked 4/10\\"); then your rank shows.</li>" +
+      "<li>Winning raises your rating and losing lowers it. Beating a stronger player gives more points.</li>" +
+      "<li>You drop a division only a little under its line: one bad game does not drop you.</li>",
+    fairList: "<li>After <b>10 games in a row against the same person</b> in a day, each game is worth a little less. Play several people to climb faster.</li>" +
+      "<li>Two players in <b>the same house / the same network</b> earn nothing from each other.</li>" +
+      "<li>A game won without losing a stock and too fast waits for <b>review</b> (someone let the other win).</li>" +
+      "<li>To go above <b>Gold</b> you need wins against <b>3 different people</b> this season; 5 for Diamond; 8 for Master; 10 for Grandmaster.</li>" +
+      "<li>Leaving a game halfway (closing the game) counts as a <b>loss</b>.</li>",
+    placementGames: n => "placement: " + n + " games", players: "players", ranked: "ranked", games: "games",
+    placement: "Placement", nobody: "Nobody yet.", noGames: "No games this season yet.", noSets: "No sets yet.",
+    before: "Formerly", winPct: "% wins", W: "W", L: "L", won: "Won", lost: "Lost", noRanked: "No ranked games yet.",
+    under: n => "under " + n, orMore: n => n + " or more", top: "the season's #1 (Diamond or above)", locale: "en",
+    metals: ["Iron", "Bronze", "Silver", "Gold", "Platinum", "Diamond"], master: "Master", grand: "Grandmaster", legend: "Legend", unranked: "Unranked",
+    why: ["", "same network: no points", "the day's limit against this opponent", "under review", "not counted (the two games did not agree)", "draw",
+          "opponent has no account", "the opponent left", "you left", "worth less (many games in a row against this opponent)", "voided"],
+    st: {ok: "", left: "", draw: "draw", disputed: "not counted", unrated: "no points", review: "under review", void: "voided"},
+    done: "Done.", adminKey: "The server's admin key. It is not sent: the browser only signs a proof.", enter: "Log in",
+    reviewT: "Games under review and games that did not count", game: "Game", state: "State", count: "Count", reject: "Reject", nothing: "Nothing pending.",
+    mergeT: "Merge accounts", mergeD: "(the second becomes part of the first; the first one's rating stays)", merge: "Merge",
+    voidT: "Void a counted game", gameNo: "game #", voidB: "Void", account: "Account", ban: "Ban", unban: "Unban", logout: "log out"
+  }
+};
+let LANG = "";
+try { LANG = localStorage.getItem("ssbu_lang") || ""; } catch (e) {}
+if (!TX[LANG]) LANG = /^es\\b/i.test(navigator.language || "") ? "es" : "en";
+const T = TX[LANG];
+document.documentElement.lang = LANG;
+document.title = T.title;
+document.querySelectorAll("[data-i]").forEach(x => { x.innerHTML = T[x.dataset.i]; });
+document.querySelectorAll(".lang button").forEach(b => {
+  b.classList.toggle("on", b.dataset.lang === LANG);
+  b.onclick = () => { if (b.dataset.lang === LANG) return; try { localStorage.setItem("ssbu_lang", b.dataset.lang); } catch (e) {} location.reload(); };
+});
 // ---- the emblems: the rank's picture (/ranks/<name>.png: media/ranks, the same pictures as the game's F1 menu); a dashed
 // outline with "?" during placement
-const METAL = [["Hierro", "#6b6f76", "iron"], ["Bronce", "#9a5a2c", "bronze"], ["Plata", "#8d98a5", "silver"], ["Oro", "#b8860b", "gold"],
-               ["Platino", "#2a9d8f", "platinum"], ["Diamante", "#3b6fd8", "diamond"]];
+const METAL = [["#6b6f76", "iron"], ["#9a5a2c", "bronze"], ["#8d98a5", "silver"], ["#b8860b", "gold"], ["#2a9d8f", "platinum"], ["#3b6fd8", "diamond"]];
 function rankName(c) {
-  if (c === 22) return "Leyenda"; if (c === 21) return "Gran Maestro"; if (c === 20) return "Maestro"; if (c === 1) return "Sin rango";
-  if (c >= 2 && c <= 19) { const i = c - 2; return METAL[Math.floor(i / 3)][0] + " " + ["III", "II", "I"][i % 3]; }
+  if (c === 22) return T.legend; if (c === 21) return T.grand; if (c === 20) return T.master; if (c === 1) return T.unranked;
+  if (c >= 2 && c <= 19) { const i = c - 2; return T.metals[Math.floor(i / 3)] + " " + ["III", "II", "I"][i % 3]; }
   return "";
 }
 function rankFile(c) {
   if (c === 22) return "legend"; if (c === 21) return "grandmaster"; if (c === 20) return "master";
-  if (c >= 2 && c <= 19) { const i = c - 2; return METAL[Math.floor(i / 3)][2] + "-" + ["iii", "ii", "i"][i % 3]; }
+  if (c >= 2 && c <= 19) { const i = c - 2; return METAL[Math.floor(i / 3)][1] + "-" + ["iii", "ii", "i"][i % 3]; }
   return "";
 }
 function emblem(c, s) {
@@ -2445,33 +2503,31 @@ function fi(c) {
   let h = 0; for (const ch of c.name) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return "<span class=fi style='background:hsl(" + h + " 55% 42%)' title='" + esc(c.name) + "'>" + esc(ini) + "</span>";
 }
-const when = t => t ? new Date(t * 1000).toLocaleString("es", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
-const WHY = ["", "misma red: no suma", "límite del día contra este rival", "en revisión", "no contó (los dos juegos no coincidieron)", "empate",
-             "rival sin cuenta", "el rival se salió", "te saliste", "vale menos (muchos games seguidos contra este rival)", "anulado"];
-const ST = {ok: "", left: "", draw: "empate", disputed: "no contó", unrated: "no suma", review: "en revisión", void: "anulado"};
+const when = t => t ? new Date(t * 1000).toLocaleString(T.locale, {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
+const WHY = T.why, ST = T.st;
 function rankColor(c) {
   if (c === 22) return "#d4a72c"; if (c === 21) return "#9c36b5"; if (c === 20) return "#7048e8";
-  if (c >= 2 && c <= 19) return METAL[Math.floor((c - 2) / 3)][1];
+  if (c >= 2 && c <= 19) return METAL[Math.floor((c - 2) / 3)][0];
   return "";
 }
 async function show(name) {
   const r = await fetch("player/" + encodeURIComponent(name) + ".json"); if (!r.ok) return;
   const h = await r.json(), el = document.getElementById("hist");
   const n = h.wins + h.losses, pct = n ? Math.round(100 * h.wins / n) : 0;
-  const former = h.former_names && h.former_names.length ? "<span class=chip>Antes: " + h.former_names.map(esc).join(", ") + "</span>" : "";
-  const seasons = (h.seasons || []).map(s => "<span class=chip>" + esc(s.season) + " " + emblem(s.rank, 16) + " " + esc(s.rank_name) + " (#" + s.place + ")</span>").join("");
+  const former = h.former_names && h.former_names.length ? "<span class=chip>" + T.before + ": " + h.former_names.map(esc).join(", ") + "</span>" : "";
+  const seasons = (h.seasons || []).map(s => "<span class=chip>" + esc(s.season) + " " + emblem(s.rank, 16) + " " + esc(rankName(s.rank)) + " (#" + s.place + ")</span>").join("");
   const rc = rankColor(h.rank);
-  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class='card prof' style='--rc:" + (rc || "var(--accent)") + "'>" + emblem(h.rank, 76) + "<div><div class=big>" + esc(h.rank_name || "Sin rango") +
-    "</div><div class=chips><span class=chip>Rating <b>" + h.rating + "</b></span><span class=chip><b class=w>" + h.wins + "</b> G &middot; <b class=l>" + h.losses + "</b> P</span>" +
-    (n ? "<span class=chip>" + pct + "% de victorias</span>" : "") + former + seasons + "</div></div></div>" +
+  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class='card prof' style='--rc:" + (rc || "var(--accent)") + "'>" + emblem(h.rank, 76) + "<div><div class=big>" + esc(rankName(h.rank) || T.unranked) +
+    "</div><div class=chips><span class=chip>Rating <b>" + h.rating + "</b></span><span class=chip><b class=w>" + h.wins + "</b> " + T.W + " &middot; <b class=l>" + h.losses + "</b> " + T.L + "</span>" +
+    (n ? "<span class=chip>" + pct + T.winPct + "</span>" : "") + former + seasons + "</div></div></div>" +
     "<div class=games>" + (h.games.map(g => {
       const cls = g.won === true ? "gw" : g.won === false ? "gl" : "gn", rated = g.state === "ok" || g.state === "left";
       const note = esc(ST[g.state] || "") + (g.why ? " " + esc(WHY[g.why] || "") : "");
-      return "<div class='game " + cls + "'><span class=s></span><div style='min-width:0'><b>" + (g.won === true ? "Ganó" : g.won === false ? "Perdió" : "-") + "</b> vs " + esc(g.opponent) +
+      return "<div class='game " + cls + "'><span class=s></span><div style='min-width:0'><b>" + (g.won === true ? T.won : g.won === false ? T.lost : "-") + "</b> vs " + esc(g.opponent) +
         " <span class=rd>" + when(g.at) + (g.stocks && g.stocks.length ? " &middot; stocks " + g.stocks.join("-") : "") + (note.trim() ? " &middot; " + note : "") + "</span></div>" +
         "<span>" + (g.chara ? fi({key: g.chara_key, name: g.chara_name}) : "") + "</span>" +
         "<span class='d " + (rated ? (g.delta >= 0 ? "w" : "l") : "rd") + "'>" + (rated ? (g.delta >= 0 ? "+" : "") + g.delta : "") + "</span></div>";
-    }).join("") || "<div class=empty>Todavía no jugó games de ranking.</div>") + "</div>";
+    }).join("") || "<div class=empty>" + T.noRanked + "</div>") + "</div>";
   el.scrollIntoView({behavior: "smooth"});
 }
 // ---- the admin panel (the lobby's admin key: the browser signs a nonce with it; the key is never sent)
@@ -2492,28 +2548,28 @@ async function adminLogin() {
 }
 async function adminAct(action, args) {
   const r = await api("ladder/" + action, args);
-  const m = document.getElementById("amsg2"); if (m) { m.className = "msg " + (r.error ? "err" : "ok"); m.textContent = r.error || "Hecho."; }
+  const m = document.getElementById("amsg2"); if (m) { m.className = "msg " + (r.error ? "err" : "ok"); m.textContent = r.error || T.done; }
   if (!r.error) setTimeout(admin, 400);
 }
 async function admin() {
   const el = document.getElementById("admin");
   if (!tok) {
-    el.innerHTML = "<details class=card><summary><b>Admin</b></summary><p class=rd>La clave de admin del servidor. No se envía: el navegador solo firma una prueba.</p>" +
-      "<input id=akey type=password style='width:100%'> <p><button id=alb>Entrar</button></p><p class='msg err' id=amsg></p></details>";
+    el.innerHTML = "<details class=card><summary><b>Admin</b></summary><p class=rd>" + T.adminKey + "</p>" +
+      "<input id=akey type=password style='width:100%'> <p><button id=alb>" + T.enter + "</button></p><p class='msg err' id=amsg></p></details>";
     document.getElementById("alb").onclick = adminLogin; return;
   }
   const r = await api("ladder/reviews", {});
   if (r.error) { tok = ""; try { localStorage.removeItem("ssbu_ladder_admin"); } catch (e) {} return admin(); }
   const opts = r.accounts.map(a => "<option>" + esc(a) + "</option>").join("");
-  el.innerHTML = "<h2>Admin</h2><p class='msg' id=amsg2></p><div class=card><b>Games en revisión y que no sumaron</b><div class=wrap><table><thead><tr><th>#</th><th>Game</th><th>Estado</th><th></th></tr></thead><tbody>" +
+  el.innerHTML = "<h2>Admin</h2><p class='msg' id=amsg2></p><div class=card><b>" + T.reviewT + "</b><div class=wrap><table><thead><tr><th>#</th><th>" + T.game + "</th><th>" + T.state + "</th><th></th></tr></thead><tbody>" +
     (r.games.map(g => "<tr><td>" + g.id + "</td><td>" + esc(g.players[0]) + " vs " + esc(g.players[1]) + " <span class=rd>" + when(g.at) + " &middot; stocks " + g.stocks.join("-") +
       " &middot; " + g.seconds + " s</span></td><td>" + esc(g.state) + " <span class=rd>" + esc(g.why || "") + "</span></td><td>" +
-      (g.state === "review" ? "<button data-a=approve data-i=" + g.id + ">Contar</button> <button data-a=void data-i=" + g.id + ">Rechazar</button>" : "") + "</td></tr>").join("") ||
-     "<tr><td colspan=4 class=rd>Nada pendiente.</td></tr>") + "</tbody></table></div></div>" +
-    "<div class=card><b>Unir cuentas</b> (la segunda pasa a ser parte de la primera; se queda el rating de la primera)<p><select id=mk>" + opts + "</select> &larr; <select id=mo>" + opts +
-    "</select> <button id=mb>Unir</button></p><b>Anular un game ya contado</b><p><input id=vg placeholder='# del game' size=8> <button id=vb>Anular</button></p>" +
-    "<b>Cuenta</b><p><select id=bn>" + opts + "</select> <button id=bb>Banear</button> <button id=ub>Quitar ban</button></p>" +
-    "<p><a href='#' id=alo>salir</a></p></div>";
+      (g.state === "review" ? "<button data-a=approve data-i=" + g.id + ">" + T.count + "</button> <button data-a=void data-i=" + g.id + ">" + T.reject + "</button>" : "") + "</td></tr>").join("") ||
+     "<tr><td colspan=4 class=rd>" + T.nothing + "</td></tr>") + "</tbody></table></div></div>" +
+    "<div class=card><b>" + T.mergeT + "</b> " + T.mergeD + "<p><select id=mk>" + opts + "</select> &larr; <select id=mo>" + opts +
+    "</select> <button id=mb>" + T.merge + "</button></p><b>" + T.voidT + "</b><p><input id=vg placeholder='" + T.gameNo + "' size=8> <button id=vb>" + T.voidB + "</button></p>" +
+    "<b>" + T.account + "</b><p><select id=bn>" + opts + "</select> <button id=bb>" + T.ban + "</button> <button id=ub>" + T.unban + "</button></p>" +
+    "<p><a href='#' id=alo>" + T.logout + "</a></p></div>";
   el.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => adminAct(b.dataset.a, {id: +b.dataset.i}));
   document.getElementById("mb").onclick = () => adminAct("merge", {keep: document.getElementById("mk").value, other: document.getElementById("mo").value});
   document.getElementById("vb").onclick = () => adminAct("void", {id: +document.getElementById("vg").value});
@@ -2525,15 +2581,15 @@ async function admin() {
   try { ICONS = new Set(await (await fetch("icons.json")).json()); } catch (e) {}
   try {
     const info = await (await fetch("ladder_info.json")).json();
-    document.getElementById("season").textContent = info.season + " · clasificación: " + info.placement + " games";
-    document.getElementById("tiers").innerHTML = info.tiers.map(t => "<div class=tier>" + emblem(t.code, 34) + "<div><b>" + esc(t.name) + "</b><span>" + esc(t.range) + "</span></div></div>").join("");
+    document.getElementById("season").textContent = info.season + " · " + T.placementGames(info.placement);
+    document.getElementById("tiers").innerHTML = info.tiers.map(t => "<div class=tier>" + emblem(t.code, 34) + "<div><b>" + esc(rankName(t.code)) + "</b><span>" + esc(t.top ? T.top : t.lo == null ? T.under(t.hi + 1) : t.hi == null ? T.orMore(t.lo) : t.lo + " - " + t.hi) + "</span></div></div>").join("");
   } catch (e) {}
   const rows = await (await fetch("ladder.json")).json();
   let place = 0;
   rows.forEach(p => { p.ranked = p.rank >= 2; p.place = p.ranked ? ++place : 0; });
   const games = rows.reduce((t, p) => t + p.wins + p.losses, 0) / 2;
-  document.getElementById("hstats").innerHTML = "<span class=stat><b>" + rows.length + "</b> jugadores</span><span class=stat><b>" + place +
-    "</b> con rango</span><span class=stat><b>" + Math.round(games) + "</b> games</span>";
+  document.getElementById("hstats").innerHTML = "<span class=stat><b>" + rows.length + "</b> " + T.players + "</span><span class=stat><b>" + place +
+    "</b> " + T.ranked + "</span><span class=stat><b>" + Math.round(games) + "</b> " + T.games + "</span>";
   const rec = p => { const n = p.wins + p.losses; return n ? Math.round(100 * p.wins / n) : 0; };
   const top = rows.filter(p => p.ranked).slice(0, 3);
   const pod = (p, i) => !p ? "<div></div>" : "<div class='pod" + (i === 0 ? " first" : "") + "' data-n=\\"" + esc(p.name) + "\\" style='--rc:" + rankColor(p.rank) + "'><span class=place>" + (i + 1) +
@@ -2541,14 +2597,14 @@ async function admin() {
     "</div><div class=rd>" + p.wins + "-" + p.losses + " &middot; " + rec(p) + "%</div><div class=fis>" + (p.fighters || []).map(fi).join("") + "</div></div>";
   document.getElementById("podium").innerHTML = top.length ? pod(top[1], 1) + pod(top[0], 0) + pod(top[2], 2) : "";
   document.getElementById("t").innerHTML = rows.map(p => {
-    const sub = p.ranked ? esc(rankName(p.rank)) : "Clasificación " + Math.min(p.placed, p.placement) + "/" + p.placement +
+    const sub = p.ranked ? esc(rankName(p.rank)) : T.placement + " " + Math.min(p.placed, p.placement) + "/" + p.placement +
       "<div class=prog><i style='width:" + Math.round(100 * Math.min(p.placed, p.placement) / p.placement) + "%'></i></div>";
     return "<div class=row data-n=\\"" + esc(p.name) + "\\" style='--rc:" + (rankColor(p.rank) || "var(--line)") + "'><span class=pl>" + (p.ranked ? p.place : "&ndash;") + "</span>" +
       emblem(p.ranked ? p.rank : 1, 40) + "<div class=who><b>" + esc(p.name) + "</b><span>" + sub + "</span></div>" +
       "<span class='fis fisc'>" + (p.fighters || []).map(fi).join("") + "</span>" +
       "<div class=num><b>" + (p.ranked ? p.rating : "&ndash;") + "</b><span><span class=w>" + p.wins + "</span>-<span class=l>" + p.losses + "</span></span>" +
       "<div class=bar><i style='width:" + rec(p) + "%'></i></div></div></div>";
-  }).join("") || "<div class=empty>Nadie todavía.</div>";
+  }).join("") || "<div class=empty>" + T.nobody + "</div>";
   document.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); show(x.dataset.n); });
   try {
     const gs = await (await fetch("ladder_games.json")).json();
@@ -2556,7 +2612,7 @@ async function admin() {
       (g.delta ? " <span class=" + (g.delta[i] >= 0 ? "w" : "l") + ">" + (g.delta[i] >= 0 ? "+" : "") + g.delta[i] + "</span>" : "");
     document.getElementById("gs").innerHTML = gs.map(g => "<div class=set><span>" + side(g, 0) + " <span class=rd>vs</span> " + side(g, 1) +
       " <span class=rd>" + when(g.at) + (ST[g.state] ? " &middot; " + esc(ST[g.state]) : "") + "</span></span><b>" + (g.stocks || []).join(" - ") + "</b></div>").join("") ||
-      "<div class=empty>Todavía no hay games esta temporada.</div>";
+      "<div class=empty>" + T.noGames + "</div>";
   } catch (e) {}
   const ms = await (await fetch("ladder_matches.json")).json();
   document.getElementById("msw").hidden = !ms.length;
@@ -2564,7 +2620,7 @@ async function admin() {
     const w = m.winner === 1 ? 0 : 1;
     return "<a class=set href='tournament/" + m.tid + "'><span><b class=" + (w === 0 ? "w" : "") + ">" + esc(m.players[0]) + "</b> vs <b class=" + (w === 1 ? "w" : "") + ">" +
       esc(m.players[1]) + "</b> <span class=rd>" + when(m.closed) + "</span></span><b>" + m.score.join(" - ") + "</b></a>";
-  }).join("") || "<div class=empty>Todavía no hay sets.</div>";
+  }).join("") || "<div class=empty>" + T.noSets + "</div>";
   const q = location.hash.slice(1); if (q) show(decodeURIComponent(q));
   admin();
 })();
@@ -3063,11 +3119,13 @@ def start_status_server(lobby, bind, port, started):
                 return 200, json.dumps({"searching": searching, "playing": playing}).encode(), "application/json"
             if ld is not None and path == "/ladder_info.json":         # (2026-12-01) the season and the ranks' lines
                 tiers = [{"code": c, "name": ladder_mod.rank_name(c),
+                          "lo": None if c == ladder_mod.T_FIRST else round(ladder_mod.rank_floor(c)),
+                          "hi": None if c == ladder_mod.T_GRAN_MAESTRO else round(ladder_mod.rank_floor(c + 1)) - 1,
                           "range": ("%d o más" % ladder_mod.rank_floor(c)) if c == ladder_mod.T_GRAN_MAESTRO else
                                    ("menos de %d" % ladder_mod.rank_floor(c + 1)) if c == ladder_mod.T_FIRST else
                                    "%d - %d" % (ladder_mod.rank_floor(c), ladder_mod.rank_floor(c + 1) - 1)}
                          for c in range(ladder_mod.T_FIRST, ladder_mod.T_GRAN_MAESTRO + 1)]
-                tiers.append({"code": ladder_mod.T_LEYENDA, "name": "Leyenda", "range": "el #1 de la temporada (Diamante o más)"})
+                tiers.append({"code": ladder_mod.T_LEYENDA, "name": "Leyenda", "range": "el #1 de la temporada (Diamante o más)", "top": True})
                 season = ""
                 try:
                     db = sqlite3.connect(ld.path)
