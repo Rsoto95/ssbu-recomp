@@ -2669,8 +2669,10 @@ static void draw_room_score(void) {
         const ImVec4 gold(1.0f, 0.75f, 0.25f, 1);
         ImGui::TextColored(gold, "Arena ranking");
         { static unsigned said; if (said != t.gid) { said = t.gid; printf("menu: the ranking of arena %u drawn over the game: %d players, first %.20s %d-%d%c", t.gid, t.n, t.row[0].name, t.row[0].w, t.row[0].l, 10); fflush(stdout); } }
-        if (ImGui::BeginTable("##roomscoret", 4, ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupColumn("#"); ImGui::TableSetupColumn("Player"); ImGui::TableSetupColumn("Won"); ImGui::TableSetupColumn("Lost");
+        if (ImGui::BeginTable("##roomscoret", 6, ImGuiTableFlags_SizingFixedFit)) {
+            /* (2026-12-01, owner: each one's rank beside the arena's score) the rank in its colour and the rating */
+            ImGui::TableSetupColumn("#"); ImGui::TableSetupColumn("Player"); ImGui::TableSetupColumn("Rank"); ImGui::TableSetupColumn("Rating");
+            ImGui::TableSetupColumn("Won"); ImGui::TableSetupColumn("Lost");
             ImGui::TableHeadersRow();
             int place = 0;
             for (int i = 0; i < t.n; i++) {
@@ -2681,6 +2683,13 @@ static void draw_room_score(void) {
                 ImGui::TableNextColumn();
                 if (t.row[i].rank > NET_RANK_NONE) { emblem_item(t.row[i].rank, ImGui::GetTextLineHeight() * 1.15f); ImGui::SameLine(); }   /* (2026-12-01) the rank */
                 ImGui::TextColored(c, "%.20s", t.row[i].name);
+                ImGui::TableNextColumn();
+                {   char rn[32]; int rk = t.row[i].rank;
+                    if (rk >= NET_RANK_FIRST) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(rank_color(rk)), "%s", rank_name(rk, rn, sizeof rn));
+                    else if (rk == NET_RANK_PLACEMENT) ImGui::TextDisabled("Placement");
+                    else ImGui::TextDisabled("-"); }
+                ImGui::TableNextColumn();
+                if (t.row[i].rating > 0) ImGui::TextColored(c, "%d", t.row[i].rating); else ImGui::TextDisabled("-");
                 ImGui::TableNextColumn(); ImGui::TextColored(c, "%d", t.row[i].w);
                 ImGui::TableNextColumn(); ImGui::TextColored(c, "%d", t.row[i].l);
             }

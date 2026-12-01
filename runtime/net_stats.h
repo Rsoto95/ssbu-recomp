@@ -100,7 +100,7 @@ enum { NET_WHY_COUNTED = 0, NET_WHY_SAME_NET, NET_WHY_PAIR_CAP, NET_WHY_REVIEW, 
 void net_ladder_get(NetLadder *out);        /* never blocks */
 /* (2026-11-22) a Battle Arena's table as the lobby last said it (ROOM_SCORE, every 2 s while this player is of the room):
  * every player of the room, most wins first. n = 0 or age_ms large: none to show. */
-typedef struct { int n, age_ms; unsigned gid; struct { char name[33]; int w, l, me, rank; } row[16]; } NetRoomScore;   /* rank: NET_RANK_* (2026-12-01) */
+typedef struct { int n, age_ms; unsigned gid; struct { char name[33]; int w, l, me, rank, rating; } row[16]; } NetRoomScore;   /* rank: NET_RANK_* (2026-12-01) */
 void net_room_score_get(NetRoomScore *out); /* never blocks */
 enum { NET_LADDER_F_ABANDON = 1, NET_LADDER_F_DISCONNECT = 2, NET_LADDER_F_STOCKS_FALLS = 4 };   /* 4 (2026-11-07): stocks left = the rule's stocks less the falls */
 typedef struct {

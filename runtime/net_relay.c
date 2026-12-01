@@ -1554,6 +1554,9 @@ static void room_score_rx(const uint8_t *p, int n) {    /* (client thread) a ROO
     t.gid = g32(p); t.n = p[4] > 16 ? 16 : p[4];
     if (n < 5 + 37 * t.n) return;
     for (int i = 0; i < t.n; i++) { const uint8_t *r = p + 5 + 37 * i; memcpy(t.row[i].name, r, 32); t.row[i].w = r[32] << 8 | r[33]; t.row[i].l = r[34] << 8 | r[35]; t.row[i].me = r[36] & 1; t.row[i].rank = r[36] >> 1 & 31; }
+    {   const uint8_t *q = p + 5 + 37 * t.n;            /* (2026-12-01, lobby 2.0) "RT" + a rating u16 per row (0: no rank yet) */
+        if (n >= 5 + 37 * t.n + 2 + 2 * t.n && q[0] == 'R' && q[1] == 'T')
+            for (int i = 0; i < t.n; i++) t.row[i].rating = q[2 + 2 * i] << 8 | q[3 + 2 * i]; }
     AcquireSRWLockExclusive(&g_ld_lock);
     int was = g_room_score.gid != t.gid || g_room_score.n != t.n;
     g_room_score = t; g_room_score_at = ms_now();

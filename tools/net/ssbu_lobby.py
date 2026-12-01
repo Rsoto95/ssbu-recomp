@@ -1674,7 +1674,17 @@ class Lobby(TourneyMixin):
         # (2026-12-01) flags: bit 0 = c itself, bits 1..5 = the player's rank (ladder.py codes; an older game reads bit 0 only)
         body = b"".join(self.score_name(x) + struct.pack(">HHB", min(w, 65535), min(l, 65535), (1 if x is c else 0) | (self.rank_of(x) & 31) << 1)
                         for x, w, l in order)
+        # (2026-12-01) then "RT" + a rating u16 per row (0: no rank yet: no account, or still in placement); an older game
+        # stops reading after the rows
+        body += b"RT" + b"".join(struct.pack(">H", self.rating_of(x)) for x, w, l in order)
         self.send(hdr(ROOM_SCORE) + struct.pack(">IB", gid & 0xFFFFFFFF, len(order)) + body, c.at)
+
+    def rating_of(self, c):
+        """(2026-12-01) c's rating for the arena's table, 0 while it has no rank (no account, placement)"""
+        if self.rank_of(c) < 2:
+            return 0
+        row = self.ladder.player(c.ladder_id)
+        return max(0, min(65535, int(round(row[1])))) if row else 0
 
     def score_send(self, a, b, now, touch=False):
         """SCORE to both fighters a and b (b may be None: a alone is told nothing)"""

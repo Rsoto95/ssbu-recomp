@@ -166,6 +166,17 @@ def main():
     check("a closed arena leaves the list", 7 not in lob.open_arenas)
     check("an arena not heard of for a minute is dropped", parse_oa(lob.open_arenas_block(other, now + L.OPEN_ARENA_FOR + 1))[2] == 0)
 
+    # --- (2026-12-01) the arena's table: "RT" + a rating per row after the rows (0 without a rank)
+    sent = []
+    lob.send = lambda data, at: sent.append(data)
+    for x in (host, other):
+        x.room_gid, x.room_seen, x.room_tx = 7, now, 0
+    lob.room_score_send(host, now + 3)
+    body = sent[-1][4:] if sent else b""
+    n = body[4] if len(body) > 4 else -1
+    check("ROOM_SCORE: the rows, then RT and one rating per row (0: no rank)",
+          n == 2 and body[5 + 37 * n:5 + 37 * n + 2] == b"RT" and len(body) == 5 + 37 * n + 2 + 2 * n and body[-4:] == b"\0\0\0\0", body[-8:])
+
     print("find-a-rival test: %s" % ("all passed" if not fails else "%d FAILED" % fails))
     return 1 if fails else 0
 
