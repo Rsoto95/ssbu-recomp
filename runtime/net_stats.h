@@ -84,6 +84,13 @@ typedef struct {
     int game_seq, game_rank_before, game_rank, game_delta, game_weight, game_why;
     char game_opp[33];
 } NetLadder;
+/* (2026-12-01, finding a rival without a group chat) the open Battle Arenas the lobby knows (PONG's "OA" block, lobby 2.0):
+ * where a host waits alone for a rival (the longest waiting first, never this player's own), how many are being played,
+ * and whether this player is in a Battle Arena now (as the lobby saw it). The public Arena ID "RIVAL" (nex_server.py)
+ * sends a player to the first of them. known = 0: an older lobby (no block). */
+typedef struct { unsigned gid; char code[6]; int rank, waited_s; char name[33]; } NetOpenArena;
+typedef struct { int known, in_arena, waiting, playing, n, age_ms; NetOpenArena a[4]; } NetOpenArenas;
+void net_open_arenas_get(NetOpenArenas *o);
 /* (2026-12-01) 21 Gran Maestro came in between; Leyenda moved from 21 to 22 (no season had ended: nothing stored with 21) */
 enum { NET_RANK_NONE = 0, NET_RANK_PLACEMENT = 1, NET_RANK_FIRST = 2, NET_RANK_LAST_DIV = 19, NET_RANK_MAESTRO = 20, NET_RANK_GRAN_MAESTRO = 21,
        NET_RANK_LEYENDA = 22 };

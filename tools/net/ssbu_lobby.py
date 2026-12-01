@@ -110,6 +110,15 @@ same from the command line: --account-merge, --merge-machines, --season-new, --r
     40 ROOM_LEFT    nex_server.py on this host (from 127.0.0.1 only): arena gid u32, the player's public address u32: the
                     players at that address whose count is of that arena start again at 0-0 (they left the room: by its
                     menu, a dropped connection, or the arena closed)
+    44 ARENA_INFO   nex_server.py on this host (from 127.0.0.1 only; 2.0, 2026-12-01): a Battle Arena of no sala, gid u32,
+                    open u8 (0: closed), members u8, most u8, code[5], the host's public address u32, seconds since it was
+                    made u16 (again every 20 s while it is open). The lobby keeps the open arenas (an arena not heard of
+                    for OPEN_ARENA_FOR s is dropped) and tells them to the games at the end of PONG ("OA" block, below),
+                    to the launcher and the web page (/online.json): finding a rival without a group chat.
+    PONG may end with (2.0) "OA" + flags u8 (1: this player is in a Battle Arena now) + arenas where a host waits alone u8
+                    + arenas being played (2 or more members) u8 + n u8 + n x {gid u32, code[5], the host's rank u8
+                    (ladder.py codes), seconds waited u16, name length u8, name (UTF-8)}: the waiting ones, the longest
+                    waiting first, at most 4, never the player's own
 
 Python 3.8+, standard library only. No encryption: run it for people you know."""
 import argparse
@@ -145,7 +154,7 @@ except (ImportError, OSError):
     tournament_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "1.9"
+LOBBY_VERSION = "2.0"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -156,6 +165,9 @@ ARENA, ARENA_STATE = 24, 25                  # 1.6 arena: a queue of players tak
 RB_GROUP = 27                                # 1.7 (2026-11-02): a Battle Arena's group (fighters + spectators, key = the arena)
 RELAY_HB = 32                                # (2026-11-05) a relay near the players says it is up (ssbu_relay.py; 33 is its RELAY)
 RELAY_FOR = 30.0                             # s: a relay whose last RELAY_HB is older is not offered
+ARENA_INFO = 44                              # 2.0 (2026-12-01): from nex_server.py on this host (127.0.0.1 only): an open Battle Arena
+OPEN_ARENA_FOR = 60.0                        # s: an open arena not heard of (nex_server.py repeats them every 20 s) is dropped
+OPEN_ARENAS_SENT = 4                         # waiting arenas at the end of a PONG
 ROOM_LEFT = 40                               # 1.8 (29..33: the tournaments and the relay): from nex_server.py on this host (127.0.0.1 only): a player left a Battle Arena
 SCORE = 28                                   # 1.8 (2026-11-07): the session's wins / losses of the two fighters of a rollback match
 SCORE_IDLE = 3600.0                          # a player's score starts again at 0-0 after an hour without a match
@@ -1188,6 +1200,7 @@ class Lobby(TourneyMixin):
         self.t_reports = {}       # match seed -> {"at", "tid", "sid", "by": {side: report}}
         self.t_counted = set()    # match seeds already counted (both games send their RESULT)
         self.lq = {}              # (2026-11-03) the ladder queue: client -> when it began waiting (monotonic)
+        self.open_arenas = {}     # (2026-12-01) gid -> {"code", "members", "most", "ip", "since", "seen"}: ARENA_INFO
         self.lq_last = {}         # account id hex -> its last ladder set's result (the game shows it a few minutes)
         self.lq_gone = {}         # (ladder match id, entrant) -> since when its game is gone (lq_guard)
         self.web_q = queue.Queue()   # (2026-11-02) the web page's organizer actions, done on the lobby's own thread
@@ -1308,6 +1321,8 @@ class Lobby(TourneyMixin):
         kind = p[3]
         if kind == ROOM_LEFT and at[0] == "127.0.0.1" and len(p) >= 12:
             return self.score_room_left(struct.unpack_from(">I", p, 4)[0], socket.inet_ntoa(p[8:12]), now)
+        if kind == ARENA_INFO and at[0] == "127.0.0.1" and len(p) >= 22:
+            return self.on_arena_info(p, now)
         if kind == RELAY_HB:
             return self.on_relay_hb(p, at, now)
         c = self.by_at.get(at)
@@ -1321,7 +1336,7 @@ class Lobby(TourneyMixin):
             rooms = [r for r in self.rooms.values() if r.owner.part == c.part]
             searching = sum(1 for x in same if x.search_since is not None)
             code = sum(1 for x in self.by_at.values() if x.part[1] == c.part[1])
-            self.send(hdr(PONG) + p[12:20] + struct.pack(">HHHH", len(same), len(rooms), searching, code), at)   # (O2: the last two)
+            self.send(hdr(PONG) + p[12:20] + struct.pack(">HHHH", len(same), len(rooms), searching, code) + self.open_arenas_block(c, now), at)   # (O2: the last two; 2.0: OA)
             self.room_score_send(c, now)
         elif kind == LEAVE and len(p) >= 12 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             self.drop(c, "left")
@@ -1574,6 +1589,56 @@ class Lobby(TourneyMixin):
     @staticmethod
     def score_name(c):
         return (c.ladder_why if c.ladder_id is not None and c.ladder_why else c.name).encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0")
+
+    # ---- (2026-12-01) the open Battle Arenas (ARENA_INFO from nex_server.py): who waits for a rival now
+    def on_arena_info(self, p, now):
+        gid, is_open, members, most = struct.unpack_from(">IBBB", p, 4)
+        code = p[11:16].rstrip(b"\0").decode("ascii", "replace")
+        ip, age = socket.inet_ntoa(p[16:20]), struct.unpack_from(">H", p, 20)[0]
+        if not is_open:
+            if self.open_arenas.pop(gid, None) is not None:
+                self.log("arena %d (%s) closed" % (gid, code or "no code yet"))
+            return
+        a = self.open_arenas.get(gid)
+        if a is None:
+            self.log("arena %d open (%s), %d of %d" % (gid, code or "no code yet", members, most))
+            a = self.open_arenas[gid] = {"since": now - age}
+        a.update(code=code, members=members, most=most, ip=ip, seen=now)
+
+    def arena_host(self, ip):
+        """(name, rank code) of the player at ip, from its lobby connection: its ladder name when it is ranked"""
+        for x in list(self.by_at.values()):
+            if x.at[0] == ip:
+                rank = self.ladder.rank_code(x.ladder_id) if self.ladder is not None and x.ladder_id is not None else 0
+                return (x.ladder_why if x.ladder_id is not None and x.ladder_why else x.name), rank
+        return "Someone", 0
+
+    def open_arena_rows(self, now):
+        """the open arenas heard of in the last OPEN_ARENA_FOR s: dicts with the host's name and rank; the ones where the
+        host waits alone first, the longest waiting first. Reads only (the HTTP thread calls it too)."""
+        rows = []
+        for gid, a in list(self.open_arenas.items()):
+            if now - a.get("seen", 0) > OPEN_ARENA_FOR:
+                continue
+            name, rank = self.arena_host(a["ip"])
+            rows.append({"gid": gid, "code": a["code"], "members": a["members"], "most": a["most"], "ip": a["ip"],
+                         "host": name, "rank": rank, "waited": int(now - a["since"])})
+        rows.sort(key=lambda r: (r["members"] != 1, -r["waited"]))
+        return rows
+
+    def open_arenas_block(self, c, now):
+        for gid in [g for g, a in self.open_arenas.items() if now - a.get("seen", 0) > OPEN_ARENA_FOR]:
+            del self.open_arenas[gid]
+        rows = self.open_arena_rows(now)
+        waiting = [r for r in rows if r["members"] == 1]
+        out = b"OA" + struct.pack(">BBB", 1 if c.room_gid else 0, min(len(waiting), 255), min(sum(1 for r in rows if r["members"] >= 2), 255))
+        mine = [r for r in waiting if r["ip"] != c.at[0]][:OPEN_ARENAS_SENT]
+        out += bytes((len(mine),))
+        for r in mine:
+            nm = r["host"].encode("utf-8", "replace")[:NAME_LEN]
+            out += struct.pack(">I", r["gid"] & 0xFFFFFFFF) + r["code"].encode("ascii", "replace")[:5].ljust(5, b"\0") + \
+                struct.pack(">BHB", min(r["rank"], 255), min(r["waited"], 65535), len(nm)) + nm
+        return out
 
     def score_room_left(self, gid, ip, now):
         for x in list(self.by_at.values()):
@@ -2296,6 +2361,16 @@ class Lobby(TourneyMixin):
         self.arena_end(a, c if win == slot else other, "result", now)
 
 
+def online_json(lobby, now):
+    """(2026-12-01) /online.json: players online, the arenas where a host waits alone (code, host's name and rank, seconds
+    waited) and how many are being played. Names and codes only, never addresses (the code is what a player types)."""
+    rows = lobby.open_arena_rows(now)
+    return json.dumps({"players": len(lobby.by_at), "rival_code": "RIVAL",
+                       "waiting": [{"code": r["code"], "host": r["host"], "rank": r["rank"], "waited": r["waited"], "most": r["most"]}
+                                   for r in rows if r["members"] == 1],
+                       "playing": sum(1 for r in rows if r["members"] >= 2)})
+
+
 def status_json(lobby, started, now):
     """The /status document: counts only. Never addresses, names, lobby codes or builds."""
     return json.dumps({"up": True, "players": len(lobby.by_at), "rooms": len(lobby.rooms),
@@ -2381,12 +2456,25 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 #admin { margin-top: 30px; } #admin .card { margin-bottom: 10px; }
 .msg { font-size: 14px; } .msg.err { color: var(--loss); } .msg.ok { color: var(--win); }
 .hero { position: relative; }
+.live { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.wait { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--rc, var(--line));
+        border-radius: 12px; padding: 10px 12px; box-shadow: var(--shadow); }
+.wait b { display: block; font-size: 15.5px; } .wait span { font-size: 12.5px; color: var(--muted); }
+.wait .code { font-family: ui-monospace, Consolas, monospace; font-weight: 700; color: var(--fg); letter-spacing: 1px; }
+.how { margin-top: 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: color-mix(in srgb, var(--accent2) 14%, var(--card));
+       border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--line)); border-radius: 12px; padding: 10px 14px; font-size: 14px; }
+.how .rival { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 800; letter-spacing: 3px; color: var(--accent); }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--win); margin-right: 6px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--win) 25%, transparent); }
 .lang { position: absolute; top: 12px; right: 16px; display: flex; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; overflow: hidden; }
 .lang button { border: 0; border-radius: 0; background: transparent; color: #fff; padding: 3px 11px; font-size: 13px; font-weight: 700; opacity: .75; }
 .lang button.on { background: rgba(255,255,255,.25); opacity: 1; }
 </style></head><body><main>
 <header class="hero"><div class="lang" role="group" aria-label="Idioma / Language"><button data-lang="es">ES</button><button data-lang="en">EN</button></div>
 <h1>&#127942; <span data-i="title"></span></h1><p id="season">&nbsp;</p><div class="stats" id="hstats"></div></header>
+<h2 data-i="live"></h2>
+<p class="rd" id="livec"></p>
+<div class="live" id="live"></div>
+<div class="how"><span data-i="rivalHow"></span><span class="rival">RIVAL</span></div>
 <div class="podium" id="podium"></div>
 <h2 data-i="table"></h2>
 <div class="list" id="t"></div>
@@ -2407,6 +2495,9 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp
 // ---- (2026-12-01) the page's language: Spanish or English (the ES | EN switch; kept in the browser; else the browser's own)
 const TX = {
   es: {
+    live: "Ahora en línea", rivalHow: "Para jugar con quien espera: en el juego <b>Online &gt; Battle Arenas &gt; buscar por Arena ID</b> y escribe",
+    liveCount: (p, w, g) => "<span class=dot></span>" + p + " en línea · " + w + " esperando rival · " + g + " arena" + (g === 1 ? "" : "s") + " jugando",
+    waiting: "esperando", noWait: "Nadie espera ahora. Crea una arena en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
     title: "Ranking SSBU", table: "Tabla", latest: "Últimos games", ranks: "Rangos", rules: "Reglas", sets: "Últimos sets de la cola",
     how: "&#128214; Cómo funciona", fair: "&#129309; Juego limpio",
     howList: "<li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>" +
@@ -2433,6 +2524,9 @@ const TX = {
     voidT: "Anular un game ya contado", gameNo: "# del game", voidB: "Anular", account: "Cuenta", ban: "Banear", unban: "Quitar ban", logout: "salir"
   },
   en: {
+    live: "Online now", rivalHow: "To play whoever is waiting: in the game <b>Online &gt; Battle Arenas &gt; search by Arena ID</b> and type",
+    liveCount: (p, w, g) => "<span class=dot></span>" + p + " online · " + w + " waiting for a rival · " + g + " arena" + (g === 1 ? "" : "s") + " being played",
+    waiting: "waiting", noWait: "Nobody is waiting now. Create an arena in the game: everyone online sees your name and rank.",
     title: "SSBU Ranking", table: "Table", latest: "Latest games", ranks: "Ranks", rules: "Rules", sets: "Latest queue sets",
     how: "&#128214; How it works", fair: "&#129309; Fair play",
     howList: "<li><b>Every online 1-on-1 game counts</b>: Battle Arenas, Smash online, the ladder queue and tournaments. Nothing to turn on: just play.</li>" +
@@ -2577,6 +2671,20 @@ async function admin() {
   document.getElementById("ub").onclick = () => adminAct("unban", {name: document.getElementById("bn").value});
   document.getElementById("alo").onclick = e => { e.preventDefault(); tok = ""; try { localStorage.removeItem("ssbu_ladder_admin"); } catch (x) {} admin(); };
 }
+// (2026-12-01) who waits for a rival now (/online.json), refreshed every 15 s
+async function live() {
+  try {
+    const o = await (await fetch("online.json")).json();
+    const w = o.waiting || [];
+    document.getElementById("livec").innerHTML = T.liveCount(o.players, w.length, o.playing);
+    document.getElementById("live").innerHTML = w.map(a => {
+      const m = Math.floor(a.waited / 60), sec = String(a.waited % 60).padStart(2, "0");
+      return "<div class=wait style='--rc:" + (rankColor(a.rank) || "var(--line)") + "'>" + emblem(a.rank >= 2 ? a.rank : 1, 40) + "<div><b>" + esc(a.host) +
+        "</b><span>" + esc(a.rank >= 2 ? rankName(a.rank) : T.unranked) + " · " + T.waiting + " " + m + ":" + sec + " · Arena ID <span class=code>" + esc(a.code || "-") + "</span></span></div></div>";
+    }).join("") || "<div class=empty>" + T.noWait + "</div>";
+  } catch (e) {}
+}
+live(); setInterval(live, 15000);
 (async () => {
   try { ICONS = new Set(await (await fetch("icons.json")).json()); } catch (e) {}
   try {
@@ -3102,6 +3210,8 @@ def start_status_server(lobby, bind, port, started):
             ld = lobby.ladder
             if path == "/status":
                 return 200, status_json(lobby, started, time.monotonic()).encode(), "application/json"
+            if path == "/online.json":                                    # (2026-12-01) who waits for a rival now
+                return 200, online_json(lobby, time.monotonic()).encode(), "application/json"
             if ld is not None and path == "/ladder":
                 return 200, LADDER_PAGE.encode(), "text/html; charset=utf-8"
             if ld is not None and path == "/ladder.json":

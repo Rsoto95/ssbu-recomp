@@ -1129,6 +1129,11 @@ static int ini_read(const char *key, char *out, int n) {       /* "key = value" 
     return found;
 }
 static int off_word(const char *v) { return !*v || !strcmp(v, "0") || !_stricmp(v, "off") || !_stricmp(v, "no") || !_stricmp(v, "false"); }
+static int g_arena_alerts = -1;            /* (2026-12-01) graphics.ini arena_alerts (on by default): draw_online_alerts, F1 > Online */
+static int arena_alerts_on(void) {
+    if (g_arena_alerts < 0) { char v[16]; g_arena_alerts = !ini_read("arena_alerts", v, sizeof v) || !off_word(v); }
+    return g_arena_alerts;
+}
 static void online_init(void) {
     char v[128];
     memset(&O, 0, sizeof O);
@@ -1595,6 +1600,30 @@ static void sec_online(void) {
     else ImGui::TextColored(col, "%s%s%s", ns.state >= 0 && ns.state <= 3 ? st[ns.state] : "?", O0.mode ? " - " : "", O0.mode ? k_online_name[O0.mode] : "");
     if (ns.state == NET_CONNECTED && ns.ping_ms >= 0) { ImGui::SameLine(); ImGui::Text("  ping %d ms", ns.ping_ms); }
     sec_rank();
+    {   /* (2026-12-01) who waits for a rival now: the Battle Arenas where a host is alone (the lobby's "OA" block) */
+        NetOpenArenas oa; net_open_arenas_get(&oa);
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.29f, 1), "Find a rival");
+        ImGui::SameLine(); ImGui::TextDisabled(oa.known ? "%d waiting in an arena, %d arena%s being played" : "(the server's list appears when you are online)",
+                                               oa.waiting, oa.playing, oa.playing == 1 ? "" : "s");
+        for (int k = 0; k < oa.n; k++) {
+            char rn[32];
+            emblem_item(oa.a[k].rank >= NET_RANK_FIRST ? oa.a[k].rank : NET_RANK_PLACEMENT, ImGui::GetTextLineHeight() * 1.15f);
+            ImGui::SameLine();
+            ImGui::Text("%s", oa.a[k].name);
+            ImGui::SameLine(); ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(rank_color(oa.a[k].rank >= NET_RANK_FIRST ? oa.a[k].rank : NET_RANK_PLACEMENT)), "%s",
+                                                  oa.a[k].rank >= NET_RANK_FIRST ? rank_name(oa.a[k].rank, rn, sizeof rn) : "no rank yet");
+            ImGui::SameLine(); ImGui::TextDisabled("waiting %d:%02d   Arena ID %s", oa.a[k].waited_s / 60, oa.a[k].waited_s % 60, oa.a[k].code[0] ? oa.a[k].code : "-");
+        }
+        help("To play with whoever waits longest: Online > Battle Arenas > search by Arena ID > RIVAL. Nobody waiting? Create an arena: "
+             "everyone online sees a message with your name and rank.");
+        bool al = arena_alerts_on() != 0;
+        if (ImGui::Checkbox("Tell me when someone opens an arena##arenaalerts", &al)) {
+            g_arena_alerts = al ? 1 : 0; ini("arena_alerts", al ? "on" : "off");
+            printf("menu: open arena alerts %s\n", al ? "on" : "off"); fflush(stdout);
+        }
+        ImGui::Separator();
+    }
     ImGui::Indent();
     ImGui::SetWindowFontScale(1.2f);
     int changed = 0;
@@ -2017,6 +2046,87 @@ static void draw_rank_toast(void) {
         ty += s2.y;
     }
     if (why[0]) dl->AddText(f, fs3, ImVec2(tx, ty), IM_COL32(190, 190, 190, (int)(255 * alpha)), why, NULL, W * 0.5f);
+}
+
+/* ------------------------------------------------------------------ (2026-12-01) finding a rival without a group chat
+ * The lobby says which Battle Arenas have a host waiting alone (PONG's "OA" block, net_relay.c net_open_arenas_get). When a
+ * new one opens and this player is not in an arena nor in a fight: a box under the top with the host's emblem, name and
+ * rank, and how to get there (Online > Battle Arenas > Arena ID RIVAL: nex_server.py sends whoever types it to the arena
+ * waiting longest). At most one box every ARENA_ALERT_GAP s; graphics.ini arena_alerts = off (F1 > Online) stops them.
+ * And the rollback state is said out loud: once when the player is online, and at the start of every Battle Arena fight,
+ * when this game plays WITHOUT rollback (rollback off for this start) or in Low memory mode (no rollback on its side). */
+extern "C" int dm_fight_on(void);          /* debug_mode.c: the game's own ready-go */
+extern "C" int dm_melee_mode(void);        /* debug_mode.c: 0x14 = a Battle Arena's match */
+#define ARENA_ALERT_S 9.0
+#define ARENA_ALERT_GAP 120.0
+static const char *rollback_off_text(int at_fight) {     /* NULL: full rollback in this game */
+    if (!getenv("SSBU_RB_NET"))
+        return at_fight ? "This fight has NO rollback (the game's own netcode: more lag).\nIt is on again at the next start of the game."
+                        : "Online fights in this game have NO rollback (the game's own netcode: more lag).\nIt is on again at the next start, or turn it on in F1 > Online.";
+    if (gfx_rb_delay_only())
+        return at_fight ? "Low memory mode: your side does NOT roll back in this fight (delay-based).\nF1 > Online > Rollback mode > Full rollback changes it."
+                        : "Low memory mode: your side does NOT roll back in online fights (delay-based).\nF1 > Online > Rollback mode > Full rollback changes it.";
+    return NULL;
+}
+static void draw_online_alerts(void) {
+    static double shown_at = -1000.0, said_online_at = -1.0;
+    static NetOpenArena shown;
+    static unsigned seen[16]; static int nseen;
+    static int fight_was;
+    NetOpenArenas oa; net_open_arenas_get(&oa);
+    double now = ImGui::GetTime();
+    /* the rollback state: once online (with the game's Online menu on), and at every Battle Arena fight's start */
+    if (oa.known && said_online_at < 0 && getenv("SSBU_ONLINE_MENU")) {
+        said_online_at = now;
+        const char *t = rollback_off_text(0);
+        if (t) { menu_popup(getenv("SSBU_RB_NET") ? "Rollback: Low memory mode" : "Rollback is OFF", t); printf("menu: rollback warning (online): %s\n", t); fflush(stdout); }
+    }
+    int fight = dm_fight_on() && dm_melee_mode() == 0x14;
+    if (fight && !fight_was) {
+        const char *t = rollback_off_text(1);
+        if (t) { menu_popup(getenv("SSBU_RB_NET") ? "Rollback: Low memory mode" : "Rollback is OFF", t); printf("menu: rollback warning (Battle Arena fight): %s\n", t); fflush(stdout); }
+    }
+    fight_was = fight;
+    /* a new arena where a host waits alone */
+    if (oa.known && oa.n > 0 && arena_alerts_on() && !oa.in_arena && !fight && !g_open && now - shown_at > ARENA_ALERT_GAP) {
+        const NetOpenArena *a = &oa.a[0];
+        int old = 0;
+        for (int k = 0; k < nseen; k++) if (seen[k] == a->gid) old = 1;
+        if (!old) {
+            seen[nseen < 16 ? nseen++ : (int)(a->gid % 16)] = a->gid;
+            if (now > 20.0) {                               /* (an arena already open when the game started is not news) */
+                shown = *a; shown_at = now;
+                printf("menu: open arena alert: %s waits in arena %u (%s), %d waiting, %d being played\n", a->name, a->gid, a->code, oa.waiting, oa.playing); fflush(stdout);
+            }
+        }
+    }
+    double t = now - shown_at;
+    if (t < 0 || t > ARENA_ALERT_S || g_open) return;
+    ImGuiIO &io = ImGui::GetIO();
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    float H = io.DisplaySize.y, W = io.DisplaySize.x;
+    float alpha = t < 0.25 ? (float)(t / 0.25) : t > ARENA_ALERT_S - 0.6 ? (float)((ARENA_ALERT_S - t) / 0.6) : 1.0f;
+    char l1[96], l2[96], l3[96], rn[32];
+    snprintf(l1, sizeof l1, "%s is looking for a rival", shown.name[0] ? shown.name : "A player");
+    int w = shown.waited_s + (int)t;
+    if (shown.rank >= NET_RANK_FIRST) snprintf(l2, sizeof l2, "%s  -  waiting %d:%02d", rank_name(shown.rank, rn, sizeof rn), w / 60, w % 60);
+    else snprintf(l2, sizeof l2, "Waiting %d:%02d", w / 60, w % 60);
+    snprintf(l3, sizeof l3, "Online > Battle Arenas > Arena ID:  RIVAL");
+    ImFont *f = ImGui::GetFont();
+    float fs = ImGui::GetFontSize() * 1.3f, fs2 = ImGui::GetFontSize() * 1.0f, fs3 = ImGui::GetFontSize() * 1.1f;
+    float es = H * 0.075f;
+    ImVec2 s1 = f->CalcTextSizeA(fs, FLT_MAX, 0, l1), s2 = f->CalcTextSizeA(fs2, FLT_MAX, 0, l2), s3 = f->CalcTextSizeA(fs3, FLT_MAX, 0, l3);
+    float tw = s1.x > s2.x ? s1.x : s2.x; if (s3.x > tw) tw = s3.x;
+    float pad = H * 0.018f, th = s1.y + s2.y + s3.y + pad * 0.4f, bw = pad * 3 + es * 0.85f + tw, bh = pad * 2 + (es > th ? es : th);
+    float x0 = (W - bw) * 0.5f, y0 = H * 0.2f;
+    ImU32 rim = rank_color(shown.rank >= NET_RANK_FIRST ? shown.rank : NET_RANK_PLACEMENT);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), IM_COL32(20, 20, 20, (int)(230 * alpha)), H * 0.012f);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), (rim & 0x00FFFFFF) | ((ImU32)(255 * alpha) << 24), H * 0.012f, 0, 2.0f);
+    draw_emblem(dl, ImVec2(x0 + pad + es * 0.425f, y0 + bh * 0.5f), es, shown.rank >= NET_RANK_FIRST ? shown.rank : NET_RANK_PLACEMENT, alpha);
+    float tx = x0 + pad * 2 + es * 0.85f, ty = y0 + (bh - th) * 0.5f;
+    dl->AddText(f, fs, ImVec2(tx, ty), IM_COL32(245, 245, 245, (int)(255 * alpha)), l1); ty += s1.y;
+    dl->AddText(f, fs2, ImVec2(tx, ty), (rim & 0x00FFFFFF) | ((ImU32)(255 * alpha) << 24), l2); ty += s2.y + pad * 0.4f;
+    dl->AddText(f, fs3, ImVec2(tx, ty), IM_COL32(0xff, 0xd5, 0x4a, (int)(255 * alpha)), l3);
 }
 
 /* ------------------------------------------------------------------ the stats overlay (F2), top right */
@@ -3614,6 +3724,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     draw_hall();
     draw_room_score();
     draw_rank_toast();
+    draw_online_alerts();
     draw_hall_screen();
     if (S.stats) draw_stats();
     if (g_notice_on && !g_hall_open) {                   /* R3: the online match's message, in the middle (the hall's screen says it itself) */

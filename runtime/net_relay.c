@@ -1567,6 +1567,34 @@ void net_room_score_get(NetRoomScore *o) {
     o->age_ms = age > 1000000 ? 1000000 : (int)age;
     ReleaseSRWLockShared(&g_ld_lock);
 }
+/* (2026-12-01) the open Battle Arenas of the last PONG ("OA" block, lobby 2.0; net_stats.h) */
+static NetOpenArenas g_oa; static uint64_t g_oa_at; static SRWLOCK g_oa_lock = SRWLOCK_INIT;
+static void open_arenas_block(const uint8_t *b, int n) {
+    if (n < 6 || b[0] != 'O' || b[1] != 'A') return;
+    NetOpenArenas o; memset(&o, 0, sizeof o);
+    o.known = 1; o.in_arena = b[2] & 1; o.waiting = b[3]; o.playing = b[4];
+    int k = b[5], at = 6;
+    for (int i = 0; i < k && o.n < 4 && at + 13 <= n; i++) {
+        NetOpenArena *a = &o.a[o.n];
+        int ln = b[at + 12];
+        if (at + 13 + ln > n) break;
+        a->gid = g32(b + at); memcpy(a->code, b + at + 4, 5); a->code[5] = 0;
+        a->rank = b[at + 9]; a->waited_s = g16(b + at + 10);
+        if (ln > 32) ln = 32;
+        memcpy(a->name, b + at + 13, (size_t)ln); a->name[ln] = 0;
+        for (char *q = a->name; *q; q++) if ((unsigned char)*q < 0x20) *q = '?';      /* (a name from the network: no control characters) */
+        for (char *q = a->code; *q; q++) if (*q < '0' || *q > 'Z') *q = '?';
+        at += 13 + b[at + 12]; o.n++;
+    }
+    AcquireSRWLockExclusive(&g_oa_lock); g_oa = o; g_oa_at = ms_now(); ReleaseSRWLockExclusive(&g_oa_lock);
+}
+void net_open_arenas_get(NetOpenArenas *o) {
+    AcquireSRWLockShared(&g_oa_lock);
+    *o = g_oa;
+    o->age_ms = g_oa_at ? (int)(ms_now() - g_oa_at) : 1 << 30;
+    ReleaseSRWLockShared(&g_oa_lock);
+    if (o->age_ms > 15000) o->known = 0;        /* (the lobby went quiet: nothing current to show) */
+}
 void net_ladder_get(NetLadder *o) {
     AcquireSRWLockShared(&g_ld_lock);
     *o = g_ld;
@@ -3100,6 +3128,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
                 InterlockedExchange(&g_players, g16(buf + 12));
                 InterlockedExchange(&g_rooms, g16(buf + 14));
                 if (n >= 20) { InterlockedExchange(&g_searching, g16(buf + 16)); InterlockedExchange(&g_code_players, g16(buf + 18)); }   /* O2 (a newer lobby) */
+                if (n >= 26) open_arenas_block(buf + 20, n - 20);       /* (2026-12-01, lobby 2.0) the open Battle Arenas */
             }
             break;
         case T_MATCH_STATE:

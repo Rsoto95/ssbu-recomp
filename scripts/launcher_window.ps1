@@ -273,6 +273,7 @@ With the game closed: the saves are in the Saves folder (button on the Home page
 
 # 7. Online
 - In the game open Online > Battle Arenas: make an arena or join one. It runs on the project's server, with rollback netcode.
+- To play whoever is waiting: Online > Battle Arenas > search by Arena ID > RIVAL. Nobody waiting? Create an arena: everyone online gets a message with your name and rank. The Home page shows who is waiting.
 - Set your name on the Online page: it is the name the others see and your name in the ranking.
 - Every online 1-on-1 game counts for your rank. The first 10 games are placement; then the Home page shows your rank, your rating and your place. The ranking page (Home page, Ranking page) has the whole table.
 - Both players need the same game version and the same mods.
@@ -722,19 +723,19 @@ function Get-RankInfo([int]$code) {      # @(name, picture file, colour) or $nul
     return $null
 }
 function HexColor([string]$h) { return [System.Drawing.Color]::FromArgb([Convert]::ToInt32($h.Substring(0, 2), 16), [Convert]::ToInt32($h.Substring(2, 2), 16), [Convert]::ToInt32($h.Substring(4, 2), 16)) }
-function Get-EmblemImage([string]$file) {      # the picture made small with a good filter (a PictureBox's own zoom is rough)
-    $bm = New-Object System.Drawing.Bitmap((S 96), (S 96))
+function Get-EmblemImage([string]$file, [int]$px = 96) {      # the picture made small with a good filter (a PictureBox's own zoom is rough)
+    $bm = New-Object System.Drawing.Bitmap((S $px), (S $px))
     $g = [System.Drawing.Graphics]::FromImage($bm); $g.InterpolationMode = 'HighQualityBicubic'; $g.SmoothingMode = 'AntiAlias'; $g.PixelOffsetMode = 'HighQuality'
     $path = Join-Path $repo "media\ranks\$file.png"
     if ($file -and (Test-Path -LiteralPath $path)) {
-        try { $src = [System.Drawing.Image]::FromFile($path); $g.DrawImage($src, 0, 0, (S 96), (S 96)); $src.Dispose() } catch {}
+        try { $src = [System.Drawing.Image]::FromFile($path); $g.DrawImage($src, 0, 0, (S $px), (S $px)); $src.Dispose() } catch {}
     } else {                                   # placement / unknown: a dashed shield with "?"
-        $pen = New-Object System.Drawing.Pen($cDim, [float](S 3)); $pen.DashStyle = 'Dash'
-        $w = [float](S 96)
+        $pen = New-Object System.Drawing.Pen($cDim, [float][Math]::Max(1, (S 3) * $px / 96)); $pen.DashStyle = 'Dash'
+        $w = [float](S $px)
         $pts = @((New-Object System.Drawing.PointF(($w * 0.18), ($w * 0.12))), (New-Object System.Drawing.PointF(($w * 0.82), ($w * 0.12))), (New-Object System.Drawing.PointF(($w * 0.82), ($w * 0.5))),
                  (New-Object System.Drawing.PointF(($w * 0.5), ($w * 0.9))), (New-Object System.Drawing.PointF(($w * 0.18), ($w * 0.5))))
         $g.DrawPolygon($pen, [System.Drawing.PointF[]]$pts); $pen.Dispose()
-        $f = New-Object System.Drawing.Font('Segoe UI Semibold', 22); $br = New-Object System.Drawing.SolidBrush($cDim)
+        $f = New-Object System.Drawing.Font('Segoe UI Semibold', [float](22 * $px / 96)); $br = New-Object System.Drawing.SolidBrush($cDim)
         $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
         $g.DrawString('?', $f, $br, (New-Object System.Drawing.RectangleF(0, (-$w * 0.04), $w, $w)), $sf); $f.Dispose(); $br.Dispose()
     }
@@ -794,6 +795,71 @@ function Start-RankFetch {
         $rankTimer.Start()
     } catch { Set-RankCard 'offline' }
 }
+
+# (2026-12-01, finding a rival without a group chat) who waits for a rival now: the server's /online.json (the Battle Arenas
+# where a host is alone, the longest waiting first) and how to get there (Arena ID RIVAL)
+$rivalCard = New-Card
+$rivalHead = New-Object System.Windows.Forms.FlowLayoutPanel; $rivalHead.AutoSize = $true; $rivalHead.BackColor = $cCard; $rivalHead.WrapContents = $false
+[void]$rivalHead.Controls.Add((New-Label 'Find a rival' $fontH2))
+$rivalCount = New-Label '' $null $cDim; $rivalCount.Margin = New-Object System.Windows.Forms.Padding((S 10), (S 6), 0, 0); [void]$rivalHead.Controls.Add($rivalCount)
+[void]$rivalCard.Controls.Add($rivalHead)
+$rivalRows = New-Object System.Windows.Forms.TableLayoutPanel
+$rivalRows.ColumnCount = 3; $rivalRows.AutoSize = $true; $rivalRows.BackColor = $cCard; $rivalRows.Margin = New-Object System.Windows.Forms.Padding(0, (S 6), 0, (S 4))
+[void]$rivalRows.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', (S 40))))
+[void]$rivalRows.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', (S 330))))
+[void]$rivalRows.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', (S 260))))
+[void]$rivalCard.Controls.Add($rivalRows)
+$rivalHow = New-Label 'In the game: Online > Battle Arenas > search by Arena ID > RIVAL takes you to whoever waits longest. Nobody waiting? Create an arena: everyone online sees your name and rank.' $null $cDim
+$rivalHow.MaximumSize = New-Object System.Drawing.Size((S 630), 0); [void]$rivalCard.Controls.Add($rivalHow)
+$rivalBtn = New-Button 'Play and find a rival' 220 -Primary; $rivalBtn.Add_Click({ $btnPlay.PerformClick() }); [void]$rivalCard.Controls.Add($rivalBtn)
+[void]$homePg.Controls.Add($rivalCard)
+function Set-RivalCard($doc) {
+    $rivalRows.SuspendLayout()
+    foreach ($c in @($rivalRows.Controls)) { if ($c -is [System.Windows.Forms.PictureBox] -and $c.Image) { $c.Image.Dispose() } }
+    $rivalRows.Controls.Clear(); $rivalRows.RowCount = 0
+    if ($null -eq $doc) {
+        $rivalCount.Text = 'The server did not answer.'
+    } else {
+        $w = @($doc.waiting)
+        $rivalCount.Text = "$($doc.players) online  -  $($w.Count) waiting in an arena  -  $($doc.playing) being played"
+        $k = 0
+        foreach ($a in $w) {
+            if ($k -ge 3) { break }
+            $ri = Get-RankInfo ([int]$a.rank)
+            $pic = New-Object System.Windows.Forms.PictureBox; $pic.Size = New-Object System.Drawing.Size((S 32), (S 32)); $pic.SizeMode = 'CenterImage'; $pic.BackColor = $cCard
+            $pic.Image = Get-EmblemImage $(if ($ri) { $ri[1] } else { '' }) 32; $pic.Margin = New-Object System.Windows.Forms.Padding(0, (S 2), 0, (S 2))
+            $nm = New-Label ("{0}   {1}" -f $a.host, $(if ($ri) { $ri[0] } else { 'no rank yet' })) $fontBold $(if ($ri) { HexColor $ri[2] } else { $cFg })
+            $nm.Anchor = 'Left'; $nm.AutoEllipsis = $true
+            $sec = [int]$a.waited
+            $info = New-Label ("waiting {0}:{1:00}   -   Arena ID {2}" -f [Math]::Floor($sec / 60), ($sec % 60), $(if ($a.code) { $a.code } else { '-' })) $null $cDim; $info.Anchor = 'Left'
+            $rivalRows.Controls.Add($pic, 0, $k); $rivalRows.Controls.Add($nm, 1, $k); $rivalRows.Controls.Add($info, 2, $k); $rivalRows.RowCount = $k + 1
+            $k++
+        }
+        if ($k -eq 0) { $l = New-Label 'Nobody is waiting right now.' $null $cDim; $rivalRows.Controls.Add($l, 1, 0); $rivalRows.RowCount = 1 }
+    }
+    $rivalRows.ResumeLayout()
+}
+$script:onlineTask = $null; $script:onlineAt = [DateTime]::MinValue
+$onlineTimer = New-Object System.Windows.Forms.Timer; $onlineTimer.Interval = 150
+$onlineTimer.Add_Tick({      # as $rankTimer: the request on the network's threads, looked at here on the window's own
+    $t = $script:onlineTask
+    if (-not $t -or -not $t.IsCompleted) { return }
+    $onlineTimer.Stop(); $script:onlineTask = $null
+    if ($t.Status -ne 'RanToCompletion') { Set-RivalCard $null; return }
+    try { Set-RivalCard (ConvertFrom-Json $t.Result) } catch { Set-RivalCard $null }
+})
+function Start-OnlineFetch {
+    $script:onlineAt = Get-Date
+    try {
+        if (-not $script:http) { $script:http = New-Object System.Net.Http.HttpClient; $script:http.Timeout = [TimeSpan]::FromSeconds(5) }
+        $script:onlineTask = $script:http.GetStringAsync("http://$(Get-ArenaServer):8080/online.json")
+        $onlineTimer.Start()
+    } catch { Set-RivalCard $null }
+}
+$onlineEvery = New-Object System.Windows.Forms.Timer; $onlineEvery.Interval = 20000      # every 20 s while the Home page is shown
+$onlineEvery.Add_Tick({ if ($script:curPage -eq 'Home' -and -not $script:onlineTask) { Start-OnlineFetch } })
+$onlineEvery.Start()
+Set-RivalCard ([pscustomobject]@{ players = 0; waiting = @(); playing = 0 }); $rivalCount.Text = 'Looking at the server...'
 
 $statusCard = New-Card
 [void]$statusCard.Controls.Add((New-Label 'Ready to play' $fontH2))
@@ -872,6 +938,7 @@ function Update-Home {
                        elseif ($om) { "Online: Battle Arenas on $(Get-ArenaServer). In the game: Online > Battle Arenas." }
                        else { 'Online: Battle Arenas are off (Online page).' })
     if (((Get-Date) - $script:rankAt).TotalSeconds -gt 60 -and -not $script:rankTask) { Start-RankFetch }
+    if (((Get-Date) - $script:onlineAt).TotalSeconds -gt 15 -and -not $script:onlineTask) { Start-OnlineFetch }      # (2026-12-01) who waits for a rival
 }
 
 # --- Controls page: the controller test

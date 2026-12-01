@@ -382,6 +382,11 @@ static void rbg_step_body(Ctx *c) {
             LOG("r1: RB NET: ROLLBACK OFF FOR THIS MATCH: %s; the match goes on delay-based: every frame waits for the other player's pad\n",
                 donly ? "F1 > Online > Rollback: delay only (graphics.ini rollback_delay_only = on)" : rb_norollback_asked() ? "asked for by SSBU_RB_NET_NOROLLBACK" : g_rg_nomem == 1 ? "not enough memory for the snapshot ring (the base state needs about one copy of the game's memory in free commit)" : "the ring broke on the way: off for the rest of this session");
             printf("[rbnet] rollback OFF for this match (%s): delay-based, the game waits for the other player's input every frame\n", donly ? "F1: Low memory" : rb_norollback_asked() ? "SSBU_RB_NET_NOROLLBACK" : "not enough memory"); fflush(stdout);
+            if (!donly && !rb_norollback_asked()) {     /* (2026-12-01, owner: say it when rollback is off; Low memory is said by menu.cpp) */
+                void menu_popup(const char *title, const char *text);
+                menu_popup("Rollback is OFF in this fight", g_rg_nomem == 1 ? "Not enough free memory for rollback: this fight is delay-based.\nClose other programs, or choose F1 > Online > Rollback mode > Low memory."
+                                                                            : "Rollback stopped working in this session: the fights are delay-based until the game starts again.");
+            }
         }
         if (g_rbg_wdfix) g_ra_wd_pause = 1;
         g_rbg_in_match = 1;
