@@ -104,7 +104,7 @@ def delay_only_restore(gini, config_dir):
         with open(gini + '.tmp', 'wb') as f:
             f.write(nl.join(lines))
         os.replace(gini + '.tmp', gini)
-        print('F1 > Online > Rollback: delay only is ON again (it was turned off by an update; once only, your later choice stays)')
+        print('F1 > Online > Rollback mode is Low memory again (it was turned off by an update; once only, your later choice stays)')
     except OSError:
         pass
 

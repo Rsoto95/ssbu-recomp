@@ -1394,23 +1394,35 @@ static void sec_experimental(void) {
         ImGui::SameLine();
         if (rb_have) ImGui::TextDisabled("smooth online fights at high ping; both players need it on");
         else ImGui::TextDisabled("not in this build yet");
-        if (getenv("SSBU_RB_NET")) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "Rollback is active in this run (SSBU_RB_NET=%s).", getenv("SSBU_RB_NET"));
+        if (getenv("SSBU_RB_NET"))      /* (2026-12-01) no internal names: what the player has in this game */
+            ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), gfx_rb_delay_only() ? "Rollback is ON in this game, in Low memory mode: your side does not roll back."
+                                                                                  : "Rollback is ON in this game.");
         else if (rb_have) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1), "Rollback is OFF in this run: arena fights use the game's own netcode. It is on again at the next start.");
         if (rb_have && !rb_on && rb_on0) ImGui::TextDisabled("Off for the next start only; the start after it has rollback again.");
         /* (2026-11-07, owner: "a button: rollback delay only", friends with 16 GB PCs; short text for quick readers)
-         * graphics.ini rollback_delay_only, read at the start (gfx_options.c; rollback_controller.c makes no ring) */
+         * graphics.ini rollback_delay_only, read at the start (gfx_options.c; rollback_controller.c makes no ring).
+         * (2026-12-01, owner: an ON / OFF switch named "delay only" read as "rollback off" when it was OFF) two mode buttons,
+         * the chosen one lit: Full rollback (rollback_delay_only = off) / Low memory (= on). */
         if (rb_on) {
             static int donly = -1, donly0;
             if (donly < 0) { donly = gfx_rb_delay_only(); donly0 = donly; }
-            if (onoff("rbdelay", donly != 0, true)) {
-                donly = !donly; ini("rollback_delay_only", donly ? "on" : "off");
-                printf("menu: rollback delay only: %s (at the next start)\n", donly ? "on" : "off"); fflush(stdout);
+            ImGui::Text("Rollback mode:"); ImGui::SameLine();
+            for (int k = 0; k < 2; k++) {
+                bool lit = (donly != 0) == (k == 1);
+                ImGui::PushStyleColor(ImGuiCol_Button, lit ? ImVec4(0.20f, 0.60f, 0.25f, 1) : ImVec4(0.30f, 0.30f, 0.33f, 1));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, lit ? ImVec4(0.25f, 0.70f, 0.30f, 1) : ImVec4(0.42f, 0.42f, 0.45f, 1));
+                if (ImGui::Button(k == 0 ? "Full rollback##rbmode" : "Low memory: no rollback##rbmode") && !lit) {
+                    donly = k; ini("rollback_delay_only", donly ? "on" : "off");
+                    printf("menu: rollback mode: %s (at the next start)\n", donly ? "low memory (no rollback on this side)" : "full rollback"); fflush(stdout);
+                }
+                ImGui::PopStyleColor(2);
+                if (k == 0) ImGui::SameLine();
             }
-            ImGui::SameLine(); ImGui::Text("Rollback: delay only (saves ~3 GB)");
-            tag(1, donly != donly0);
-            help("Lots of rollbacks or stutter, or 16 GB of RAM? Turn it ON.\n"
-                 "Your side stops rolling back and uses ~3 GB less memory. Input delay goes automatic (from the ping). "
-                 "The other player keeps rollback.");
+            ImGui::SameLine(); tag(1, donly != donly0);
+            if (!donly) help("Normal. A late input is corrected by rolling the game back a few frames. Uses ~3 GB more memory.\n"
+                             "Lots of stutter, or a PC with 16 GB of RAM? Choose Low memory.");
+            else help("Your side does NOT roll back: input delay goes automatic (from the ping) and the game uses ~3 GB less memory. "
+                      "The other player keeps rollback. For PCs with 16 GB of RAM or lots of stutter. Choose Full rollback to go back.");
         }
         sec_online();
     }
