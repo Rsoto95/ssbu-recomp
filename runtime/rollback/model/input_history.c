@@ -39,6 +39,11 @@ void rb_input_reset(int nplayers, int local, int delay) {
 }
 /* The input delay in force (after the clamp in rb_input_reset). */
 int rb_input_delay(void) { return g_input_delay; }
+/* (2026-11-29) a larger input delay in the middle of a match (net_session.c: the other game got this game's pads late again and
+ * again): the next local pad is stored `delay` frames ahead and the one frame between is the newest pad repeated
+ * (rb_input_local). Only larger: a smaller one would need two pads for one frame. Every pad keeps its frame number, so the
+ * other game needs to know nothing. */
+void rb_input_raise_delay(int delay) { if (delay > g_input_delay) g_input_delay = delay > 15 ? 15 : delay; }
 
 /* A stick value inside the rest zone is exactly 0, anything else is kept: controller noise must not cause a rollback. */
 static int16_t stick_to_rest(int16_t v) { return (v >= -RB_STICK_REST && v <= RB_STICK_REST) ? 0 : v; }
@@ -55,7 +60,11 @@ int rb_pad_equal(const RbPad *a, const RbPad *b) {
 RbPad rb_input_local(int frame, RbPad now) {
     static const RbPad zero;
     int store_frame = frame + g_input_delay;
-    for (int f = g_local_newest_frame + 1; f < store_frame; f++) { g_local_pad[f & RING_MASK] = zero; g_local_pad_frame[f & RING_MASK] = f; }     /* the first frames: nothing pressed */
+    /* the first frames: nothing pressed; (2026-11-29) a gap after rb_input_raise_delay: the newest pad repeated (a frame held, never
+     * a frame with everything let go) */
+    RbPad fill = zero;
+    if (g_local_newest_frame > 0 && g_local_pad_frame[g_local_newest_frame & RING_MASK] == g_local_newest_frame) fill = g_local_pad[g_local_newest_frame & RING_MASK];
+    for (int f = g_local_newest_frame + 1; f < store_frame; f++) { g_local_pad[f & RING_MASK] = fill; g_local_pad_frame[f & RING_MASK] = f; }
     if (store_frame > g_local_newest_frame) { g_local_pad[store_frame & RING_MASK] = rb_pad_rest(now); g_local_pad_frame[store_frame & RING_MASK] = store_frame; g_local_newest_frame = store_frame; }
     return g_local_pad_frame[frame & RING_MASK] == frame ? g_local_pad[frame & RING_MASK] : zero;
 }

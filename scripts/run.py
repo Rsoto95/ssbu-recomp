@@ -45,7 +45,7 @@ def ini_on(path, key):
     return False
 
 
-def ini_rollback_back_on(path, key=b'rollback', off_values=(b'off', b'0', b'no', b'false'), new=b'on'):
+def ini_rollback_back_on(path):
     """(2026-11-28, owner: "esa opcion no deberia ser para siempre ... luego se tiene que poner el default rollback on")
     rollback = off in a graphics.ini holds for ONE start: this run plays without rollback and the file says on again, so
     the next start has it (a friend had turned it off once in F1 and every arena fight with him fell back to the game's
@@ -55,7 +55,6 @@ def ini_rollback_back_on(path, key=b'rollback', off_values=(b'off', b'0', b'no',
             data = f.read()
     except OSError:
         return False
-    bkey = key if isinstance(key, bytes) else key.encode()
     lines = data.split(b'\n')
     hit = False
     for i, line in enumerate(lines):
@@ -63,8 +62,8 @@ def ini_rollback_back_on(path, key=b'rollback', off_values=(b'off', b'0', b'no',
         key = k.strip().lower()
         if key.startswith(b'\xef\xbb\xbf'):
             key = key[3:].strip()
-        if sep and key == bkey and v.split(b'#')[0].split(b';')[0].strip().lower() in off_values:
-            lines[i] = (b'\xef\xbb\xbf' if k.lstrip().startswith(b'\xef\xbb\xbf') else b'') + bkey + b' = ' + new + (b'\r' if line.endswith(b'\r') else b'')
+        if sep and key == b'rollback' and v.split(b'#')[0].split(b';')[0].strip().lower() in (b'off', b'0', b'no', b'false'):
+            lines[i] = (b'\xef\xbb\xbf' if k.lstrip().startswith(b'\xef\xbb\xbf') else b'') + b'rollback = on' + (b'\r' if line.endswith(b'\r') else b'')
             hit = True
     if not hit:
         return False
@@ -75,6 +74,39 @@ def ini_rollback_back_on(path, key=b'rollback', off_values=(b'off', b'0', b'no',
         return True
     except OSError:
         return False
+
+
+DELAY_ONLY_RESTORE = {'a2f1f902', '2414b402', '1575d74c'}    # share_id.txt of OBEDDD, Hitboy, Laslowoomy (their log names)
+
+
+def delay_only_restore(gini, config_dir):
+    """(2026-11-29, owner: "a obedd, hitboy y laslowoomy enciendeles devuelta esa opcion ... solo 1 vez obvio ya luego si ellos
+    la apagan es cuestion de ellos") runtime 9649ae0 (delay only for one start) turned their F1 > Online > Rollback: delay only
+    off; on these three copies (config/share_id.txt) it is set on again ONCE: delay_only_restored = 1 marks it done, and
+    whatever they choose afterwards is never touched."""
+    try:
+        sid = open(os.path.join(config_dir, 'share_id.txt')).read().strip()
+    except OSError:
+        return
+    if sid not in DELAY_ONLY_RESTORE or ini_get(gini, 'delay_only_restored'):
+        return
+    try:
+        with open(gini, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return
+    nl = b'\r\n' if b'\r\n' in data else b'\n'
+    lines = [l for l in data.split(nl) if l.split(b'=')[0].strip().lower().lstrip(b'\xef\xbb\xbf') not in (b'rollback_delay_only', b'delay_only_restored')]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    lines += [b'rollback_delay_only = on', b'delay_only_restored = 1', b'']
+    try:
+        with open(gini + '.tmp', 'wb') as f:
+            f.write(nl.join(lines))
+        os.replace(gini + '.tmp', gini)
+        print('F1 > Online > Rollback mode is Low memory again (it was turned off by an update; once only, your later choice stays)')
+    except OSError:
+        pass
 
 
 def ini_get(path, key):
@@ -785,19 +817,13 @@ def main():
     # started WITHOUT rollback, and every Battle Arena fight with him fell back to the game's own netcode ("no opponent
     # found in 10 s"). Before, only main_exe got it.
     old_rb_exe = os.path.splitext(a.exe)[0].endswith('_rb')
-    delay_only_once = False
+    if a.play:
+        delay_only_restore(gini, os.path.join(os.path.dirname(gini)))
     if a.play and not old_rb_exe and not a.mac and (not rb_moved or ini_get(gini, 'rollback') not in ('off', '0', 'no', 'false')):   # (fork: on unless graphics.ini says off; Windows and Linux)
         # F1 > Experimental > Rollback netcode: the normal exe and game DLL with SSBU_RB_NET (since R4 the ring saves the fight on
         # the normal build: runtime/rb_learned.c); the old pair ssbu_native_rb.exe + ssbu_game_r1.dll of an older install is not used
         rollback = True
         print('Rollback netcode on (the normal build; no second compile needed)')
-        # (2026-11-29, owner) F1 > Online > "Rollback: delay only" holds for this start only too: this run gets it through
-        # SSBU_RB_DELAY_ONLY (gfx_options.c, it wins over the file) and the file says off again, so the next start rolls back
-        if ini_on(gini, 'rollback_delay_only'):
-            delay_only_once = True
-            back = ini_rollback_back_on(gini, 'rollback_delay_only', (b'on', b'1', b'yes', b'true'), b'off')
-            print('Rollback: delay only for this start only (graphics.ini rollback_delay_only = on)%s' %
-                  ('; the file says off again, so the next start has full rollback' if back else ' - graphics.ini could not be set back to off'))
         if a.linux:
             print('Linux rollback is experimental: the two-instance stress test is still pending and a long match can still fail; fallback: SSBU_RB_NET_NOROLLBACK=1 or Rollback off in F1.')
     elif a.play and not old_rb_exe and not a.mac and rb_moved:
@@ -867,8 +893,6 @@ def main():
         env['SSBU_FIXED_SEED'] = a.seed
     if rollback and 'SSBU_RB_NET' not in env:
         env['SSBU_RB_NET'] = 'net'                    # rollback over the online connection (net_relay); needs online play on
-    if rollback and delay_only_once:
-        env['SSBU_RB_DELAY_ONLY'] = '1'               # (this start only; graphics.ini says off again)
     if a.play and rollback:                           # (fork) the group's settings and lobby, see PLAY_DEFAULTS
         full_rerun = ini_get(gini, 'rerun_lite') in ('off', '0', 'no', 'false')
         for k, v in PLAY_DEFAULTS.items():

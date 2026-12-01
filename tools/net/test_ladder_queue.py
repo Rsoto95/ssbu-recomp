@@ -2,8 +2,9 @@
 """The ladder queue through ssbu_lobby.py over UDP (2026-11-03): two games with accounts join the queue (TOURNEY op 15),
 the lobby pairs them into a ladder match (a one-set tournament: "lk"), the set is played exactly as a tournament set
 (stage strikes, ready at the set-up, the rollback search pairs only the two, both RESULTs count a game) and when it is
-over both ratings change ("lr", "lq", /ladder.json, /ladder_matches.json). Also: leaving the queue, a player of a
-tournament cannot queue, a casual rollback match is never ranked, the tournament list never shows ladder matches.
+over it is recorded with both ratings before and after ("lr", "lq", /ladder.json, /ladder_matches.json): since 2026-12-01
+each game changed them by itself (ladder.py). Also: leaving the queue, a player of a tournament cannot queue, a casual
+rollback match is ranked too (every 1-on-1 game is), the tournament list never shows ladder matches.
     python -m unittest tools/net/test_ladder_queue.py        (standard library only)"""
 import json
 import os
@@ -102,7 +103,7 @@ class LadderQueueTest(TL.TournamentLobbyTest):
         self.assertEqual(vb["lr"][1:4], ["0", "0", "2"])
         self.assertGreater(int(va["lr"][5]), int(va["lr"][4]))      # (rating up)
         self.assertLess(int(vb["lr"][5]), int(vb["lr"][4]))         # (rating down)
-        self.assertEqual(va["lq"][4:6], ["1", "0"])                 # (sets won - lost)
+        self.assertEqual(va["lq"][4:6], ["2", "0"])                 # (games won - lost: 2026-12-01, every game is rated)
         table = json.loads(self.get("/ladder.json"))
         self.assertEqual([r["name"] for r in table], ["Rober", "napky"])
         self.assertEqual(table[0]["fighters"][0]["key"], "mario")
@@ -114,7 +115,7 @@ class LadderQueueTest(TL.TournamentLobbyTest):
         self.assertEqual(t["sets"][0]["games"][0]["chars"], ["Mario", "Fox"])
         h = json.loads(self.get("/player/Rober.json"))
         self.assertEqual((h["sets"][0]["opponent"], h["sets"][0]["won"], h["sets"][0]["tid"]), ("napky", True, ms[0]["tid"]))
-        self.assertIn(b"<title>SSBU ladder</title>", self.get("/ladder"))
+        self.assertIn(b"<title>SSBU ranking</title>", self.get("/ladder"))
 
     def test_leave_the_queue_and_tournament_players(self):
         a, b, c = self.fake("Rober"), self.fake("napky"), self.fake("Fredy")
@@ -143,8 +144,8 @@ class LadderQueueTest(TL.TournamentLobbyTest):
         time.sleep(2.0)
         _, v = a.view(0)
         self.assertNotIn("lk", v, "".join(self.lines[-20:]))
-        self.assertEqual(v["lr"][1], "1")                           # (Rober wins the set, and it counts)
-        self.assertGreater(int(v["lr"][5]), int(v["lr"][4]))
+        self.assertEqual(v["lr"][1], "1")                           # (Rober wins the set)
+        self.assertEqual(int(v["lr"][5]), int(v["lr"][4]))          # (2026-12-01: no game was played, no rating change)
 
     def to_fight(self, a, b):
         """two queued fakes through the stage strikes to their paired match: (host, guest)"""
@@ -240,11 +241,10 @@ class LadderQueueTest(TL.TournamentLobbyTest):
         result(h, seed, g.ip, 0, (2, 1), chara("mario"), chara("fox"))
         self.assertEqual(h.ack(seed)[0], L.OUT_WAIT)
         result(g, seed, h.ip, 1, (2, 1), chara("mario"), chara("fox"))
-        self.assertEqual(g.ack(seed)[0], L.OUT_WAIT)
+        self.assertEqual(g.ack(seed)[0], L.OUT_OK)                  # (2026-12-01: the second report settles the game at once)
         self.assertEqual(h.ack(seed)[0], L.OUT_OK)
-        self.assertEqual(g.ack(seed)[0], L.OUT_OK)
 
-    def test_casual_match_not_ranked(self):
+    def test_casual_match_is_ranked(self):
         a, b = self.fake("Rober"), self.fake("napky")
         a.match(L.KIND_ROLLBACK, 1)
         b.match(L.KIND_ROLLBACK, 1)
@@ -255,7 +255,7 @@ class LadderQueueTest(TL.TournamentLobbyTest):
             b.result(0x9000, a.ip, 1, (2, 0))
         time.sleep(0.2)
         table = json.loads(self.get("/ladder.json"))
-        self.assertEqual([(r["wins"], r["losses"]) for r in table], [(0, 0), (0, 0)])
+        self.assertEqual([(r["wins"], r["losses"]) for r in table], [(1, 0), (0, 1)])     # (2026-12-01: every game is rated)
 
     def test_casual_match_counts_the_score(self):
         """(2026-11-08) the win counter (1.8 score) is the casual match's too: both games send the same RESULT, the

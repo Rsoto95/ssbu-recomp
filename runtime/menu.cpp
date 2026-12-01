@@ -50,6 +50,8 @@ extern char **environ;
 #endif
 #include "imgui.h"
 #include "net_stats.h"
+#include "inflate_mini.h"
+#include "rank_badges.h"             /* (2026-12-01) the rank emblems' pictures (media/ranks; tools/make_rank_badges.py) */
 extern "C" int online_menu_status(int *players, int *ms, int *narenas, char codes[][6], int *members, int *most, int cap);   /* online_menu.inc (nnnet.c) */
 extern "C" const char *online_menu_server(void);
 typedef struct { int number; uint32_t gid; char code[6]; int members, most, n; int seat[8]; char name[8][11]; } OmStation;      /* online_menu.inc: the same */
@@ -575,6 +577,35 @@ static ImGuiKey vk_key(int vk) {
     return ImGuiKey_None;
 }
 
+/* (2026-12-01) the rank emblems' pictures (media/ranks, baked into rank_badges.h) live in the font atlas: each badge at
+ * three sizes (128, 64, 32 px; draw_emblem takes the smallest at least as big as it draws, so the linear filter never
+ * shrinks one by more than half). The renderers need nothing new: it is the same texture as the text. */
+static int g_badge_rect[RANK_BADGE_COUNT][RANK_BADGE_MIPS];
+static ImVec2 g_badge_uv[RANK_BADGE_COUNT][RANK_BADGE_MIPS][2];
+static int g_badges_ok;
+static void badges_reserve(ImFontAtlas *a) {
+    for (int b = 0; b < RANK_BADGE_COUNT; b++)
+        for (int m = 0; m < RANK_BADGE_MIPS; m++) g_badge_rect[b][m] = a->AddCustomRectRegular(k_rank_badge_sizes[m], k_rank_badge_sizes[m]);
+}
+static void badges_fill(ImFontAtlas *a, unsigned char *px, int w) {     /* after the atlas was built: the pictures into their rectangles */
+    unsigned char *raw = px ? (unsigned char *)malloc(RANK_BADGE_RAW) : NULL;
+    long n = raw ? inflate_mini(k_rank_badges_z, RANK_BADGE_Z, raw, RANK_BADGE_RAW) : -1;
+    const unsigned char *p = raw;
+    int ok = n == RANK_BADGE_RAW;
+    for (int b = 0; b < RANK_BADGE_COUNT && ok; b++)
+        for (int m = 0; m < RANK_BADGE_MIPS && ok; m++) {
+            int sz = k_rank_badge_sizes[m];
+            const ImFontAtlasCustomRect *r = a->GetCustomRectByIndex(g_badge_rect[b][m]);
+            if (!r->IsPacked()) { ok = 0; break; }
+            for (int y = 0; y < sz; y++) memcpy(px + ((size_t)(r->Y + y) * (size_t)w + r->X) * 4, p + (size_t)y * sz * 4, (size_t)sz * 4);
+            p += (size_t)sz * sz * 4;
+            a->CalcCustomRectUV(r, &g_badge_uv[b][m][0], &g_badge_uv[b][m][1]);
+        }
+    free(raw);
+    g_badges_ok = ok;
+    if (!ok) printf("menu: rank emblems: the pictures could not be unpacked (%ld bytes); simple shapes drawn instead\n", n);
+}
+
 static void im_init(int h) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
@@ -641,7 +672,9 @@ static void im_init(int h) {
 #endif
     st.ScaleAllSizes(px / 15.0f);
     int bpp = 0;
+    badges_reserve(io.Fonts);
     io.Fonts->GetTexDataAsRGBA32(&g_font_px, &g_font_w, &g_font_h, &bpp);
+    badges_fill(io.Fonts, g_font_px, g_font_w);
     io.Fonts->SetTexID((ImTextureID)1);
     QueryPerformanceFrequency(&g_qpf);
     g_im_ready = 1;
@@ -666,6 +699,106 @@ static void tag(int restart, int changed) {
 }
 static bool combo(const char *label, int *v, const char *const *names, int n) { return ImGui::Combo(label, v, names, n); }
 static void help(const char *s) { ImGui::PushTextWrapPos(0.0f); ImGui::TextDisabled("%s", s); ImGui::PopTextWrapPos(); }
+
+/* ------------------------------------------------------------------ ranks (2026-12-01, tools/net/ladder.py)
+ * The rank codes the lobby sends (NET_RANK_*): 1 placement, 2..19 Hierro III .. Diamante I, 20 Maestro, 21 Gran Maestro,
+ * 22 Leyenda. The emblem is the rank's picture (media/ranks, the same files as the web page /ladder; badges_fill), a dashed
+ * outline with "?" during placement. Without the pictures (they could not be unpacked) a shield in the rank's colour is
+ * drawn: one to three pips for the division (I = three), a star for Maestro and above. */
+static const char *const k_rank_metal[6] = {"Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante"};
+static const ImU32 k_rank_dark[6] = {IM_COL32(0x6b, 0x6f, 0x76, 255), IM_COL32(0x9a, 0x5a, 0x2c, 255), IM_COL32(0x8d, 0x98, 0xa5, 255),
+                                     IM_COL32(0xb8, 0x86, 0x0b, 255), IM_COL32(0x2a, 0x9d, 0x8f, 255), IM_COL32(0x3b, 0x6f, 0xd8, 255)};
+static const ImU32 k_rank_light[6] = {IM_COL32(0x9a, 0xa0, 0xa8, 140), IM_COL32(0xd0, 0x8a, 0x52, 140), IM_COL32(0xdf, 0xe5, 0xec, 140),
+                                      IM_COL32(0xf5, 0xcf, 0x55, 140), IM_COL32(0x7f, 0xe0, 0xd3, 140), IM_COL32(0x9c, 0xc0, 0xff, 140)};
+static const char *rank_name(int code, char *buf, size_t n) {
+    if (code == NET_RANK_LEYENDA) snprintf(buf, n, "Leyenda");
+    else if (code == NET_RANK_GRAN_MAESTRO) snprintf(buf, n, "Gran Maestro");
+    else if (code == NET_RANK_MAESTRO) snprintf(buf, n, "Maestro");
+    else if (code >= NET_RANK_FIRST && code <= NET_RANK_LAST_DIV) { int i = code - NET_RANK_FIRST; snprintf(buf, n, "%s %s", k_rank_metal[i / 3], i % 3 == 0 ? "III" : i % 3 == 1 ? "II" : "I"); }
+    else if (code == NET_RANK_PLACEMENT) snprintf(buf, n, "Placement");
+    else snprintf(buf, n, "%s", "");
+    return buf;
+}
+static ImU32 rank_color(int code) {                    /* the rank's main colour (text next to the emblem) */
+    if (code == NET_RANK_LEYENDA) return IM_COL32(0xff, 0xe3, 0x8f, 255);      /* (its picture: white gold with a halo) */
+    if (code == NET_RANK_GRAN_MAESTRO) return IM_COL32(0xd9, 0x8c, 0xff, 255); /* (royal purple and gold, winged) */
+    if (code == NET_RANK_MAESTRO) return IM_COL32(0xb3, 0x86, 0xff, 255);
+    if (code >= NET_RANK_FIRST && code <= NET_RANK_LAST_DIV) return k_rank_light[(code - NET_RANK_FIRST) / 3] | IM_COL32(0, 0, 0, 255);
+    return IM_COL32(0x9a, 0x9a, 0x93, 255);
+}
+static void draw_emblem(ImDrawList *dl, ImVec2 c, float s, int code, float alpha = 1.0f) {
+    if (code <= NET_RANK_NONE || code > NET_RANK_LEYENDA) return;
+    if (code >= NET_RANK_FIRST && g_badges_ok) {        /* the picture: the smallest size at least as big as drawn */
+        int b = code - NET_RANK_FIRST, m = 0;
+        for (int k = RANK_BADGE_MIPS - 1; k >= 0; k--) if ((float)k_rank_badge_sizes[k] >= s) { m = k; break; }
+        float h = s * 0.5f;
+        dl->AddImage((ImTextureID)1, ImVec2(c.x - h, c.y - h), ImVec2(c.x + h, c.y + h), g_badge_uv[b][m][0], g_badge_uv[b][m][1],
+                     IM_COL32(255, 255, 255, (int)(255 * alpha)));
+        return;
+    }
+    static const float shape[][2] = {{-0.40f, -0.46f}, {0.40f, -0.46f}, {0.40f, 0.02f}, {0.36f, 0.18f}, {0.25f, 0.32f}, {0.12f, 0.42f}, {0.0f, 0.48f},
+                                     {-0.12f, 0.42f}, {-0.25f, 0.32f}, {-0.36f, 0.18f}, {-0.40f, 0.02f}};
+    const int np = (int)(sizeof shape / sizeof shape[0]);
+    ImVec2 outer[16], inner[16];
+    for (int i = 0; i < np; i++) {
+        outer[i] = ImVec2(c.x + shape[i][0] * s, c.y + shape[i][1] * s);
+        inner[i] = ImVec2(c.x + shape[i][0] * s * 0.68f, c.y + (shape[i][1] * 0.68f + 0.02f) * s);
+    }
+    auto fade = [alpha](ImU32 col) { return (col & 0x00FFFFFF) | ((ImU32)(((col >> 24) & 255) * alpha) << 24); };
+    if (code == NET_RANK_PLACEMENT) {
+        for (int i = 0; i < np; i += 1) if (i % 2 == 0) dl->AddLine(outer[i], outer[(i + 1) % np], fade(IM_COL32(0x8a, 0x8a, 0x85, 255)), s * 0.07f);
+        ImFont *f = ImGui::GetFont();
+        ImVec2 ts = f->CalcTextSizeA(s * 0.5f, FLT_MAX, 0.0f, "?");
+        dl->AddText(f, s * 0.5f, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), fade(IM_COL32(0x8a, 0x8a, 0x85, 255)), "?");
+        return;
+    }
+    ImU32 dark, light, rim;
+    if (code >= NET_RANK_FIRST && code <= NET_RANK_LAST_DIV) { int m = (code - NET_RANK_FIRST) / 3; dark = k_rank_dark[m]; light = k_rank_light[m]; rim = dark; }
+    else if (code == NET_RANK_MAESTRO) { dark = IM_COL32(0x6d, 0x28, 0xd9, 255); light = IM_COL32(0xc4, 0xa1, 0xff, 140); rim = dark; }
+    else if (code == NET_RANK_GRAN_MAESTRO) { dark = IM_COL32(0x5b, 0x16, 0x9e, 255); light = IM_COL32(0xd9, 0x8c, 0xff, 140); rim = IM_COL32(0xff, 0xd5, 0x4a, 255); }
+    else { dark = IM_COL32(0xb9, 0x1c, 0x1c, 255); light = IM_COL32(0xff, 0x8a, 0x7a, 140); rim = IM_COL32(0xff, 0xd5, 0x4a, 255); }
+    dl->AddConvexPolyFilled(outer, np, fade(dark));
+    dl->AddPolyline(outer, np, fade(rim), ImDrawFlags_Closed, s * 0.05f);
+    dl->AddConvexPolyFilled(inner, np, fade(light));
+    if (code >= NET_RANK_FIRST && code <= NET_RANK_LAST_DIV) {
+        int pips = (code - NET_RANK_FIRST) % 3 + 1;
+        for (int k = 0; k < pips; k++) dl->AddCircleFilled(ImVec2(c.x + (k - (pips - 1) * 0.5f) * s * 0.175f, c.y + s * 0.02f), s * 0.067f, fade(IM_COL32(255, 255, 255, 235)), 12);
+    } else {                                             /* a five-pointed star: the centre pentagon and five triangles */
+        ImU32 sc = fade(code == NET_RANK_LEYENDA ? IM_COL32(0xff, 0xd5, 0x4a, 255) : IM_COL32(255, 255, 255, 255));
+        ImVec2 o[5], in[5];
+        for (int k = 0; k < 5; k++) {
+            float a0 = -1.5707963f + k * 1.2566371f, a1 = a0 + 0.6283185f;
+            o[k] = ImVec2(c.x + cosf(a0) * s * 0.23f, c.y + s * 0.03f + sinf(a0) * s * 0.23f);
+            in[k] = ImVec2(c.x + cosf(a1) * s * 0.095f, c.y + s * 0.03f + sinf(a1) * s * 0.095f);
+        }
+        dl->AddConvexPolyFilled(in, 5, sc);
+        for (int k = 0; k < 5; k++) dl->AddTriangleFilled(o[k], in[k], in[(k + 4) % 5], sc);
+    }
+}
+/* an emblem as an ImGui item of size s at the cursor (tables, the F1 page) */
+static void emblem_item(int code, float s) {
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(s * 0.85f, s));
+    draw_emblem(ImGui::GetWindowDrawList(), ImVec2(p.x + s * 0.425f, p.y + s * 0.5f), s, code);
+}
+/* one sentence: why the last game counted the way it did (NET_WHY_*), for this player */
+static const char *rank_why(const NetLadder &ld, char *buf, size_t n) {
+    const char *o = ld.game_opp[0] ? ld.game_opp : "your rival";
+    switch (ld.game_why) {
+    case NET_WHY_SAME_NET: snprintf(buf, n, "Not counted: you and %s play from the same network.", o); break;
+    case NET_WHY_PAIR_CAP: snprintf(buf, n, "Daily limit against %s reached: no more points from them until tomorrow. Play other people!", o); break;
+    case NET_WHY_REVIEW: snprintf(buf, n, "Waiting for review: the game was won without losing a stock, very fast."); break;
+    case NET_WHY_DISPUTED: snprintf(buf, n, "Not counted: the two games did not agree (a desync or a cut connection)."); break;
+    case NET_WHY_DRAW: snprintf(buf, n, "A draw: not counted."); break;
+    case NET_WHY_UNRANKED: snprintf(buf, n, "Not counted: %s has no ranked account.", o); break;
+    case NET_WHY_OPP_LEFT: snprintf(buf, n, "%s left the game: it counts as your win.", o); break;
+    case NET_WHY_YOU_LEFT: snprintf(buf, n, "You left the game: it counts as a loss."); break;
+    case NET_WHY_REDUCED: snprintf(buf, n, "Counted at %d%%: many games in a row against %s today.", ld.game_weight, o); break;
+    case NET_WHY_VOID: snprintf(buf, n, "Taken back by the admin."); break;
+    default: buf[0] = 0; break;
+    }
+    return buf;
+}
 
 static void sec_display(int cw, int ch) {
     int wm = display_window_mode();
@@ -996,6 +1129,11 @@ static int ini_read(const char *key, char *out, int n) {       /* "key = value" 
     return found;
 }
 static int off_word(const char *v) { return !*v || !strcmp(v, "0") || !_stricmp(v, "off") || !_stricmp(v, "no") || !_stricmp(v, "false"); }
+static int g_arena_alerts = -1;            /* (2026-12-01) graphics.ini arena_alerts (on by default): draw_online_alerts, F1 > Online */
+static int arena_alerts_on(void) {
+    if (g_arena_alerts < 0) { char v[16]; g_arena_alerts = !ini_read("arena_alerts", v, sizeof v) || !off_word(v); }
+    return g_arena_alerts;
+}
 static void online_init(void) {
     char v[128];
     memset(&O, 0, sizeof O);
@@ -1261,24 +1399,35 @@ static void sec_experimental(void) {
         ImGui::SameLine();
         if (rb_have) ImGui::TextDisabled("smooth online fights at high ping; both players need it on");
         else ImGui::TextDisabled("not in this build yet");
-        if (getenv("SSBU_RB_NET")) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "Rollback is active in this run (SSBU_RB_NET=%s).", getenv("SSBU_RB_NET"));
+        if (getenv("SSBU_RB_NET"))      /* (2026-12-01) no internal names: what the player has in this game */
+            ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), gfx_rb_delay_only() ? "Rollback is ON in this game, in Low memory mode: your side does not roll back."
+                                                                                  : "Rollback is ON in this game.");
         else if (rb_have) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1), "Rollback is OFF in this run: arena fights use the game's own netcode. It is on again at the next start.");
         if (rb_have && !rb_on && rb_on0) ImGui::TextDisabled("Off for the next start only; the start after it has rollback again.");
         /* (2026-11-07, owner: "a button: rollback delay only", friends with 16 GB PCs; short text for quick readers)
-         * graphics.ini rollback_delay_only, read at the start (gfx_options.c; rollback_controller.c makes no ring) */
+         * graphics.ini rollback_delay_only, read at the start (gfx_options.c; rollback_controller.c makes no ring).
+         * (2026-12-01, owner: an ON / OFF switch named "delay only" read as "rollback off" when it was OFF) two mode buttons,
+         * the chosen one lit: Full rollback (rollback_delay_only = off) / Low memory (= on). */
         if (rb_on) {
             static int donly = -1, donly0;
             if (donly < 0) { donly = gfx_rb_delay_only(); donly0 = donly; }
-            if (onoff("rbdelay", donly != 0, true)) {
-                donly = !donly; ini("rollback_delay_only", donly ? "on" : "off");
-                printf("menu: rollback delay only: %s (at the next start)\n", donly ? "on" : "off"); fflush(stdout);
+            ImGui::Text("Rollback mode:"); ImGui::SameLine();
+            for (int k = 0; k < 2; k++) {
+                bool lit = (donly != 0) == (k == 1);
+                ImGui::PushStyleColor(ImGuiCol_Button, lit ? ImVec4(0.20f, 0.60f, 0.25f, 1) : ImVec4(0.30f, 0.30f, 0.33f, 1));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, lit ? ImVec4(0.25f, 0.70f, 0.30f, 1) : ImVec4(0.42f, 0.42f, 0.45f, 1));
+                if (ImGui::Button(k == 0 ? "Full rollback##rbmode" : "Low memory: no rollback##rbmode") && !lit) {
+                    donly = k; ini("rollback_delay_only", donly ? "on" : "off");
+                    printf("menu: rollback mode: %s (at the next start)\n", donly ? "low memory (no rollback on this side)" : "full rollback"); fflush(stdout);
+                }
+                ImGui::PopStyleColor(2);
+                if (k == 0) ImGui::SameLine();
             }
-            ImGui::SameLine(); ImGui::Text("Rollback: delay only (saves ~3 GB)");
-            tag(1, donly != donly0);
-            if (donly && !donly0) ImGui::TextDisabled("On for the next start only; the start after it has full rollback again.");
-            help("Lots of rollbacks or stutter, or 16 GB of RAM? Turn it ON.\n"
-                 "Your side stops rolling back and uses ~3 GB less memory. Input delay goes automatic (from the ping). "
-                 "The other player keeps rollback. It holds for the next start only; the start after it has full rollback again.");
+            ImGui::SameLine(); tag(1, donly != donly0);
+            if (!donly) help("Normal. A late input is corrected by rolling the game back a few frames. Uses ~3 GB more memory.\n"
+                             "Lots of stutter, or a PC with 16 GB of RAM? Choose Low memory.");
+            else help("Your side does NOT roll back: input delay goes automatic (from the ping) and the game uses ~3 GB less memory. "
+                      "The other player keeps rollback. For PCs with 16 GB of RAM or lots of stutter. Choose Full rollback to go back.");
         }
         sec_online();
     }
@@ -1379,6 +1528,67 @@ static void sec_experimental(void) {
         ImGui::SameLine(); ImGui::TextDisabled("(progress not saved by the game is lost)");
     }
 }
+/* (2026-12-01) F1 > Online: this player's rank as the lobby last said it (the 'R''K' block), its progress, the last game's
+ * outcome, and how ranks work, step by step (the players must manage alone) */
+static float rank_floor(int code) {
+    return code >= NET_RANK_GRAN_MAESTRO ? 2100.0f : code >= NET_RANK_MAESTRO ? 1950.0f : 1050.0f + (code - NET_RANK_FIRST) * 50.0f;
+}
+static void sec_rank(void) {
+    NetLadder ld; net_ladder_get(&ld);
+    if (ld.state == NET_LADDER_UNRANKED) { ImGui::TextDisabled("Rank: not ranked (%s)", ld.text); return; }
+    if (ld.state != NET_LADDER_RANKED) return;
+    char nm[32], nm2[32], line[256];
+    int code = ld.rank ? ld.rank : NET_RANK_PLACEMENT;
+    emblem_item(code, ImGui::GetTextLineHeight() * 3.4f);
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    ImGui::PushStyleColor(ImGuiCol_Text, rank_color(code));
+    ImGui::SetWindowFontScale(1.35f);
+    ImGui::TextUnformatted(code >= NET_RANK_FIRST ? rank_name(code, nm, sizeof nm) : "Placement");
+    ImGui::SetWindowFontScale(1.0f);
+    ImGui::PopStyleColor();
+    ImGui::Text("%s  -  rating %d  -  #%d  -  %d won, %d lost", ld.text, ld.rating, ld.place, ld.wins, ld.losses);
+    if (code == NET_RANK_PLACEMENT) {
+        int need = ld.placement > 0 ? ld.placement : 10;
+        ImGui::ProgressBar(ld.placed / (float)need, ImVec2(ImGui::GetFontSize() * 14, 0), "");
+        ImGui::SameLine(); ImGui::Text("Placement: %d of %d games. Your rank shows after the last one.", ld.placed < need ? ld.placed : need, need);
+    } else if (ld.beaten_need > 0) {
+        int more = ld.beaten_need - ld.beaten;
+        ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1), "Your rating is worth %s: win against %d more different player%s this season to show it.",
+                           rank_name(ld.rating_rank, nm2, sizeof nm2), more, more == 1 ? "" : "s");
+    } else if (code >= NET_RANK_FIRST && code < NET_RANK_GRAN_MAESTRO) {
+        float lo = rank_floor(code), hi = rank_floor(code + 1), f = (ld.rating - lo) / (hi - lo);
+        ImGui::ProgressBar(f < 0 ? 0 : f > 1 ? 1 : f, ImVec2(ImGui::GetFontSize() * 14, 0), "");
+        ImGui::SameLine(); ImGui::Text("Next: %s at %d", rank_name(code + 1, nm2, sizeof nm2), (int)hi);
+    }
+    if (ld.game_seq) {
+        char why[256];
+        snprintf(line, sizeof line, "Last game against %s: %+d", ld.game_opp[0] ? ld.game_opp : "?", ld.game_delta);
+        ImGui::TextColored(ld.game_delta > 0 ? ImVec4(0.45f, 0.9f, 0.45f, 1) : ld.game_delta < 0 ? ImVec4(1, 0.45f, 0.45f, 1) : ImVec4(0.7f, 0.7f, 0.7f, 1), "%s", line);
+        if (rank_why(ld, why, sizeof why)[0]) { ImGui::SameLine(); ImGui::TextDisabled("%s", why); }
+    }
+    ImGui::EndGroup();
+    if (ImGui::TreeNode("How ranks work")) {
+        help("1. Every online 1-on-1 game counts: Battle Arenas, Smash online, the ladder and tournaments. Just play; nothing to turn on.");
+        help("2. Your rank belongs to this PC: a new name or a reinstalled game keeps it.");
+        help("3. The first 10 games are placement. Then your rank shows: Hierro, Bronce, Plata, Oro, Platino, Diamante (each III, II, I), "
+             "Maestro (1950), Gran Maestro (2100). The #1 of the season (Diamante or more) is Leyenda.");
+        help("4. Winning raises your rating, losing lowers it; beating a stronger player gives more. You drop a division only a little "
+             "under its line, not after one bad game.");
+        help("5. Fair play: after 10 games in a row against the same person in a day each game is worth a little less; "
+             "two players on the same network do not count; leaving a game halfway counts as a loss; a game won too fast without "
+             "losing a stock waits for review; above Oro you need wins against 3 different people (5 for Diamante, 8 for Maestro, 10 for Gran Maestro).");
+        help("6. Your emblem shows next to your name in the fight and in the arena's table.");
+        char host[256];
+        snprintf(host, sizeof host, "%s", O.server);
+        char *colon = strrchr(host, ':'); if (colon) *colon = 0;
+        snprintf(line, sizeof line, "http://%s:8080/ladder", host);
+        ImGui::Text("The full table: %s", line);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Copy##rankweb")) { ImGui::SetClipboardText(line); printf("menu: ranking page link copied\n"); fflush(stdout); }
+        ImGui::TreePop();
+    }
+}
 static void sec_online(void) {
     if (InterlockedExchange(&g_osk_done, 0) == 1) { snprintf(O.join, sizeof O.join, "%s", g_osk_text); online_save(); }
     NetStats ns;
@@ -1389,13 +1599,30 @@ static void sec_online(void) {
     if (ns.state == NET_CONNECTED) ImGui::TextColored(col, "%s - %s, %d player%s%s", st[2], k_online_name[O0.mode], ns.players, ns.players == 1 ? "" : "s", "");
     else ImGui::TextColored(col, "%s%s%s", ns.state >= 0 && ns.state <= 3 ? st[ns.state] : "?", O0.mode ? " - " : "", O0.mode ? k_online_name[O0.mode] : "");
     if (ns.state == NET_CONNECTED && ns.ping_ms >= 0) { ImGui::SameLine(); ImGui::Text("  ping %d ms", ns.ping_ms); }
-    {   NetLadder ld; net_ladder_get(&ld);              /* ranked ladder (lobby 1.5): what the lobby said at the join and after each match */
-        static const char *const out[] = {"waiting for the other game", "counted", "draw (not counted)", "disputed (not counted)", "not ranked"};
-        if (ld.state == NET_LADDER_RANKED) {
-            ImGui::Text("Ladder:"); ImGui::SameLine();
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1), "%s  %d (+/- %d)  #%d  sets %d-%d", ld.text, ld.rating, ld.rd, ld.place, ld.wins, ld.losses);
-            if (ld.last_outcome >= 0 && ld.last_outcome <= 4) { ImGui::SameLine(); ImGui::TextDisabled("  last match: %s, set %d-%d", out[ld.last_outcome], ld.set_mine, ld.set_theirs); }
-        } else if (ld.state == NET_LADDER_UNRANKED) ImGui::TextDisabled("Ladder: not ranked (%s)", ld.text);
+    sec_rank();
+    {   /* (2026-12-01) who waits for a rival now: the Battle Arenas where a host is alone (the lobby's "OA" block) */
+        NetOpenArenas oa; net_open_arenas_get(&oa);
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.29f, 1), "Find a rival");
+        ImGui::SameLine(); ImGui::TextDisabled(oa.known ? "%d waiting in an arena, %d arena%s being played" : "(the server's list appears when you are online)",
+                                               oa.waiting, oa.playing, oa.playing == 1 ? "" : "s");
+        for (int k = 0; k < oa.n; k++) {
+            char rn[32];
+            emblem_item(oa.a[k].rank >= NET_RANK_FIRST ? oa.a[k].rank : NET_RANK_PLACEMENT, ImGui::GetTextLineHeight() * 1.15f);
+            ImGui::SameLine();
+            ImGui::Text("%s", oa.a[k].name);
+            ImGui::SameLine(); ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(rank_color(oa.a[k].rank >= NET_RANK_FIRST ? oa.a[k].rank : NET_RANK_PLACEMENT)), "%s",
+                                                  oa.a[k].rank >= NET_RANK_FIRST ? rank_name(oa.a[k].rank, rn, sizeof rn) : "no rank yet");
+            ImGui::SameLine(); ImGui::TextDisabled("waiting %d:%02d   Arena ID %s", oa.a[k].waited_s / 60, oa.a[k].waited_s % 60, oa.a[k].code[0] ? oa.a[k].code : "-");
+        }
+        help("To play with whoever waits longest: Online > Battle Arenas > search by Arena ID > RIVAL. Nobody waiting? Create an arena: "
+             "everyone online sees a message with your name and rank.");
+        bool al = arena_alerts_on() != 0;
+        if (ImGui::Checkbox("Tell me when someone opens an arena##arenaalerts", &al)) {
+            g_arena_alerts = al ? 1 : 0; ini("arena_alerts", al ? "on" : "off");
+            printf("menu: open arena alerts %s\n", al ? "on" : "off"); fflush(stdout);
+        }
+        ImGui::Separator();
     }
     ImGui::Indent();
     ImGui::SetWindowFontScale(1.2f);
@@ -1734,16 +1961,21 @@ static void draw_score(void) {
         snprintf(t, sizeof t, "%d", ld.score_w[k] < 0 ? 0 : ld.score_w[k]);
         snprintf(nm, sizeof nm, "%.24s", ld.score_name[k]);
         ImVec2 ts = f->CalcTextSizeA(size, FLT_MAX, 0.0f, t), ns = nm[0] ? nf->CalcTextSizeA(nsize, FLT_MAX, 0.0f, nm) : ImVec2(0, 0);
-        float bw = pad + ts.x + (nm[0] ? gap + ns.x : 0) + pad + slant;
+        int rank = ld.score_rank[k];                     /* (2026-12-01) the fighter's rank: its emblem between the number and the name */
+        float es = h * 0.78f, ew = rank > NET_RANK_NONE ? es * 0.85f + gap * 0.6f : 0.0f;
+        float bw = pad + ts.x + (nm[0] ? gap + ns.x : 0) + ew + pad + slant;
         if (bw < w) bw = w;
         float x0 = side == 0 ? 0 : W - bw;
         if (side == 0) dl->AddQuadFilled(ImVec2(0, y0), ImVec2(bw, y0), ImVec2(bw - slant, y0 + h), ImVec2(0, y0 + h), bg);
         else dl->AddQuadFilled(ImVec2(W - bw, y0), ImVec2(W, y0), ImVec2(W, y0 + h), ImVec2(W - bw + slant, y0 + h), bg);
-        /* the number toward the screen's edge, the name next to it toward the middle */
+        /* the number toward the screen's edge, then the emblem, the name toward the middle */
         float cx = side == 0 ? x0 + pad : x0 + bw - pad - ts.x;
         dl->AddText(f, size, ImVec2(cx, y0 + (h - ts.y) * 0.5f), fg, t);
+        float ex = side == 0 ? cx + ts.x + gap : cx - gap - es * 0.85f;
+        if (rank > NET_RANK_NONE) draw_emblem(dl, ImVec2(ex + es * 0.425f, y0 + h * 0.5f), es, rank);
         if (nm[0]) {
-            float nx = side == 0 ? cx + ts.x + gap : cx - gap - ns.x;
+            float nx = side == 0 ? ex + ew : ex - (ew ? gap * 0.6f : 0) - ns.x;
+            if (!ew) nx = side == 0 ? cx + ts.x + gap : cx - gap - ns.x;
             dl->AddText(nf, nsize, ImVec2(nx, y0 + (h - ns.y) * 0.5f), nfg, nm);
         }
     }
@@ -1751,6 +1983,150 @@ static void draw_score(void) {
     g_score_h = y0 + h;
     static int said;
     if (!said) { said = 1; printf("menu: score drawn over the online fight: %d (left) - %d (right), this game is player %d\n", left, right, me); fflush(stdout); }
+}
+
+/* ------------------------------------------------------------------ the rank after each game (2026-12-01)
+ * When the lobby settles a game (RESULT_ACK 'G''M': NetLadder.game_seq goes up) a box shows for RANK_TOAST_S at the top
+ * centre: the emblem, "Oro II -> Oro I", the rating change, and why when the game did not count fully. A new rank (up)
+ * gets a bigger emblem that pulses and "RANK UP!"; down says so plainly. Not while the settings menu is open. */
+#define RANK_TOAST_S 7.0
+static void draw_rank_toast(void) {
+    static int seen_seq = -1;
+    static double shown_at = -100.0;
+    static NetLadder g;                                  /* the game shown */
+    NetLadder ld; net_ladder_get(&ld);
+    double now = ImGui::GetTime();
+    if (seen_seq < 0) seen_seq = ld.game_seq;           /* (what came before this run's first frame is not shown) */
+    if (ld.game_seq != seen_seq) {
+        seen_seq = ld.game_seq; g = ld; shown_at = now;
+        char a[32], b[32];
+        printf("menu: rank after the game against %s: %s -> %s, %+d (why %d)\n", g.game_opp, rank_name(g.game_rank_before, a, sizeof a),
+               rank_name(g.game_rank, b, sizeof b), g.game_delta, g.game_why);
+        fflush(stdout);
+    }
+    double t = now - shown_at;
+    if (t < 0 || t > RANK_TOAST_S || g_open) return;
+    ImGuiIO &io = ImGui::GetIO();
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    float H = io.DisplaySize.y, W = io.DisplaySize.x;
+    float alpha = t < 0.25 ? (float)(t / 0.25) : t > RANK_TOAST_S - 0.6 ? (float)((RANK_TOAST_S - t) / 0.6) : 1.0f;
+    int before = g.game_rank_before, after = g.game_rank;
+    int up = after >= NET_RANK_FIRST && after > before && before != NET_RANK_NONE, down = after >= NET_RANK_FIRST && before >= NET_RANK_FIRST && after < before;
+    int placed_now = before == NET_RANK_PLACEMENT && after >= NET_RANK_FIRST;
+    char a[32], b[32], l1[96], l2[96], why[256];
+    if (placed_now) snprintf(l1, sizeof l1, "Placement done: %s!", rank_name(after, b, sizeof b));
+    else if (up) snprintf(l1, sizeof l1, "RANK UP!  %s -> %s", rank_name(before, a, sizeof a), rank_name(after, b, sizeof b));
+    else if (down) snprintf(l1, sizeof l1, "%s -> %s", rank_name(before, a, sizeof a), rank_name(after, b, sizeof b));
+    else if (after == NET_RANK_PLACEMENT) snprintf(l1, sizeof l1, "Placement game against %s", g.game_opp[0] ? g.game_opp : "?");
+    else snprintf(l1, sizeof l1, "%s", after >= NET_RANK_FIRST ? rank_name(after, b, sizeof b) : "Ranked game");
+    if (g.game_why == NET_WHY_COUNTED || g.game_why == NET_WHY_REDUCED || g.game_why == NET_WHY_PAIR_CAP || g.game_why == NET_WHY_OPP_LEFT || g.game_why == NET_WHY_YOU_LEFT)
+        snprintf(l2, sizeof l2, "Rating %+d", g.game_delta);
+    else l2[0] = 0;
+    rank_why(g, why, sizeof why);
+    ImFont *f = ImGui::GetFont();
+    float fs = ImGui::GetFontSize() * ((up || placed_now) ? 1.6f : 1.3f), fs2 = ImGui::GetFontSize() * 1.1f, fs3 = ImGui::GetFontSize() * 0.95f;
+    float es = H * ((up || placed_now) ? 0.11f : 0.075f);
+    if (up || placed_now) es *= 1.0f + 0.08f * sinf((float)t * 6.0f) * (t < 3.0 ? 1.0f : 0.0f);      /* (a pulse for the first seconds) */
+    ImVec2 s1 = f->CalcTextSizeA(fs, FLT_MAX, 0, l1), s2 = l2[0] ? f->CalcTextSizeA(fs2, FLT_MAX, 0, l2) : ImVec2(0, 0);
+    ImVec2 s3 = why[0] ? f->CalcTextSizeA(fs3, W * 0.5f, W * 0.5f, why) : ImVec2(0, 0);
+    float tw = s1.x > s2.x ? s1.x : s2.x; if (s3.x > tw) tw = s3.x;
+    float pad = H * 0.018f, bw = pad * 3 + es * 0.85f + tw, bh = pad * 2 + (es > s1.y + s2.y + s3.y ? es : s1.y + s2.y + s3.y + pad * 0.6f);
+    float x0 = (W - bw) * 0.5f, y0 = H * 0.12f;
+    ImU32 rim = rank_color(after >= NET_RANK_FIRST ? after : NET_RANK_PLACEMENT);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), IM_COL32(20, 20, 20, (int)(225 * alpha)), H * 0.012f);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), (rim & 0x00FFFFFF) | ((ImU32)(255 * alpha) << 24), H * 0.012f, 0, (up || placed_now) ? 3.0f : 1.5f);
+    draw_emblem(dl, ImVec2(x0 + pad + es * 0.425f, y0 + bh * 0.5f), es, after > NET_RANK_NONE ? after : NET_RANK_PLACEMENT, alpha);
+    float tx = x0 + pad * 2 + es * 0.85f, ty = y0 + (bh - (s1.y + s2.y + s3.y)) * 0.5f;
+    ImU32 c1 = up || placed_now ? IM_COL32(0xff, 0xd5, 0x4a, (int)(255 * alpha)) : down ? IM_COL32(0xff, 0x8a, 0x7a, (int)(255 * alpha)) : IM_COL32(235, 235, 235, (int)(255 * alpha));
+    dl->AddText(f, fs, ImVec2(tx, ty), c1, l1);
+    ty += s1.y;
+    if (l2[0]) {
+        ImU32 c2 = g.game_delta > 0 ? IM_COL32(0x6e, 0xe0, 0x7a, (int)(255 * alpha)) : g.game_delta < 0 ? IM_COL32(0xff, 0x70, 0x70, (int)(255 * alpha)) : IM_COL32(180, 180, 180, (int)(255 * alpha));
+        dl->AddText(f, fs2, ImVec2(tx, ty), c2, l2);
+        ty += s2.y;
+    }
+    if (why[0]) dl->AddText(f, fs3, ImVec2(tx, ty), IM_COL32(190, 190, 190, (int)(255 * alpha)), why, NULL, W * 0.5f);
+}
+
+/* ------------------------------------------------------------------ (2026-12-01) finding a rival without a group chat
+ * The lobby says which Battle Arenas have a host waiting alone (PONG's "OA" block, net_relay.c net_open_arenas_get). When a
+ * new one opens and this player is not in an arena nor in a fight: a box under the top with the host's emblem, name and
+ * rank, and how to get there (Online > Battle Arenas > Arena ID RIVAL: nex_server.py sends whoever types it to the arena
+ * waiting longest). At most one box every ARENA_ALERT_GAP s; graphics.ini arena_alerts = off (F1 > Online) stops them.
+ * And the rollback state is said out loud: once when the player is online, and at the start of every Battle Arena fight,
+ * when this game plays WITHOUT rollback (rollback off for this start) or in Low memory mode (no rollback on its side). */
+extern "C" int dm_fight_on(void);          /* debug_mode.c: the game's own ready-go */
+extern "C" int dm_melee_mode(void);        /* debug_mode.c: 0x14 = a Battle Arena's match */
+#define ARENA_ALERT_S 9.0
+#define ARENA_ALERT_GAP 120.0
+static const char *rollback_off_text(int at_fight) {     /* NULL: full rollback in this game */
+    if (!getenv("SSBU_RB_NET"))
+        return at_fight ? "This fight has NO rollback (the game's own netcode: more lag).\nIt is on again at the next start of the game."
+                        : "Online fights in this game have NO rollback (the game's own netcode: more lag).\nIt is on again at the next start, or turn it on in F1 > Online.";
+    if (gfx_rb_delay_only())
+        return at_fight ? "Low memory mode: your side does NOT roll back in this fight (delay-based).\nF1 > Online > Rollback mode > Full rollback changes it."
+                        : "Low memory mode: your side does NOT roll back in online fights (delay-based).\nF1 > Online > Rollback mode > Full rollback changes it.";
+    return NULL;
+}
+static void draw_online_alerts(void) {
+    static double shown_at = -1000.0, said_online_at = -1.0;
+    static NetOpenArena shown;
+    static unsigned seen[16]; static int nseen;
+    static int fight_was;
+    NetOpenArenas oa; net_open_arenas_get(&oa);
+    double now = ImGui::GetTime();
+    /* the rollback state: once online (with the game's Online menu on), and at every Battle Arena fight's start */
+    if (oa.known && said_online_at < 0 && getenv("SSBU_ONLINE_MENU")) {
+        said_online_at = now;
+        const char *t = rollback_off_text(0);
+        if (t) { menu_popup(getenv("SSBU_RB_NET") ? "Rollback: Low memory mode" : "Rollback is OFF", t); printf("menu: rollback warning (online): %s\n", t); fflush(stdout); }
+    }
+    int fight = dm_fight_on() && dm_melee_mode() == 0x14;
+    if (fight && !fight_was) {
+        const char *t = rollback_off_text(1);
+        if (t) { menu_popup(getenv("SSBU_RB_NET") ? "Rollback: Low memory mode" : "Rollback is OFF", t); printf("menu: rollback warning (Battle Arena fight): %s\n", t); fflush(stdout); }
+    }
+    fight_was = fight;
+    /* a new arena where a host waits alone */
+    if (oa.known && oa.n > 0 && arena_alerts_on() && !oa.in_arena && !fight && !g_open && now - shown_at > ARENA_ALERT_GAP) {
+        const NetOpenArena *a = &oa.a[0];
+        int old = 0;
+        for (int k = 0; k < nseen; k++) if (seen[k] == a->gid) old = 1;
+        if (!old) {
+            seen[nseen < 16 ? nseen++ : (int)(a->gid % 16)] = a->gid;
+            if (now > 20.0) {                               /* (an arena already open when the game started is not news) */
+                shown = *a; shown_at = now;
+                printf("menu: open arena alert: %s waits in arena %u (%s), %d waiting, %d being played\n", a->name, a->gid, a->code, oa.waiting, oa.playing); fflush(stdout);
+            }
+        }
+    }
+    double t = now - shown_at;
+    if (t < 0 || t > ARENA_ALERT_S || g_open) return;
+    ImGuiIO &io = ImGui::GetIO();
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    float H = io.DisplaySize.y, W = io.DisplaySize.x;
+    float alpha = t < 0.25 ? (float)(t / 0.25) : t > ARENA_ALERT_S - 0.6 ? (float)((ARENA_ALERT_S - t) / 0.6) : 1.0f;
+    char l1[96], l2[96], l3[96], rn[32];
+    snprintf(l1, sizeof l1, "%s is looking for a rival", shown.name[0] ? shown.name : "A player");
+    int w = shown.waited_s + (int)t;
+    if (shown.rank >= NET_RANK_FIRST) snprintf(l2, sizeof l2, "%s  -  waiting %d:%02d", rank_name(shown.rank, rn, sizeof rn), w / 60, w % 60);
+    else snprintf(l2, sizeof l2, "Waiting %d:%02d", w / 60, w % 60);
+    snprintf(l3, sizeof l3, "Online > Battle Arenas > Arena ID:  RIVAL");
+    ImFont *f = ImGui::GetFont();
+    float fs = ImGui::GetFontSize() * 1.3f, fs2 = ImGui::GetFontSize() * 1.0f, fs3 = ImGui::GetFontSize() * 1.1f;
+    float es = H * 0.075f;
+    ImVec2 s1 = f->CalcTextSizeA(fs, FLT_MAX, 0, l1), s2 = f->CalcTextSizeA(fs2, FLT_MAX, 0, l2), s3 = f->CalcTextSizeA(fs3, FLT_MAX, 0, l3);
+    float tw = s1.x > s2.x ? s1.x : s2.x; if (s3.x > tw) tw = s3.x;
+    float pad = H * 0.018f, th = s1.y + s2.y + s3.y + pad * 0.4f, bw = pad * 3 + es * 0.85f + tw, bh = pad * 2 + (es > th ? es : th);
+    float x0 = (W - bw) * 0.5f, y0 = H * 0.2f;
+    ImU32 rim = rank_color(shown.rank >= NET_RANK_FIRST ? shown.rank : NET_RANK_PLACEMENT);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), IM_COL32(20, 20, 20, (int)(230 * alpha)), H * 0.012f);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), (rim & 0x00FFFFFF) | ((ImU32)(255 * alpha) << 24), H * 0.012f, 0, 2.0f);
+    draw_emblem(dl, ImVec2(x0 + pad + es * 0.425f, y0 + bh * 0.5f), es, shown.rank >= NET_RANK_FIRST ? shown.rank : NET_RANK_PLACEMENT, alpha);
+    float tx = x0 + pad * 2 + es * 0.85f, ty = y0 + (bh - th) * 0.5f;
+    dl->AddText(f, fs, ImVec2(tx, ty), IM_COL32(245, 245, 245, (int)(255 * alpha)), l1); ty += s1.y;
+    dl->AddText(f, fs2, ImVec2(tx, ty), (rim & 0x00FFFFFF) | ((ImU32)(255 * alpha) << 24), l2); ty += s2.y + pad * 0.4f;
+    dl->AddText(f, fs3, ImVec2(tx, ty), IM_COL32(0xff, 0xd5, 0x4a, (int)(255 * alpha)), l3);
 }
 
 /* ------------------------------------------------------------------ the stats overlay (F2), top right */
@@ -2301,7 +2677,9 @@ static void draw_room_score(void) {
                 ImGui::TableNextRow();
                 ImVec4 c = t.row[i].me ? gold : ImGui::GetStyleColorVec4(ImGuiCol_Text);
                 ImGui::TableNextColumn(); ImGui::TextColored(c, "%d", place);
-                ImGui::TableNextColumn(); ImGui::TextColored(c, "%.20s", t.row[i].name);
+                ImGui::TableNextColumn();
+                if (t.row[i].rank > NET_RANK_NONE) { emblem_item(t.row[i].rank, ImGui::GetTextLineHeight() * 1.15f); ImGui::SameLine(); }   /* (2026-12-01) the rank */
+                ImGui::TextColored(c, "%.20s", t.row[i].name);
                 ImGui::TableNextColumn(); ImGui::TextColored(c, "%d", t.row[i].w);
                 ImGui::TableNextColumn(); ImGui::TextColored(c, "%d", t.row[i].l);
             }
@@ -3345,6 +3723,8 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     draw_score();
     draw_hall();
     draw_room_score();
+    draw_rank_toast();
+    draw_online_alerts();
     draw_hall_screen();
     if (S.stats) draw_stats();
     if (g_notice_on && !g_hall_open) {                   /* R3: the online match's message, in the middle (the hall's screen says it itself) */
