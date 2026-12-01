@@ -852,10 +852,26 @@ class Ladder:
         try:
             rows = db.execute("SELECT s.tid, a.name, b.name, s.w1, s.w2, s.winner, s.closed, s.r1_before, s.r1_after, s.r2_before, s.r2_after"
                               " FROM sets s JOIN players a ON a.id = s.p1 JOIN players b ON b.id = s.p2"
-                              " WHERE s.state = 'done' AND s.tid IS NOT NULL ORDER BY s.id DESC LIMIT ?", (n,)).fetchall()
+                              " WHERE s.state = 'done' AND s.tid IS NOT NULL AND s.w1 + s.w2 > 0"     # (2026-12-01: this season's, played)
+                              " AND s.season = (SELECT MAX(id) FROM seasons) ORDER BY s.id DESC LIMIT ?", (n,)).fetchall()
             return [{"tid": tid, "players": [n1, n2], "score": [w1, w2], "winner": winner, "closed": closed,
                      "rating": [[round(r1b), round(r1a)], [round(r2b), round(r2a)]] if r1b is not None else None}
                     for tid, n1, n2, w1, w2, winner, closed, r1b, r1a, r2b, r2a in rows]
+        finally:
+            db.close()
+
+    def recent(self, n=30):
+        """(2026-12-01) this season's latest games of everyone (the web page): names, winner, stocks, rating changes, fighters"""
+        db = sqlite3.connect(self.path)
+        try:
+            rows = db.execute("SELECT g.at, g.state, a.name, b.name, g.winner, g.stocks1, g.stocks2, g.d1, g.d2, g.chara1, g.chara2"
+                              " FROM games g JOIN players a ON a.id = g.p1 JOIN players b ON b.id = g.p2"
+                              " WHERE g.season = (SELECT MAX(id) FROM seasons) AND g.state IN ('ok', 'left', 'review', 'draw')"
+                              " ORDER BY g.id DESC LIMIT ?", (n,)).fetchall()
+            return [{"at": at, "state": state, "players": [n1, n2], "winner": winner, "stocks": [s1, s2],
+                     "delta": [round(d1 or 0), round(d2 or 0)] if state in ("ok", "left") else None,
+                     "chara": [c1, c2] if c1 and c2 else None}
+                    for at, state, n1, n2, winner, s1, s2, d1, d2, c1, c2 in rows]
         finally:
             db.close()
 

@@ -2386,6 +2386,8 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 <h2>Tabla</h2>
 <div class="list" id="t"></div>
 <section id="hist"></section>
+<h2>Últimos games</h2>
+<div class="sets" id="gs"></div>
 <h2>Rangos</h2><div class="tiers" id="tiers"></div>
 <h2>Reglas</h2>
 <div class="info">
@@ -2404,8 +2406,8 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 <li>Salir de un game a la mitad (cerrar el juego) cuenta como <b>derrota</b>.</li>
 </ul></div></details>
 </div>
-<h2>Últimos sets del ladder</h2>
-<div class="sets" id="ms"></div>
+<div id="msw" hidden><h2>Últimos sets de la cola</h2>
+<div class="sets" id="ms"></div></div>
 <section id="admin"></section>
 </main><script>
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -2552,7 +2554,16 @@ async function admin() {
       "<div class=bar><i style='width:" + rec(p) + "%'></i></div></div></div>";
   }).join("") || "<div class=empty>Nadie todavía.</div>";
   document.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); show(x.dataset.n); });
+  try {
+    const gs = await (await fetch("ladder_games.json")).json();
+    const side = (g, i) => (g.fighters ? fi(g.fighters[i]) + " " : "") + "<b class=" + (g.winner === i ? "w" : "") + ">" + esc(g.players[i]) + "</b>" +
+      (g.delta ? " <span class=" + (g.delta[i] >= 0 ? "w" : "l") + ">" + (g.delta[i] >= 0 ? "+" : "") + g.delta[i] + "</span>" : "");
+    document.getElementById("gs").innerHTML = gs.map(g => "<div class=set><span>" + side(g, 0) + " <span class=rd>vs</span> " + side(g, 1) +
+      " <span class=rd>" + when(g.at) + (ST[g.state] ? " &middot; " + esc(ST[g.state]) : "") + "</span></span><b>" + (g.stocks || []).join(" - ") + "</b></div>").join("") ||
+      "<div class=empty>Todavía no hay games esta temporada.</div>";
+  } catch (e) {}
   const ms = await (await fetch("ladder_matches.json")).json();
+  document.getElementById("msw").hidden = !ms.length;
   document.getElementById("ms").innerHTML = ms.map(m => {
     const w = m.winner === 1 ? 0 : 1;
     return "<a class=set href='tournament/" + m.tid + "'><span><b class=" + (w === 0 ? "w" : "") + ">" + esc(m.players[0]) + "</b> vs <b class=" + (w === 1 ? "w" : "") + ">" +
@@ -3044,6 +3055,13 @@ def start_status_server(lobby, bind, port, started):
                 except sqlite3.Error:
                     pass
                 return 200, json.dumps({"season": season, "placement": ladder_mod.PLACEMENT_GAMES, "tiers": tiers}).encode(), "application/json"
+            if ld is not None and path == "/ladder_games.json":        # (2026-12-01) the season's latest games, for /ladder
+                rows = ld.recent()
+                for g in rows:
+                    c = g.pop("chara")
+                    g["fighters"] = [{"key": tournament_mod.chara_key(x), "name": tournament_mod.chara_name(x)} for x in c] \
+                        if c and tournament_mod is not None else None
+                return 200, json.dumps(rows).encode(), "application/json"
             if ld is not None and path == "/ladder_matches.json":
                 return 200, json.dumps(ld.matches()).encode(), "application/json"
             if lobby.tourneys is not None and path == "/tournaments":
