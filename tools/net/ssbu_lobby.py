@@ -1477,7 +1477,7 @@ class Lobby(TourneyMixin):
 
     def rank_block(self, c):
         """(2026-12-01) 'R''K' + rank u8 (ladder.py: 0 none, 1 placement, 2..19 Hierro III..Diamante I, 20 Maestro,
-        21 Leyenda) + the rank the rating alone is worth u8 + counted games this season u8 + games placement needs u8 +
+        21 Gran Maestro, 22 Leyenda) + the rank the rating alone is worth u8 + counted games this season u8 + games placement needs u8 +
         distinct opponents beaten u8 + distinct wins the next locked rank needs u8 (0 none). An older game stops reading
         before it."""
         st = self.ladder.standing(c.ladder_id) if self.ladder is not None and c.ladder_id is not None else None
@@ -2325,7 +2325,7 @@ a { color: var(--accent); }
 h2 { font-size: 18px; margin: 30px 0 10px; display: flex; align-items: center; gap: 8px; }
 h2::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: var(--accent); }
 .rd { color: var(--muted); font-size: 12.5px; } .w { color: var(--win); } .l { color: var(--loss); }
-.em { display: inline-block; vertical-align: middle; flex: none; filter: drop-shadow(0 1px 1.5px rgba(0,0,0,.25)); }
+.em { display: inline-block; vertical-align: middle; flex: none; object-fit: contain; filter: drop-shadow(0 1px 1.5px rgba(0,0,0,.25)); }
 .rk { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .fi { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; color: #fff;
       font-size: 9.5px; font-weight: 700; vertical-align: middle; flex: none; }
@@ -2402,7 +2402,7 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 <li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>
 <li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>
 <li>Un game ganado sin perder un stock y demasiado rápido queda en <b>revisión</b> (alguien se dejó ganar).</li>
-<li>Para pasar de <b>Oro</b> necesitas haberle ganado a <b>3 personas distintas</b> en la temporada; a 5 para Diamante; a 8 para Maestro.</li>
+<li>Para pasar de <b>Oro</b> necesitas haberle ganado a <b>3 personas distintas</b> en la temporada; a 5 para Diamante; a 8 para Maestro; a 10 para Gran Maestro.</li>
 <li>Salir de un game a la mitad (cerrar el juego) cuenta como <b>derrota</b>.</li>
 </ul></div></details>
 </div>
@@ -2411,33 +2411,29 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 <section id="admin"></section>
 </main><script>
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-// ---- the emblems: a shield in the rank's colour, pips for the division (I = three), a star for Maestro / Leyenda
-const METAL = [["Hierro", "#6b6f76", "#9aa0a8"], ["Bronce", "#9a5a2c", "#d08a52"], ["Plata", "#8d98a5", "#dfe5ec"], ["Oro", "#b8860b", "#f5cf55"],
-               ["Platino", "#2a9d8f", "#7fe0d3"], ["Diamante", "#3b6fd8", "#9cc0ff"]];
+// ---- the emblems: the rank's picture (/ranks/<name>.png: media/ranks, the same pictures as the game's F1 menu); a dashed
+// outline with "?" during placement
+const METAL = [["Hierro", "#6b6f76", "iron"], ["Bronce", "#9a5a2c", "bronze"], ["Plata", "#8d98a5", "silver"], ["Oro", "#b8860b", "gold"],
+               ["Platino", "#2a9d8f", "platinum"], ["Diamante", "#3b6fd8", "diamond"]];
 function rankName(c) {
-  if (c === 21) return "Leyenda"; if (c === 20) return "Maestro"; if (c === 1) return "Sin rango";
+  if (c === 22) return "Leyenda"; if (c === 21) return "Gran Maestro"; if (c === 20) return "Maestro"; if (c === 1) return "Sin rango";
   if (c >= 2 && c <= 19) { const i = c - 2; return METAL[Math.floor(i / 3)][0] + " " + ["III", "II", "I"][i % 3]; }
+  return "";
+}
+function rankFile(c) {
+  if (c === 22) return "legend"; if (c === 21) return "grandmaster"; if (c === 20) return "master";
+  if (c >= 2 && c <= 19) { const i = c - 2; return METAL[Math.floor(i / 3)][2] + "-" + ["iii", "ii", "i"][i % 3]; }
   return "";
 }
 function emblem(c, s) {
   s = s || 22;
-  const shield = "M3 2 H21 V12 Q21 19 12 23 Q3 19 3 12 Z", inner = "M6 5 H18 V12 Q18 17 12 20 Q6 17 6 12 Z";
-  let dark, light, extra = "";
   if (c === 1) {
-    return "<svg class=em width=" + s + " height=" + s + " viewBox='0 0 24 24'><path d='" + shield + "' fill='none' stroke='#8a8a85' stroke-width='1.6' stroke-dasharray='2 1.6'/>" +
+    return "<svg class=em width=" + s + " height=" + s + " viewBox='0 0 24 24'><path d='M3 2 H21 V12 Q21 19 12 23 Q3 19 3 12 Z' fill='none' stroke='#8a8a85' stroke-width='1.6' stroke-dasharray='2 1.6'/>" +
       "<text x='12' y='15.5' text-anchor='middle' font-size='9' font-weight='700' fill='#8a8a85'>?</text></svg>";
   }
-  if (c >= 2 && c <= 19) {
-    const i = c - 2, m = METAL[Math.floor(i / 3)], pips = i % 3 + 1;
-    dark = m[1]; light = m[2];
-    for (let k = 0; k < pips; k++) extra += "<circle cx='" + (12 + (k - (pips - 1) / 2) * 4.2) + "' cy='12.5' r='1.6' fill='#fff' fill-opacity='.92'/>";
-  } else if (c === 20 || c === 21) {
-    dark = c === 20 ? "#6d28d9" : "#b91c1c"; light = c === 20 ? "#c4a1ff" : "#ff8a7a";
-    extra = "<path d='M12 7 L13.5 10.6 L17.3 10.8 L14.3 13.2 L15.3 16.9 L12 14.8 L8.7 16.9 L9.7 13.2 L6.7 10.8 L10.5 10.6 Z' fill='" + (c === 21 ? "#ffd54a" : "#fff") + "'/>";
-  } else return "";
-  const rim = c === 21 ? "#ffd54a" : dark;
-  return "<svg class=em width=" + s + " height=" + s + " viewBox='0 0 24 24' aria-label='" + esc(rankName(c)) + "'><path d='" + shield + "' fill='" + dark + "' stroke='" + rim +
-    "' stroke-width='1.2'/><path d='" + inner + "' fill='" + light + "' fill-opacity='.55'/>" + extra + "</svg>";
+  const f = rankFile(c);
+  if (!f) return "";
+  return "<img class=em src='ranks/" + f + ".png' width=" + s + " height=" + s + " alt='" + esc(rankName(c)) + "' title='" + esc(rankName(c)) + "'>";
 }
 const rk = (c, s) => "<span class=rk>" + emblem(c, s) + "<span>" + esc(rankName(c)) + "</span></span>";
 let ICONS = new Set();
@@ -2454,7 +2450,7 @@ const WHY = ["", "misma red: no suma", "límite del día contra este rival", "en
              "rival sin cuenta", "el rival se salió", "te saliste", "vale menos (muchos games seguidos contra este rival)", "anulado"];
 const ST = {ok: "", left: "", draw: "empate", disputed: "no contó", unrated: "no suma", review: "en revisión", void: "anulado"};
 function rankColor(c) {
-  if (c === 21) return "#e03131"; if (c === 20) return "#7048e8";
+  if (c === 22) return "#d4a72c"; if (c === 21) return "#9c36b5"; if (c === 20) return "#7048e8";
   if (c >= 2 && c <= 19) return METAL[Math.floor((c - 2) / 3)][1];
   return "";
 }
@@ -2999,6 +2995,33 @@ function autoLoad() {                                 // (not while the organize
 LADDER_PAGE = LADDER_PAGE.replace("/*SHA_JS*/", TOURNEY_PAGE[TOURNEY_PAGE.index("function sha256"):TOURNEY_PAGE.index("const hex = b =>")])
 
 
+# (2026-12-01) the rank emblems of /ladder: media/ranks/<name>.png of the repository (deploy_lobby.sh installs them in
+# /opt/ssbu-lobby/ranks), the same pictures the game's F1 menu draws (tools/make_rank_badges.py). Read once, kept.
+RANK_PICTURES = frozenset(["%s-%s" % (m, d) for m in ("iron", "bronze", "silver", "gold", "platinum", "diamond") for d in ("iii", "ii", "i")] +
+                          ["master", "grandmaster", "legend"])
+_rank_png = {}
+
+
+def rank_picture(name):
+    """the PNG of rank picture `name` (RANK_PICTURES), or None"""
+    if name not in RANK_PICTURES:
+        return None
+    if name not in _rank_png:
+        here = os.path.dirname(os.path.abspath(__file__))
+        data = None
+        for d in (os.path.join(here, "ranks"), os.path.join(here, "..", "..", "media", "ranks")):
+            try:
+                with open(os.path.join(d, name + ".png"), "rb") as f:
+                    data = f.read(1024 * 1024 + 1)
+                if len(data) <= 1024 * 1024 and data[:8] == b"\x89PNG\r\n\x1a\n":
+                    break
+                data = None
+            except OSError:
+                data = None
+        _rank_png[name] = data
+    return _rank_png[name]
+
+
 def start_status_server(lobby, bind, port, started):
     """Serve GET /status (and, with a ladder, /ladder, /ladder.json, /player/<name>.json) on a daemon thread. Returns the
     server (its .server_address has the real port)."""
@@ -3013,7 +3036,7 @@ def start_status_server(lobby, bind, port, started):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "public, max-age=86400" if ctype == "image/png" else "no-store")   # (pictures: a day)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
 
@@ -3040,10 +3063,10 @@ def start_status_server(lobby, bind, port, started):
                 return 200, json.dumps({"searching": searching, "playing": playing}).encode(), "application/json"
             if ld is not None and path == "/ladder_info.json":         # (2026-12-01) the season and the ranks' lines
                 tiers = [{"code": c, "name": ladder_mod.rank_name(c),
-                          "range": ("%d o más" % ladder_mod.rank_floor(c)) if c == ladder_mod.T_MAESTRO else
+                          "range": ("%d o más" % ladder_mod.rank_floor(c)) if c == ladder_mod.T_GRAN_MAESTRO else
                                    ("menos de %d" % ladder_mod.rank_floor(c + 1)) if c == ladder_mod.T_FIRST else
                                    "%d - %d" % (ladder_mod.rank_floor(c), ladder_mod.rank_floor(c + 1) - 1)}
-                         for c in range(ladder_mod.T_FIRST, ladder_mod.T_MAESTRO + 1)]
+                         for c in range(ladder_mod.T_FIRST, ladder_mod.T_GRAN_MAESTRO + 1)]
                 tiers.append({"code": ladder_mod.T_LEYENDA, "name": "Leyenda", "range": "el #1 de la temporada (Diamante o más)"})
                 season = ""
                 try:
@@ -3064,6 +3087,10 @@ def start_status_server(lobby, bind, port, started):
                 return 200, json.dumps(rows).encode(), "application/json"
             if ld is not None and path == "/ladder_matches.json":
                 return 200, json.dumps(ld.matches()).encode(), "application/json"
+            if ld is not None and path.startswith("/ranks/") and path.endswith(".png"):     # (2026-12-01) the emblems
+                data = rank_picture(path[len("/ranks/"):-len(".png")])
+                if data is not None:
+                    return 200, data, "image/png"
             if lobby.tourneys is not None and path == "/tournaments":
                 return 200, TOURNEY_PAGE.encode(), "text/html; charset=utf-8"
             if lobby.tourneys is not None and path == "/icons.json":

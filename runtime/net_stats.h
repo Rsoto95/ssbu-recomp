@@ -84,7 +84,9 @@ typedef struct {
     int game_seq, game_rank_before, game_rank, game_delta, game_weight, game_why;
     char game_opp[33];
 } NetLadder;
-enum { NET_RANK_NONE = 0, NET_RANK_PLACEMENT = 1, NET_RANK_FIRST = 2, NET_RANK_LAST_DIV = 19, NET_RANK_MAESTRO = 20, NET_RANK_LEYENDA = 21 };
+/* (2026-12-01) 21 Gran Maestro came in between; Leyenda moved from 21 to 22 (no season had ended: nothing stored with 21) */
+enum { NET_RANK_NONE = 0, NET_RANK_PLACEMENT = 1, NET_RANK_FIRST = 2, NET_RANK_LAST_DIV = 19, NET_RANK_MAESTRO = 20, NET_RANK_GRAN_MAESTRO = 21,
+       NET_RANK_LEYENDA = 22 };
 /* why a game counted the way it did (ladder.py WHY_*) */
 enum { NET_WHY_COUNTED = 0, NET_WHY_SAME_NET, NET_WHY_PAIR_CAP, NET_WHY_REVIEW, NET_WHY_DISPUTED, NET_WHY_DRAW, NET_WHY_UNRANKED,
        NET_WHY_OPP_LEFT, NET_WHY_YOU_LEFT, NET_WHY_REDUCED, NET_WHY_VOID };

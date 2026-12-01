@@ -267,7 +267,25 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(LD.rank_name(LD.rank_of_rating(1500)), "Oro III")
         self.assertEqual(LD.rank_name(LD.rank_of_rating(1949)), "Diamante I")
         self.assertEqual(LD.rank_name(LD.rank_of_rating(1950)), "Maestro")
-        self.assertEqual((LD.rank_name(1), LD.rank_name(21), LD.rank_name(0)), ("Sin rango", "Leyenda", ""))
+        self.assertEqual(LD.rank_name(LD.rank_of_rating(2099)), "Maestro")
+        self.assertEqual(LD.rank_name(LD.rank_of_rating(2100)), "Gran Maestro")
+        self.assertEqual(LD.rank_name(LD.rank_of_rating(2600)), "Gran Maestro")
+        self.assertEqual((LD.rank_floor(LD.T_MAESTRO), LD.rank_floor(LD.T_GRAN_MAESTRO)), (1950, 2100))
+        self.assertEqual((LD.rank_name(1), LD.rank_name(21), LD.rank_name(22), LD.rank_name(0)), ("Sin rango", "Gran Maestro", "Leyenda", ""))
+
+    def test_gran_maestro_needs_ten_people_and_keeps_its_margin(self):
+        self.counted(self.a, [os.urandom(16) for _ in range(9)])
+        self.counted(self.a, [os.urandom(16)], won=False)                       # (placement done: 9 distinct wins)
+        self.set_rating(self.a, 2150)
+        self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Maestro")
+        st = self.ld.standing(self.a)
+        self.assertEqual((st["beaten"], st["beaten_need"], LD.rank_name(st["rating_rank"])), (9, 10, "Gran Maestro"))
+        self.counted(self.a, [os.urandom(16)])
+        self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Gran Maestro")
+        self.set_rating(self.a, 2080)
+        self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Gran Maestro")    # (within the margin)
+        self.set_rating(self.a, 2070)
+        self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Maestro")
 
     def test_placement_then_a_rank(self):
         others = [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)]

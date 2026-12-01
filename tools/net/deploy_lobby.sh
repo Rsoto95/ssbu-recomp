@@ -64,6 +64,11 @@ if [ "$LADDER" != off ] && [ "$LADDER" != 0 ]; then
     install -m 644 "$HERE/ladder.py" /opt/ssbu-lobby/ladder.py
     if [ -f "$HERE/tournament.py" ]; then install -m 644 "$HERE/tournament.py" /opt/ssbu-lobby/tournament.py   # (tournaments: with the ladder)
     else echo "note: tournament.py is not next to this script: no tournaments"; fi
+    # (2026-12-01) the rank emblems of /ladder: a ranks/ folder next to this script, else the repository's media/ranks
+    RANKS_SRC=""
+    for d in "$HERE/ranks" "$HERE/../../media/ranks"; do [ -f "$d/master.png" ] && { RANKS_SRC="$d"; break; }; done
+    if [ -n "$RANKS_SRC" ]; then install -d -m 755 /opt/ssbu-lobby/ranks; install -m 644 "$RANKS_SRC"/*.png /opt/ssbu-lobby/ranks/
+    else echo "note: no ranks/ folder (media/ranks) next to this script: /ladder shows no rank emblems"; fi
     LADDER_ARGS=" --ladder-db /var/lib/ssbu-lobby/ladder.db"
     # (2026-12-01) the ranks' admin panel (/ladder): a key made once, readable by the service only
     if [ ! -s /etc/ssbu-ladder-admin.key ]; then

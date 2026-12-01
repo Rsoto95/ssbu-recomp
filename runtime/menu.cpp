@@ -50,6 +50,8 @@ extern char **environ;
 #endif
 #include "imgui.h"
 #include "net_stats.h"
+#include "inflate_mini.h"
+#include "rank_badges.h"             /* (2026-12-01) the rank emblems' pictures (media/ranks; tools/make_rank_badges.py) */
 extern "C" int online_menu_status(int *players, int *ms, int *narenas, char codes[][6], int *members, int *most, int cap);   /* online_menu.inc (nnnet.c) */
 extern "C" const char *online_menu_server(void);
 typedef struct { int number; uint32_t gid; char code[6]; int members, most, n; int seat[8]; char name[8][11]; } OmStation;      /* online_menu.inc: the same */
@@ -575,6 +577,35 @@ static ImGuiKey vk_key(int vk) {
     return ImGuiKey_None;
 }
 
+/* (2026-12-01) the rank emblems' pictures (media/ranks, baked into rank_badges.h) live in the font atlas: each badge at
+ * three sizes (128, 64, 32 px; draw_emblem takes the smallest at least as big as it draws, so the linear filter never
+ * shrinks one by more than half). The renderers need nothing new: it is the same texture as the text. */
+static int g_badge_rect[RANK_BADGE_COUNT][RANK_BADGE_MIPS];
+static ImVec2 g_badge_uv[RANK_BADGE_COUNT][RANK_BADGE_MIPS][2];
+static int g_badges_ok;
+static void badges_reserve(ImFontAtlas *a) {
+    for (int b = 0; b < RANK_BADGE_COUNT; b++)
+        for (int m = 0; m < RANK_BADGE_MIPS; m++) g_badge_rect[b][m] = a->AddCustomRectRegular(k_rank_badge_sizes[m], k_rank_badge_sizes[m]);
+}
+static void badges_fill(ImFontAtlas *a, unsigned char *px, int w) {     /* after the atlas was built: the pictures into their rectangles */
+    unsigned char *raw = px ? (unsigned char *)malloc(RANK_BADGE_RAW) : NULL;
+    long n = raw ? inflate_mini(k_rank_badges_z, RANK_BADGE_Z, raw, RANK_BADGE_RAW) : -1;
+    const unsigned char *p = raw;
+    int ok = n == RANK_BADGE_RAW;
+    for (int b = 0; b < RANK_BADGE_COUNT && ok; b++)
+        for (int m = 0; m < RANK_BADGE_MIPS && ok; m++) {
+            int sz = k_rank_badge_sizes[m];
+            const ImFontAtlasCustomRect *r = a->GetCustomRectByIndex(g_badge_rect[b][m]);
+            if (!r->IsPacked()) { ok = 0; break; }
+            for (int y = 0; y < sz; y++) memcpy(px + ((size_t)(r->Y + y) * (size_t)w + r->X) * 4, p + (size_t)y * sz * 4, (size_t)sz * 4);
+            p += (size_t)sz * sz * 4;
+            a->CalcCustomRectUV(r, &g_badge_uv[b][m][0], &g_badge_uv[b][m][1]);
+        }
+    free(raw);
+    g_badges_ok = ok;
+    if (!ok) printf("menu: rank emblems: the pictures could not be unpacked (%ld bytes); simple shapes drawn instead\n", n);
+}
+
 static void im_init(int h) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
@@ -641,7 +672,9 @@ static void im_init(int h) {
 #endif
     st.ScaleAllSizes(px / 15.0f);
     int bpp = 0;
+    badges_reserve(io.Fonts);
     io.Fonts->GetTexDataAsRGBA32(&g_font_px, &g_font_w, &g_font_h, &bpp);
+    badges_fill(io.Fonts, g_font_px, g_font_w);
     io.Fonts->SetTexID((ImTextureID)1);
     QueryPerformanceFrequency(&g_qpf);
     g_im_ready = 1;
@@ -668,9 +701,10 @@ static bool combo(const char *label, int *v, const char *const *names, int n) { 
 static void help(const char *s) { ImGui::PushTextWrapPos(0.0f); ImGui::TextDisabled("%s", s); ImGui::PopTextWrapPos(); }
 
 /* ------------------------------------------------------------------ ranks (2026-12-01, tools/net/ladder.py)
- * The rank codes the lobby sends (NET_RANK_*): 1 placement, 2..19 Hierro III .. Diamante I, 20 Maestro, 21 Leyenda. The
- * emblem is drawn here (no image files): a shield in the rank's colour, one to three pips for the division (I = three), a
- * star for Maestro and Leyenda, a dashed outline with "?" during placement. The same design as the web page (/ladder). */
+ * The rank codes the lobby sends (NET_RANK_*): 1 placement, 2..19 Hierro III .. Diamante I, 20 Maestro, 21 Gran Maestro,
+ * 22 Leyenda. The emblem is the rank's picture (media/ranks, the same files as the web page /ladder; badges_fill), a dashed
+ * outline with "?" during placement. Without the pictures (they could not be unpacked) a shield in the rank's colour is
+ * drawn: one to three pips for the division (I = three), a star for Maestro and above. */
 static const char *const k_rank_metal[6] = {"Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante"};
 static const ImU32 k_rank_dark[6] = {IM_COL32(0x6b, 0x6f, 0x76, 255), IM_COL32(0x9a, 0x5a, 0x2c, 255), IM_COL32(0x8d, 0x98, 0xa5, 255),
                                      IM_COL32(0xb8, 0x86, 0x0b, 255), IM_COL32(0x2a, 0x9d, 0x8f, 255), IM_COL32(0x3b, 0x6f, 0xd8, 255)};
@@ -678,6 +712,7 @@ static const ImU32 k_rank_light[6] = {IM_COL32(0x9a, 0xa0, 0xa8, 140), IM_COL32(
                                       IM_COL32(0xf5, 0xcf, 0x55, 140), IM_COL32(0x7f, 0xe0, 0xd3, 140), IM_COL32(0x9c, 0xc0, 0xff, 140)};
 static const char *rank_name(int code, char *buf, size_t n) {
     if (code == NET_RANK_LEYENDA) snprintf(buf, n, "Leyenda");
+    else if (code == NET_RANK_GRAN_MAESTRO) snprintf(buf, n, "Gran Maestro");
     else if (code == NET_RANK_MAESTRO) snprintf(buf, n, "Maestro");
     else if (code >= NET_RANK_FIRST && code <= NET_RANK_LAST_DIV) { int i = code - NET_RANK_FIRST; snprintf(buf, n, "%s %s", k_rank_metal[i / 3], i % 3 == 0 ? "III" : i % 3 == 1 ? "II" : "I"); }
     else if (code == NET_RANK_PLACEMENT) snprintf(buf, n, "Placement");
@@ -685,13 +720,22 @@ static const char *rank_name(int code, char *buf, size_t n) {
     return buf;
 }
 static ImU32 rank_color(int code) {                    /* the rank's main colour (text next to the emblem) */
-    if (code == NET_RANK_LEYENDA) return IM_COL32(0xff, 0x6b, 0x5a, 255);
+    if (code == NET_RANK_LEYENDA) return IM_COL32(0xff, 0xe3, 0x8f, 255);      /* (its picture: white gold with a halo) */
+    if (code == NET_RANK_GRAN_MAESTRO) return IM_COL32(0xd9, 0x8c, 0xff, 255); /* (royal purple and gold, winged) */
     if (code == NET_RANK_MAESTRO) return IM_COL32(0xb3, 0x86, 0xff, 255);
     if (code >= NET_RANK_FIRST && code <= NET_RANK_LAST_DIV) return k_rank_light[(code - NET_RANK_FIRST) / 3] | IM_COL32(0, 0, 0, 255);
     return IM_COL32(0x9a, 0x9a, 0x93, 255);
 }
 static void draw_emblem(ImDrawList *dl, ImVec2 c, float s, int code, float alpha = 1.0f) {
     if (code <= NET_RANK_NONE || code > NET_RANK_LEYENDA) return;
+    if (code >= NET_RANK_FIRST && g_badges_ok) {        /* the picture: the smallest size at least as big as drawn */
+        int b = code - NET_RANK_FIRST, m = 0;
+        for (int k = RANK_BADGE_MIPS - 1; k >= 0; k--) if ((float)k_rank_badge_sizes[k] >= s) { m = k; break; }
+        float h = s * 0.5f;
+        dl->AddImage((ImTextureID)1, ImVec2(c.x - h, c.y - h), ImVec2(c.x + h, c.y + h), g_badge_uv[b][m][0], g_badge_uv[b][m][1],
+                     IM_COL32(255, 255, 255, (int)(255 * alpha)));
+        return;
+    }
     static const float shape[][2] = {{-0.40f, -0.46f}, {0.40f, -0.46f}, {0.40f, 0.02f}, {0.36f, 0.18f}, {0.25f, 0.32f}, {0.12f, 0.42f}, {0.0f, 0.48f},
                                      {-0.12f, 0.42f}, {-0.25f, 0.32f}, {-0.36f, 0.18f}, {-0.40f, 0.02f}};
     const int np = (int)(sizeof shape / sizeof shape[0]);
@@ -711,6 +755,7 @@ static void draw_emblem(ImDrawList *dl, ImVec2 c, float s, int code, float alpha
     ImU32 dark, light, rim;
     if (code >= NET_RANK_FIRST && code <= NET_RANK_LAST_DIV) { int m = (code - NET_RANK_FIRST) / 3; dark = k_rank_dark[m]; light = k_rank_light[m]; rim = dark; }
     else if (code == NET_RANK_MAESTRO) { dark = IM_COL32(0x6d, 0x28, 0xd9, 255); light = IM_COL32(0xc4, 0xa1, 0xff, 140); rim = dark; }
+    else if (code == NET_RANK_GRAN_MAESTRO) { dark = IM_COL32(0x5b, 0x16, 0x9e, 255); light = IM_COL32(0xd9, 0x8c, 0xff, 140); rim = IM_COL32(0xff, 0xd5, 0x4a, 255); }
     else { dark = IM_COL32(0xb9, 0x1c, 0x1c, 255); light = IM_COL32(0xff, 0x8a, 0x7a, 140); rim = IM_COL32(0xff, 0xd5, 0x4a, 255); }
     dl->AddConvexPolyFilled(outer, np, fade(dark));
     dl->AddPolyline(outer, np, fade(rim), ImDrawFlags_Closed, s * 0.05f);
@@ -1468,7 +1513,9 @@ static void sec_experimental(void) {
 }
 /* (2026-12-01) F1 > Online: this player's rank as the lobby last said it (the 'R''K' block), its progress, the last game's
  * outcome, and how ranks work, step by step (the players must manage alone) */
-static float rank_floor(int code) { return code >= NET_RANK_MAESTRO ? 1950.0f : 1050.0f + (code - NET_RANK_FIRST) * 50.0f; }
+static float rank_floor(int code) {
+    return code >= NET_RANK_GRAN_MAESTRO ? 2100.0f : code >= NET_RANK_MAESTRO ? 1950.0f : 1050.0f + (code - NET_RANK_FIRST) * 50.0f;
+}
 static void sec_rank(void) {
     NetLadder ld; net_ladder_get(&ld);
     if (ld.state == NET_LADDER_UNRANKED) { ImGui::TextDisabled("Rank: not ranked (%s)", ld.text); return; }
@@ -1492,7 +1539,7 @@ static void sec_rank(void) {
         int more = ld.beaten_need - ld.beaten;
         ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1), "Your rating is worth %s: win against %d more different player%s this season to show it.",
                            rank_name(ld.rating_rank, nm2, sizeof nm2), more, more == 1 ? "" : "s");
-    } else if (code >= NET_RANK_FIRST && code < NET_RANK_MAESTRO) {
+    } else if (code >= NET_RANK_FIRST && code < NET_RANK_GRAN_MAESTRO) {
         float lo = rank_floor(code), hi = rank_floor(code + 1), f = (ld.rating - lo) / (hi - lo);
         ImGui::ProgressBar(f < 0 ? 0 : f > 1 ? 1 : f, ImVec2(ImGui::GetFontSize() * 14, 0), "");
         ImGui::SameLine(); ImGui::Text("Next: %s at %d", rank_name(code + 1, nm2, sizeof nm2), (int)hi);
@@ -1508,12 +1555,12 @@ static void sec_rank(void) {
         help("1. Every online 1-on-1 game counts: Battle Arenas, Smash online, the ladder and tournaments. Just play; nothing to turn on.");
         help("2. Your rank belongs to this PC: a new name or a reinstalled game keeps it.");
         help("3. The first 10 games are placement. Then your rank shows: Hierro, Bronce, Plata, Oro, Platino, Diamante (each III, II, I), "
-             "Maestro. The #1 of the season (Diamante or more) is Leyenda.");
+             "Maestro (1950), Gran Maestro (2100). The #1 of the season (Diamante or more) is Leyenda.");
         help("4. Winning raises your rating, losing lowers it; beating a stronger player gives more. You drop a division only a little "
              "under its line, not after one bad game.");
         help("5. Fair play: after 10 games in a row against the same person in a day each game is worth a little less; "
              "two players on the same network do not count; leaving a game halfway counts as a loss; a game won too fast without "
-             "losing a stock waits for review; above Oro you need wins against 3 different people (5 for Diamante, 8 for Maestro).");
+             "losing a stock waits for review; above Oro you need wins against 3 different people (5 for Diamante, 8 for Maestro, 10 for Gran Maestro).");
         help("6. Your emblem shows next to your name in the fight and in the arena's table.");
         char host[256];
         snprintf(host, sizeof host, "%s", O.server);

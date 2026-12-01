@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ranked ladder of the lobby (ssbu_lobby.py --ladder-db): Glicko-2 ratings and ranks (Hierro .. Maestro, Leyenda) over
+"""Ranked ladder of the lobby (ssbu_lobby.py --ladder-db): Glicko-2 ratings and ranks (Hierro .. Maestro, Gran Maestro, Leyenda) over
 every online 1-on-1 rollback game (Battle Arenas above all, also Smash versus, the ladder queue and tournaments).
 
 ACCOUNTS ARE PCs (2026-12-01). A game has a random 16-byte ladder id with a 32-byte key that proves it (graphics.ini; the
@@ -23,12 +23,14 @@ AGAINST BOOSTING (one person feeding another):
   - a placed player who beats (or loses to) a player still in placement moves half as much;
   - the same public address on both sides (one house, one network): the game does not count;
   - a game won without losing a stock in less than SUSPECT_FRAMES per stock taken waits for the admin (state "review");
-  - a rank above Oro needs wins against VARIETY distinct opponents in the season (3 for Platino, 5 Diamante, 8 Maestro);
+  - a rank above Oro needs wins against VARIETY distinct opponents in the season (3 for Platino, 5 Diamante, 8 Maestro, 10 Gran
+    Maestro);
   - one account per PC (above): a reinstall, a new name or a second copy on the same PC is the same account.
 
 RANKS (the code the game is told, u8): 0 none (no account), 1 placement (fewer than PLACEMENT_GAMES counted games this
-season), 2 .. 19 Hierro III .. Diamante I (each rank RANK_STEP * 3 wide, three divisions), 20 Maestro, 21 Leyenda (the #1
-of the table, at least Diamante). A player drops a division only RANK_HYSTERESIS below its line. Seasons: new_season()
+season), 2 .. 19 Hierro III .. Diamante I (each rank RANK_STEP * 3 wide, three divisions), 20 Maestro (MAESTRO_AT), 21 Gran
+Maestro (GRAN_MAESTRO_AT; 2026-12-01: it came in between, Leyenda was 21 before and no season had ended), 22 Leyenda (the
+#1 of the table, at least Diamante). A player drops a division only RANK_HYSTERESIS below its line. Seasons: new_season()
 keeps each player's final rank and pulls every rating halfway back to 1500.
 
 Python 3.8+, standard library only (sqlite3). No game content."""
@@ -55,9 +57,10 @@ F_ABANDON, F_DISCONNECT, F_STOCKS_FALLS = 1, 2, 4      # RESULT flags
 PLACEMENT_GAMES = 10
 RANK_BASE, RANK_STEP, RANK_HYSTERESIS = 1050.0, 50.0, 25.0
 MAESTRO_AT = 1950.0
-T_NONE, T_PLACEMENT, T_FIRST, T_LAST_DIV, T_MAESTRO, T_LEYENDA = 0, 1, 2, 19, 20, 21
+GRAN_MAESTRO_AT = 2100.0
+T_NONE, T_PLACEMENT, T_FIRST, T_LAST_DIV, T_MAESTRO, T_GRAN_MAESTRO, T_LEYENDA = 0, 1, 2, 19, 20, 21, 22
 RANK_NAMES = ("Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante")
-VARIETY = ((14, 3), (17, 5), (20, 8))   # (lowest rank code, distinct opponents beaten this season it needs)
+VARIETY = ((14, 3), (17, 5), (20, 8), (21, 10))   # (lowest rank code, distinct opponents beaten this season it needs)
 PAIR_WINDOW, PAIR_FULL = 24 * 3600.0, 10
 # the net rating one player may take from one opponent in PAIR_WINDOW (0: no limit; 2026-12-01, owner: no limit; it was
 # 60, and 200 in placement: in the arenas sessions of 15-24 games against one person are normal and one game in five hit it)
@@ -128,16 +131,20 @@ def idle_rd(rd, vol, idle_s):
 
 # ---- ranks
 def rank_of_rating(rating):
-    """the rank code a rating is worth by itself (2 .. 20)"""
+    """the rank code a rating is worth by itself (2 .. 21)"""
+    if rating >= GRAN_MAESTRO_AT:
+        return T_GRAN_MAESTRO
     if rating >= MAESTRO_AT:
         return T_MAESTRO
     return T_FIRST + max(0, min(T_LAST_DIV - T_FIRST, int((rating - RANK_BASE) // RANK_STEP)))
 
 
 def rank_name(code):
-    """"Oro II", "Maestro", "Leyenda", "Sin rango" (placement), "" (no account)"""
+    """"Oro II", "Maestro", "Gran Maestro", "Leyenda", "Sin rango" (placement), "" (no account)"""
     if code == T_LEYENDA:
         return "Leyenda"
+    if code == T_GRAN_MAESTRO:
+        return "Gran Maestro"
     if code == T_MAESTRO:
         return "Maestro"
     if T_FIRST <= code <= T_LAST_DIV:
@@ -147,7 +154,9 @@ def rank_name(code):
 
 
 def rank_floor(code):
-    """the rating at which rank code starts (2 .. 20)"""
+    """the rating at which rank code starts (2 .. 21)"""
+    if code >= T_GRAN_MAESTRO:
+        return GRAN_MAESTRO_AT
     return MAESTRO_AT if code >= T_MAESTRO else RANK_BASE + (code - T_FIRST) * RANK_STEP if code > T_FIRST else -1e9
 
 
@@ -157,7 +166,7 @@ def variety_cap(beaten):
     for code, need in VARIETY:
         if beaten < need:
             return code - 1, need
-    return T_MAESTRO, 0
+    return T_GRAN_MAESTRO, 0
 
 
 # ---- one game's result
@@ -520,7 +529,7 @@ class Ladder:
             code = T_PLACEMENT
         else:
             code = rank_of_rating(rating)
-            if T_FIRST <= prev <= T_MAESTRO and code < prev and rank_of_rating(rating + RANK_HYSTERESIS) >= prev:
+            if T_FIRST <= prev <= T_GRAN_MAESTRO and code < prev and rank_of_rating(rating + RANK_HYSTERESIS) >= prev:
                 code = prev                              # (a few points under the line: not down yet)
             code = min(code, variety_cap(self.beaten(acc, season))[0])
         if code != prev:
