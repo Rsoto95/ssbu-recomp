@@ -72,8 +72,10 @@ LEAVE_MIN_FRAMES = 60 * 60        # a game left after this much fight is lost by
 WEEK = 7 * 24 * 3600.0
 
 # why a game counted the way it did, per player (RESULT_ACK 'G''M' block; the game shows a sentence for each)
+# (2026-12-01) WHY_PLACEMENT_OPP: half because the opponent is still in placement (it was told as WHY_REDUCED, "many games in
+# a row against this opponent", to a player who had played that opponent once)
 (WHY_COUNTED, WHY_SAME_NET, WHY_PAIR_CAP, WHY_REVIEW, WHY_DISPUTED, WHY_DRAW, WHY_UNRANKED, WHY_OPP_LEFT, WHY_YOU_LEFT,
- WHY_REDUCED, WHY_VOID) = range(11)
+ WHY_REDUCED, WHY_VOID, WHY_PLACEMENT_OPP) = range(12)
 COUNTED_STATES = ("ok", "left")   # games that moved the ratings
 
 
@@ -738,7 +740,8 @@ class Ladder:
             elif d < 0 and -d > cap + net:
                 d, capped = -max(0.0, cap + net), True
             deltas[x], weights[x] = d, w
-            why[x] = (WHY_OPP_LEFT if s else WHY_YOU_LEFT) if state == "left" else WHY_PAIR_CAP if capped else WHY_REDUCED if w < 1.0 else WHY_COUNTED
+            why[x] = (WHY_OPP_LEFT if s else WHY_YOU_LEFT) if state == "left" else WHY_PAIR_CAP if capped else WHY_REDUCED if pair_w < 1.0 \
+                else WHY_PLACEMENT_OPP if w < 1.0 else WHY_COUNTED
             self.db.execute("UPDATE players SET rating = ?, rd = ?, vol = ?, played = ?, wins = wins + ?, losses = losses + ? WHERE id = ?",
                             (r0 + d, rd0 + w * (nrd - rd0), v0 + w * (nv - v0), now, int(s == 1.0), int(s == 0.0), x))
         self.db.execute("UPDATE games SET r1 = ?, r2 = ?, d1 = ?, d2 = ?, w1 = ?, w2 = ?, why1 = ?, why2 = ? WHERE id = ?",

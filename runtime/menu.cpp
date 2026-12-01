@@ -795,6 +795,7 @@ static const char *rank_why(const NetLadder &ld, char *buf, size_t n) {
     case NET_WHY_YOU_LEFT: snprintf(buf, n, "You left the game: it counts as a loss."); break;
     case NET_WHY_REDUCED: snprintf(buf, n, "Counted at %d%%: many games in a row against %s today.", ld.game_weight, o); break;
     case NET_WHY_VOID: snprintf(buf, n, "Taken back by the admin."); break;
+    case NET_WHY_PLACEMENT_OPP: snprintf(buf, n, "Counted at %d%%: %s is still in placement (their first 10 games).", ld.game_weight, o); break;
     default: buf[0] = 0; break;
     }
     return buf;
@@ -2019,7 +2020,7 @@ static void draw_rank_toast(void) {
     else if (down) snprintf(l1, sizeof l1, "%s -> %s", rank_name(before, a, sizeof a), rank_name(after, b, sizeof b));
     else if (after == NET_RANK_PLACEMENT) snprintf(l1, sizeof l1, "Placement game against %s", g.game_opp[0] ? g.game_opp : "?");
     else snprintf(l1, sizeof l1, "%s", after >= NET_RANK_FIRST ? rank_name(after, b, sizeof b) : "Ranked game");
-    if (g.game_why == NET_WHY_COUNTED || g.game_why == NET_WHY_REDUCED || g.game_why == NET_WHY_PAIR_CAP || g.game_why == NET_WHY_OPP_LEFT || g.game_why == NET_WHY_YOU_LEFT)
+    if (g.game_why == NET_WHY_COUNTED || g.game_why == NET_WHY_REDUCED || g.game_why == NET_WHY_PLACEMENT_OPP || g.game_why == NET_WHY_PAIR_CAP || g.game_why == NET_WHY_OPP_LEFT || g.game_why == NET_WHY_YOU_LEFT)
         snprintf(l2, sizeof l2, "Rating %+d", g.game_delta);
     else l2[0] = 0;
     rank_why(g, why, sizeof why);

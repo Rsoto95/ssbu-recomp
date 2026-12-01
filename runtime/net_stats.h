@@ -96,7 +96,7 @@ enum { NET_RANK_NONE = 0, NET_RANK_PLACEMENT = 1, NET_RANK_FIRST = 2, NET_RANK_L
        NET_RANK_LEYENDA = 22 };
 /* why a game counted the way it did (ladder.py WHY_*) */
 enum { NET_WHY_COUNTED = 0, NET_WHY_SAME_NET, NET_WHY_PAIR_CAP, NET_WHY_REVIEW, NET_WHY_DISPUTED, NET_WHY_DRAW, NET_WHY_UNRANKED,
-       NET_WHY_OPP_LEFT, NET_WHY_YOU_LEFT, NET_WHY_REDUCED, NET_WHY_VOID };
+       NET_WHY_OPP_LEFT, NET_WHY_YOU_LEFT, NET_WHY_REDUCED, NET_WHY_VOID, NET_WHY_PLACEMENT_OPP /* (2026-12-01) */ };
 void net_ladder_get(NetLadder *out);        /* never blocks */
 /* (2026-11-22) a Battle Arena's table as the lobby last said it (ROOM_SCORE, every 2 s while this player is of the room):
  * every player of the room, most wins first. n = 0 or age_ms large: none to show. */

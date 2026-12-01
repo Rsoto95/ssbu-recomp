@@ -259,6 +259,13 @@ class LadderTest(unittest.TestCase):
         self.assertAlmostEqual(out[self.a]["weight"], LD.PAIR_FULL / (LD.PAIR_FULL + 1.0))
         self.assertEqual(out[self.a]["why"], LD.WHY_REDUCED)
 
+    def test_half_against_a_player_in_placement_is_not_told_as_many_games(self):
+        # (2026-12-01: a placed player who beat a newcomer once was told "many games in a row against this opponent")
+        self.counted(self.a, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
+        out = self.play(1, 0)
+        self.assertEqual((out[self.a]["weight"], out[self.a]["why"]), (LD.PLACEMENT_OPP_WEIGHT, LD.WHY_PLACEMENT_OPP))
+        self.assertEqual(out[self.b]["why"], LD.WHY_COUNTED)
+
     def test_rank_lines(self):
         self.assertEqual(LD.rank_name(LD.rank_of_rating(900)), "Hierro III")
         self.assertEqual(LD.rank_name(LD.rank_of_rating(1199)), "Hierro I")
