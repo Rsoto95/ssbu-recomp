@@ -700,6 +700,8 @@ void net_rb_path_stats(long long *dtx, long long *drx, long long *ltx, long long
     *dtx = g_rbd_tx; *drx = g_rbd_rx; *ltx = g_rbl_tx; *lrx = g_rbl_rx; *direct_now = net_rb_direct();
 }
 static volatile LONG g_rbd_said;
+/* (2026-11-30) counts the DIRECT connection notices (both paths): net_session.c drops the round trips measured before one */
+static volatile LONG g_rbd_gen;
 /* (2026-11-11, the owner and a Linux friend: 38 ms straight, 176 ms through the lobby, straight in 1 match of 4) THE SECOND
  * PORT. The friend's router keeps a socket's port for the first destination it talks to (the lobby saw his local port as
  * his public one in 10+ sessions) but may give another one for a second destination: his packets then came to the owner
@@ -816,7 +818,7 @@ static void rbf_handle(SOCKET s, const uint8_t *b, int n, const struct sockaddr_
     if (!g_rbf_live) rbf_go_live(s, "a message of the opponent arrived on it");
     LONG64 t = (LONG64)ms_now();
     InterlockedExchange64(&g_rbf_last_rx, t); InterlockedExchange64(&g_rbd_last_rx, t); InterlockedIncrement64(&g_rbf_rx); InterlockedIncrement64(&g_rbd_rx);
-    if (!g_rbf_said) { InterlockedExchange(&g_rbf_said, 1); char a[16];
+    if (!g_rbf_said) { InterlockedExchange(&g_rbf_said, 1); InterlockedIncrement(&g_rbd_gen); char a[16];
         say("match: DIRECT connection with the opponent through the SECOND PORT (%s:%u): the match no longer goes through the lobby", ip_text(ntohl(from.sin_addr.s_addr), a), ntohs(from.sin_port)); }
     if (n == 8) return;                                 /* (an opener or a hello: no message in it) */
     g_rb_peer = g32(b + 4);
@@ -1344,11 +1346,12 @@ static void rbd_rx(const uint8_t *b, int n, const struct sockaddr_in *from) {   
     if (!ok) return;
     InterlockedExchange64(&g_rbd_last_rx, (LONG64)ms_now()); InterlockedExchange64(&g_rbm_last_rx, (LONG64)ms_now()); InterlockedIncrement64(&g_rbd_rx);
     if (!g_rbm_ever) InterlockedExchange(&g_rbm_ever, 1);
-    if (!g_rbd_said) { InterlockedExchange(&g_rbd_said, 1); char a[16]; say("match: DIRECT connection with the opponent (%s): the match no longer goes through the lobby", ip_text(ntohl(from->sin_addr.s_addr), a)); }
+    if (!g_rbd_said) { InterlockedExchange(&g_rbd_said, 1); InterlockedIncrement(&g_rbd_gen); char a[16]; say("match: DIRECT connection with the opponent (%s): the match no longer goes through the lobby", ip_text(ntohl(from->sin_addr.s_addr), a)); }
     g_rb_peer = g32(b + 4);
     rbn_rx_one(b + 8, n - 8);
 }
 int net_rb_direct(void) { return g_rbd_last_rx && ms_now() - (uint64_t)g_rbd_last_rx < RBD_STALE_MS; }
+int net_rb_direct_gen(void) { return (int)g_rbd_gen; }
 int net_direct_allowed(void) { return g_direct; }      /* online_direct (net_session.c: how long the auto delay waits for the direct path) */    /* 1 = the match goes player to player now */
 int net_rb_send(const void *p, int n) {
     if (!net_rb_ready() || n <= 0 || n > 1400) return 0;

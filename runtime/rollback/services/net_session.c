@@ -784,7 +784,9 @@ static volatile LONG g_peer_mode = -1;                 /* the other game's mode 
  * lock delay is 12 at most, so bits 0x40 / 0x20 / 0x10 were always 0, and an older game reads the lock delay only at the start
  * barrier (the ask is never sent before frame 300): it never sees the bit */
 static volatile LONG64 g_ask_until;
-static uint8_t my_mode(void) { return (uint8_t)((g_lockstep ? 0x80 : 0) | (g_started && g_cur <= g_ask_until ? 0x40 : 0) | (g_my_lockd & 0x3f)); }
+/* (2026-11-30) bit 0x40 only after a real ask (g_ask_until > 0): 2defedc set it at g_cur 0 of every match (0 <= 0), and the other
+ * game raised its delay at frame 3-7 of many matches with nobody asking */
+static uint8_t my_mode(void) { return (uint8_t)((g_lockstep ? 0x80 : 0) | (g_started && g_ask_until > 0 && g_cur <= g_ask_until ? 0x40 : 0) | (g_my_lockd & 0x3f)); }
 static void send_msg(const RbMsg *m) {
     uint8_t b[RB_PADS_HEAD + RB_MAX_PADS_PER_MSG * RB_PAD_WIRE + 2];
     size_t n = rb_msg_build(b, sizeof b - 2, m);
@@ -825,12 +827,21 @@ void rbn_rx(const uint8_t *p, int n) {
         RbMsg m; if (!rb_msg_parse(p, (size_t)n, &m)) { InterlockedIncrement64(&g_rx_bad); return; }
         long rtt = (long)(now_us() - m.echo_us);
         if (rtt <= 0 || rtt >= 5000000) return;
-        InterlockedExchange(&g_rtt_us, rtt); if (g_rtt_min_us < 0 || rtt < g_rtt_min_us) InterlockedExchange(&g_rtt_min_us, rtt);
-        int dn = rb_direct_now(), dropped = 0;
+        int dropped = 0;
         AcquireSRWLockExclusive(&g_rq_lock);
-        {   static int was_direct;                      /* (2026-11-22) the direct path began to answer before the match: the round trips so far were the lobby's way, measured again */
-            if (dn && !was_direct && !g_started && g_rttr_n) { dropped = (int)g_rttr_n; g_rtt_sum = 0; g_rtt_n = 0; g_rttr_n = 0; InterlockedExchange(&g_rtt_min_us, rtt); }
-            was_direct = dn; }
+        /* (2026-11-22) the direct path began to answer before the match: the round trips so far were the lobby's way, measured
+         * again. (2026-11-30, owner: Fumino vs napky at delay 6-7 over a 4.5 ms path) the old check looked at "direct now", which
+         * still said yes from the last match's direct messages, so the change was never seen and 183 ms through the lobby chose
+         * the delay. Now: every DIRECT connection notice of net_relay.c counts, and a round trip whose ping left before the
+         * latest one is not taken (the first answers after the change still went out through the lobby: 183 ms). */
+        {   int net_rb_direct_gen(void); static int gen_seen; static uint64_t gen_at;
+            int gen = net_rb_direct_gen();
+            if (gen != gen_seen) { gen_seen = gen; gen_at = now_us();
+                if (!g_started && g_rttr_n) { dropped = (int)g_rttr_n; g_rtt_sum = 0; g_rtt_n = 0; g_rttr_n = 0; InterlockedExchange(&g_rtt_min_us, -1); } }
+            if (!g_started && gen_at && m.echo_us < gen_at) { ReleaseSRWLockExclusive(&g_rq_lock);
+                if (dropped) { printf("[rbnet] round trip: the direct path answers now: %d round trip(s) measured through the lobby dropped, measured again\n", dropped); fflush(stdout); }
+                return; } }
+        InterlockedExchange(&g_rtt_us, rtt); if (g_rtt_min_us < 0 || rtt < g_rtt_min_us) InterlockedExchange(&g_rtt_min_us, rtt);
         g_rtt_sum += rtt; g_rtt_n++; g_rttr[g_rttr_n++ % RTTR] = rtt;
         if (g_started && m.frame > 0 && g_cur > 0 && g_tsq_n < TSQ) {
             long long off = (g_cur - m.frame) * 16683 - rtt / 2;                  /* > 0: this game runs ahead */
@@ -902,6 +913,7 @@ static int hs_auto_delay(int dm, int dp, uint64_t waited_ms) {
     if (dm > 0 && dp > 0) return dm > dp ? dm : dp;
     int n; long mid = rtt_mid_us(&n);
     if (n < 10 && waited_ms < 3000) return -1;          /* (pings every 100 ms: about a second) */
+    if (n < 3 && waited_ms < 6000) return -1;           /* (2026-11-30) the lobby's round trips were just dropped: a few of the direct path first */
     /* (2026-11-22) the direct path usually answers within a second: its round trips, not the lobby's. (2026-11-28, owner:
      * "rollback but at 7 frames of delay and our ping was very low") against Laslowoomy the first path did not answer, the
      * second port opened and the direct path came up a little after 2 s: the delay had been chosen at 2 s from the round
@@ -1313,7 +1325,8 @@ static void delay_adjust(long long cur) {
         g_ask_win0_f = cur; g_ask_win0_mis = g_stat_mis;
     }
     int ask = g_peer_mode >= 0 && (g_peer_mode & 0x40);
-    if (ask && !g_peer_ask_prev && g_raises < 2 && cur - g_raise_last_f >= 300) {
+    /* (2026-11-30) never in the first 4 s: a real ask comes after 300 frames, and a 2defedc game sends the bit at its start */
+    if (ask && !g_peer_ask_prev && cur >= 240 && g_raises < 2 && cur - g_raise_last_f >= 300) {
         int was = g_delay; g_raises++; g_raise_last_f = cur; g_delay++; rb_input_raise_delay(g_delay);
         printf("[rbnet] frame %lld: the other game got this game's pads late: input delay %d -> %d frames (%d of 2 in this match)\n", cur, was, g_delay, g_raises); fflush(stdout);
     }
