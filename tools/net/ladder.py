@@ -619,9 +619,11 @@ class Ladder:
         if {ra["slot"], rb["slot"]} != {0, 1}:
             return "disputed", "slots differ", None, ra, None
         by_slot = (a, b) if ra["slot"] == 0 else (b, a)
-        keys = ("stage", "chara", "stocks", "dmg", "rule_kind", "stock")
+        keys = ("stage", "stocks", "dmg", "rule_kind", "stock")
         if any(list(ra[k]) != list(rb[k]) if isinstance(ra[k], (list, tuple)) else ra[k] != rb[k] for k in keys):
             return "disputed", "reports differ", by_slot, ra, None
+        if list(ra["chara"]) != list(rb["chara"]):      # (2026-12-01) the fighters are only shown, they never decide a game:
+            ra = dict(ra, chara=[0, 0])                  # two reports that differ there keep none
         if ra["desyncs"] or rb["desyncs"]:
             return "disputed", "desync", by_slot, ra, None
         if (ra["flags"] | rb["flags"]) & (F_ABANDON | F_DISCONNECT):
@@ -876,8 +878,8 @@ class Ladder:
                                     (season, pid, pid)).fetchone()[0]
                 if code < T_FIRST and placed == 0 and w + l == 0:
                     continue                             # (accounts that never played a counted game: not in the table)
-                mains = db.execute("SELECT c, COUNT(*) n FROM (SELECT chara1 c FROM games WHERE state IN ('ok', 'left') AND p1 = ?"
-                                   " UNION ALL SELECT chara2 FROM games WHERE state IN ('ok', 'left') AND p2 = ?)"
+                mains = db.execute("SELECT c, COUNT(*) n FROM (SELECT chara1 c FROM games WHERE state IN ('ok', 'left') AND p1 = ? AND chara2 != 0"
+                                   " UNION ALL SELECT chara2 FROM games WHERE state IN ('ok', 'left') AND p2 = ? AND chara1 != 0)"
                                    " WHERE c IS NOT NULL AND c != 0 GROUP BY c ORDER BY n DESC LIMIT 3", (pid, pid)).fetchall()
                 code = T_LEYENDA if pid == lead else code
                 out.append({"name": name, "rating": round(rating), "rd": round(rd), "wins": w, "losses": l, "rank": code,
@@ -904,7 +906,7 @@ class Ladder:
                 gout.append({"at": at, "state": state, "opponent": (n2 if me1 else n1) or "?",
                              "won": None if winner is None else (winner == 0) == me1,
                              "stocks": [s1, s2] if me1 else [s2, s1], "delta": round((d1 if me1 else d2) or 0),
-                             "why": why1 if me1 else why2, "chara": (c1 if me1 else c2) or None})
+                             "why": why1 if me1 else why2, "chara": ((c1 if me1 else c2) or None) if c1 and c2 else None})
             sets = db.execute("SELECT s.p1, a.name, b.name, s.state, s.winner, s.w1, s.w2, s.closed, s.tid"
                               " FROM sets s JOIN players a ON a.id = s.p1 JOIN players b ON b.id = s.p2 WHERE (s.p1 = ? OR s.p2 = ?) AND s.state = 'done'"
                               " ORDER BY s.id DESC LIMIT 30", (pid, pid)).fetchall()

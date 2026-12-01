@@ -973,6 +973,17 @@ int dm_ladder_match(int *rule_kind, int *stock, uint64_t chara[2], uint32_t *sta
     if (!g_hs_ok || g_hs_local) return 0;
     *rule_kind = g_hs_m.rule_kind; *stock = g_hs_m.stock;
     chara[0] = g_hs_m.chara[0]; chara[1] = g_hs_m.chara[1];
+    /* (2026-12-01) the fighters the game really played: each player's record of the match block (+0 ui_chara id), by the
+     * seats of rollback players 1 and 2. The agreed ids above are not the fight's in a Battle Arena (each player chose on
+     * the arena's own select screen): every arena game was sent as player 1 Incineroar, player 2 none. */
+    for (int k = 0; k < 2; k++) {
+        int seat = g_seat_of_rank[k];
+        uint64_t c = seat >= 0 && seat < 8 ? rd64(MI_PLAYER(seat) - 8) : 0;
+        if ((c >> 56) != 0) chara[k] = c;
+    }
+    printf("[online] result: fighters %016llx / %016llx (seats %d / %d of the match block)\n", (unsigned long long)chara[0], (unsigned long long)chara[1],
+           g_seat_of_rank[0], g_seat_of_rank[1]);
+    fflush(stdout);
     *stage = rd32(MELEE_INFO + 0x420);
     return 1;
 }

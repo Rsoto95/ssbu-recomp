@@ -2307,53 +2307,105 @@ LADDER_PAGE = """<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SSBU ranking</title>
 <style>
-:root { --bg: #f6f6f4; --fg: #1d1d1b; --muted: #6b6b66; --line: #ddddd6; --card: #ffffff; --accent: #c2410c; --win: #15803d; --loss: #b91c1c; }
-@media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ecece8; --muted: #9a9a93; --line: #2e2e2b; --card: #1f1f1d; --accent: #fb923c; --win: #4ade80; --loss: #f87171; } }
+:root { --bg: #f4f3ef; --fg: #1b1a17; --muted: #6d6a62; --line: #e2dfd6; --card: #ffffff; --card2: #faf9f6; --accent: #d9480f; --accent2: #f59f00;
+        --win: #2b8a3e; --loss: #c92a2a; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 6px 18px rgba(0,0,0,.06); }
+@media (prefers-color-scheme: dark) { :root { --bg: #111110; --fg: #efede7; --muted: #9b978d; --line: #2a2926; --card: #1b1a18; --card2: #22211e;
+        --accent: #ff7a3d; --accent2: #ffc53d; --win: #51cf66; --loss: #ff6b6b; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35); } }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
-main { max-width: 900px; margin: 0 auto; padding: 24px 16px; }
-h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 26px 0 8px; } p.sub { color: var(--muted); margin: 0 0 18px; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 0 16px 48px; }
 a { color: var(--accent); }
-.wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; } th, td { padding: 7px 6px; border-bottom: 1px solid var(--line); text-align: left; }
-th { color: var(--muted); font-weight: 600; font-size: 13px; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
-tr.p { cursor: pointer; } tr.p:hover td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.rd { color: var(--muted); font-size: 12px; } .w { color: var(--win); } .l { color: var(--loss); }
-.em { display: inline-block; vertical-align: middle; } .rk { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.fi { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; color: #fff;
-      font-size: 9px; font-weight: 700; vertical-align: middle; }
+.hero { margin: 0 -16px 22px; padding: 34px 16px 26px; text-align: center; color: #fff;
+        background: radial-gradient(120% 140% at 50% 0%, #ff8a3d 0%, #d9480f 45%, #7a1f0a 100%); }
+.hero h1 { margin: 0; font-size: clamp(26px, 6vw, 40px); letter-spacing: .5px; font-weight: 800; text-shadow: 0 2px 10px rgba(0,0,0,.25); }
+.hero p { margin: 6px 0 0; opacity: .9; font-size: 14px; }
+.hero .stats { display: flex; justify-content: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+.hero .stat { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.22); border-radius: 999px; padding: 4px 14px; font-size: 13px; }
+.hero .stat b { font-size: 15px; }
+h2 { font-size: 18px; margin: 30px 0 10px; display: flex; align-items: center; gap: 8px; }
+h2::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: var(--accent); }
+.rd { color: var(--muted); font-size: 12.5px; } .w { color: var(--win); } .l { color: var(--loss); }
+.em { display: inline-block; vertical-align: middle; flex: none; filter: drop-shadow(0 1px 1.5px rgba(0,0,0,.25)); }
+.rk { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.fi { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; color: #fff;
+      font-size: 9.5px; font-weight: 700; vertical-align: middle; flex: none; }
 img.fi { background: transparent; border-radius: 0; object-fit: contain; }
-.fis { display: inline-flex; gap: 3px; margin-left: 7px; vertical-align: middle; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 10px; }
-.card ol, .card ul { margin: 6px 0; padding-left: 20px; }
-.tiers { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 8px 0; }
-.tier { display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
-.tier b { display: block; } .tier span { color: var(--muted); font-size: 12px; }
-.prof { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
-input, button { font: inherit; } input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
-button { padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
+.fis { display: inline-flex; gap: 3px; vertical-align: middle; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; box-shadow: var(--shadow); }
+details.card { padding: 0; margin: 0; } details.card > summary { padding: 12px 16px; cursor: pointer; font-weight: 650; list-style: none; display: flex; justify-content: space-between; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::after { content: "+"; color: var(--muted); font-weight: 400; } details.card[open] > summary::after { content: "\\2212"; }
+details.card > div { padding: 0 16px 12px; } details.card ul { margin: 0; padding-left: 20px; } details.card li { margin: 4px 0; }
+.info { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; } @media (max-width: 680px) { .info { grid-template-columns: 1fr; } }
+.podium { display: grid; grid-template-columns: 1fr 1.15fr 1fr; gap: 12px; align-items: end; margin: 6px 0 4px; }
+.pod { position: relative; text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px 10px 14px;
+       box-shadow: var(--shadow); cursor: pointer; transition: transform .15s; overflow: hidden; }
+.pod:hover { transform: translateY(-3px); }
+.pod::before { content: ""; position: absolute; inset: 0 0 auto; height: 5px; background: var(--rc); }
+.pod .place { position: absolute; top: 10px; left: 12px; font-weight: 800; font-size: 20px; color: var(--rc); }
+.pod .nm { font-weight: 750; font-size: 16px; margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pod .rn { color: var(--muted); font-size: 13px; } .pod .rt { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.pod .fis { margin-top: 6px; justify-content: center; }
+.pod.first { padding-top: 24px; background: linear-gradient(180deg, color-mix(in srgb, var(--rc) 16%, var(--card)), var(--card) 60%); }
+@media (max-width: 560px) { .podium { grid-template-columns: 1fr; } .pod.first { order: -1; } }
+.list { display: flex; flex-direction: column; gap: 6px; }
+.row { display: grid; grid-template-columns: 30px 44px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line);
+       border-left: 4px solid var(--rc, var(--line)); border-radius: 12px; padding: 8px 12px; cursor: pointer; transition: background .12s, transform .12s; }
+.row:hover { background: var(--card2); transform: translateX(2px); }
+.row .pl { font-weight: 800; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+.row .who { min-width: 0; } .row .who b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15.5px; }
+.row .who span { font-size: 12.5px; color: var(--muted); }
+.row .num { text-align: right; font-variant-numeric: tabular-nums; } .row .num b { font-size: 17px; display: block; line-height: 1.2; } .row .num span { font-size: 12px; color: var(--muted); }
+.bar { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--loss) 55%, transparent); overflow: hidden; width: 64px; margin: 4px 0 0 auto; }
+.bar i { display: block; height: 100%; background: var(--win); }
+.prog { height: 4px; border-radius: 2px; background: var(--line); width: 80px; overflow: hidden; margin-top: 3px; } .prog i { display: block; height: 100%; background: var(--accent2); }
+@media (max-width: 560px) { .row { grid-template-columns: 24px 36px minmax(0, 1fr) auto; gap: 8px; } .row .fisc { display: none; } }
+.tiers { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.tier { display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
+.tier b { display: block; font-size: 14px; } .tier span { color: var(--muted); font-size: 12px; }
+.prof { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; border-top: 5px solid var(--rc, var(--accent)); }
+.prof .big { font-size: 22px; font-weight: 800; } .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.chip { background: var(--card2); border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; font-size: 13px; }
+.games { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
+.game { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px 7px 0; overflow: hidden; }
+.game .s { align-self: stretch; } .game.gw .s { background: var(--win); } .game.gl .s { background: var(--loss); } .game.gn .s { background: var(--line); }
+.game .d { font-weight: 750; font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
+.sets { display: flex; flex-direction: column; gap: 5px; }
+.set { display: flex; justify-content: space-between; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; text-decoration: none; color: inherit; }
+.set:hover { background: var(--card2); }
+.empty { text-align: center; padding: 22px; color: var(--muted); background: var(--card); border: 1px dashed var(--line); border-radius: 12px; }
+input, button, select { font: inherit; } input, select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
+button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card2); color: var(--fg); cursor: pointer; }
+.wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; } th, td { padding: 7px 6px; border-bottom: 1px solid var(--line); text-align: left; }
+th { color: var(--muted); font-weight: 600; font-size: 13px; }
+#admin { margin-top: 30px; } #admin .card { margin-bottom: 10px; }
 .msg { font-size: 14px; } .msg.err { color: var(--loss); } .msg.ok { color: var(--win); }
 </style></head><body><main>
-<h1>Ranking</h1><p class="sub" id="season">&nbsp;</p>
-<div class="card"><b>Cómo funciona</b><ul>
+<header class="hero"><h1>&#127942; Ranking SSBU</h1><p id="season">&nbsp;</p><div class="stats" id="hstats"></div></header>
+<div class="podium" id="podium"></div>
+<h2>Tabla</h2>
+<div class="list" id="t"></div>
+<section id="hist"></section>
+<h2>Rangos</h2><div class="tiers" id="tiers"></div>
+<h2>Reglas</h2>
+<div class="info">
+<details class="card"><summary>&#128214; Cómo funciona</summary><div><ul>
 <li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>
 <li>Tu rango es <b>tu PC</b>. Si reinstalas el juego o cambias de nombre, conservas tu rango.</li>
 <li>Primero juegas <b>10 games de clasificación</b> ("Sin rango 4/10"); después aparece tu rango.</li>
 <li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>
 <li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>
-</ul></div>
-<div class="card"><b>Juego limpio (lo que no suma)</b><ul>
+</ul></div></details>
+<details class="card"><summary>&#129309; Juego limpio</summary><div><ul>
 <li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>
 <li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>
 <li>Un game ganado sin perder un stock y demasiado rápido queda en <b>revisión</b> (alguien se dejó ganar).</li>
 <li>Para pasar de <b>Oro</b> necesitas haberle ganado a <b>3 personas distintas</b> en la temporada; a 5 para Diamante; a 8 para Maestro.</li>
 <li>Salir de un game a la mitad (cerrar el juego) cuenta como <b>derrota</b>.</li>
-</ul></div>
-<h2>Rangos</h2><div class="tiers" id="tiers"></div>
-<h2>Tabla</h2>
-<div class="wrap"><table><thead><tr><th>#</th><th>Rango</th><th>Jugador</th><th class="n">Rating</th><th class="n">G-P</th></tr></thead><tbody id="t"></tbody></table></div>
-<section id="hist"></section>
+</ul></div></details>
+</div>
 <h2>Últimos sets del ladder</h2>
-<div class="wrap"><table><thead><tr><th>Set</th><th class="n">Marcador</th></tr></thead><tbody id="ms"></tbody></table></div>
+<div class="sets" id="ms"></div>
 <section id="admin"></section>
 </main><script>
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -2399,19 +2451,29 @@ const when = t => t ? new Date(t * 1000).toLocaleString("es", {day: "numeric", m
 const WHY = ["", "misma red: no suma", "límite del día contra este rival", "en revisión", "no contó (los dos juegos no coincidieron)", "empate",
              "rival sin cuenta", "el rival se salió", "te saliste", "vale menos (muchos games seguidos contra este rival)", "anulado"];
 const ST = {ok: "", left: "", draw: "empate", disputed: "no contó", unrated: "no suma", review: "en revisión", void: "anulado"};
+function rankColor(c) {
+  if (c === 21) return "#e03131"; if (c === 20) return "#7048e8";
+  if (c >= 2 && c <= 19) return METAL[Math.floor((c - 2) / 3)][1];
+  return "";
+}
 async function show(name) {
   const r = await fetch("player/" + encodeURIComponent(name) + ".json"); if (!r.ok) return;
   const h = await r.json(), el = document.getElementById("hist");
-  const former = h.former_names && h.former_names.length ? "<p class=rd>Antes: " + h.former_names.map(esc).join(", ") + "</p>" : "";
-  const seasons = h.seasons && h.seasons.length ? "<p class=rd>Temporadas: " + h.seasons.map(s => esc(s.season) + " " + emblem(s.rank, 16) + " " + esc(s.rank_name) + " (#" + s.place + ")").join(" &middot; ") + "</p>" : "";
-  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class='card prof'>" + emblem(h.rank, 64) + "<div><b style='font-size:18px'>" + esc(h.rank_name || "Sin rango") +
-    "</b><br>Rating " + h.rating + " &middot; " + h.wins + " ganados, " + h.losses + " perdidos" + former + seasons + "</div></div>" +
-    "<div class=wrap><table><thead><tr><th>Rival</th><th>Resultado</th><th class=n>Stocks</th><th class=n>Rating</th><th>Nota</th></tr></thead><tbody>" +
-    (h.games.map(g => "<tr><td>" + esc(g.opponent) + " <span class=rd>" + when(g.at) + "</span></td><td class=" + (g.won === true ? "w" : g.won === false ? "l" : "") + ">" +
-      (g.won === true ? "ganó" : g.won === false ? "perdió" : "-") + "</td><td class=n>" + (g.stocks || []).join(" - ") + "</td><td class=n>" +
-      ((g.state === "ok" || g.state === "left") ? "<span class=" + (g.delta >= 0 ? "w" : "l") + ">" + (g.delta >= 0 ? "+" : "") + g.delta + "</span>" : "") +
-      "</td><td class=rd>" + esc(ST[g.state] || "") + (g.why ? " " + esc(WHY[g.why] || "") : "") + "</td></tr>").join("") ||
-     "<tr><td colspan=5 class=rd>Todavía no jugó games de ranking.</td></tr>") + "</tbody></table></div>";
+  const n = h.wins + h.losses, pct = n ? Math.round(100 * h.wins / n) : 0;
+  const former = h.former_names && h.former_names.length ? "<span class=chip>Antes: " + h.former_names.map(esc).join(", ") + "</span>" : "";
+  const seasons = (h.seasons || []).map(s => "<span class=chip>" + esc(s.season) + " " + emblem(s.rank, 16) + " " + esc(s.rank_name) + " (#" + s.place + ")</span>").join("");
+  const rc = rankColor(h.rank);
+  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class='card prof' style='--rc:" + (rc || "var(--accent)") + "'>" + emblem(h.rank, 76) + "<div><div class=big>" + esc(h.rank_name || "Sin rango") +
+    "</div><div class=chips><span class=chip>Rating <b>" + h.rating + "</b></span><span class=chip><b class=w>" + h.wins + "</b> G &middot; <b class=l>" + h.losses + "</b> P</span>" +
+    (n ? "<span class=chip>" + pct + "% de victorias</span>" : "") + former + seasons + "</div></div></div>" +
+    "<div class=games>" + (h.games.map(g => {
+      const cls = g.won === true ? "gw" : g.won === false ? "gl" : "gn", rated = g.state === "ok" || g.state === "left";
+      const note = esc(ST[g.state] || "") + (g.why ? " " + esc(WHY[g.why] || "") : "");
+      return "<div class='game " + cls + "'><span class=s></span><div style='min-width:0'><b>" + (g.won === true ? "Ganó" : g.won === false ? "Perdió" : "-") + "</b> vs " + esc(g.opponent) +
+        " <span class=rd>" + when(g.at) + (g.stocks && g.stocks.length ? " &middot; stocks " + g.stocks.join("-") : "") + (note.trim() ? " &middot; " + note : "") + "</span></div>" +
+        "<span>" + (g.chara ? fi({key: g.chara_key, name: g.chara_name}) : "") + "</span>" +
+        "<span class='d " + (rated ? (g.delta >= 0 ? "w" : "l") : "rd") + "'>" + (rated ? (g.delta >= 0 ? "+" : "") + g.delta : "") + "</span></div>";
+    }).join("") || "<div class=empty>Todavía no jugó games de ranking.</div>") + "</div>";
   el.scrollIntoView({behavior: "smooth"});
 }
 // ---- the admin panel (the lobby's admin key: the browser signs a nonce with it; the key is never sent)
@@ -2470,20 +2532,32 @@ async function admin() {
   } catch (e) {}
   const rows = await (await fetch("ladder.json")).json();
   let place = 0;
+  rows.forEach(p => { p.ranked = p.rank >= 2; p.place = p.ranked ? ++place : 0; });
+  const games = rows.reduce((t, p) => t + p.wins + p.losses, 0) / 2;
+  document.getElementById("hstats").innerHTML = "<span class=stat><b>" + rows.length + "</b> jugadores</span><span class=stat><b>" + place +
+    "</b> con rango</span><span class=stat><b>" + Math.round(games) + "</b> games</span>";
+  const rec = p => { const n = p.wins + p.losses; return n ? Math.round(100 * p.wins / n) : 0; };
+  const top = rows.filter(p => p.ranked).slice(0, 3);
+  const pod = (p, i) => !p ? "<div></div>" : "<div class='pod" + (i === 0 ? " first" : "") + "' data-n=\\"" + esc(p.name) + "\\" style='--rc:" + rankColor(p.rank) + "'><span class=place>" + (i + 1) +
+    "</span>" + emblem(p.rank, i === 0 ? 72 : 56) + "<div class=nm>" + esc(p.name) + "</div><div class=rn>" + esc(rankName(p.rank)) + "</div><div class=rt>" + p.rating +
+    "</div><div class=rd>" + p.wins + "-" + p.losses + " &middot; " + rec(p) + "%</div><div class=fis>" + (p.fighters || []).map(fi).join("") + "</div></div>";
+  document.getElementById("podium").innerHTML = top.length ? pod(top[1], 1) + pod(top[0], 0) + pod(top[2], 2) : "";
   document.getElementById("t").innerHTML = rows.map(p => {
-    const ranked = p.rank >= 2;
-    return "<tr class=p data-n=\\"" + esc(p.name) + "\\"><td>" + (ranked ? ++place : "") + "</td><td>" + (ranked ? rk(p.rank, 22) : emblem(1, 22) +
-      " <span class=rd>" + Math.min(p.placed, p.placement) + "/" + p.placement + "</span>") + "</td><td>" + esc(p.name) +
-      "<span class=fis>" + (p.fighters || []).map(fi).join("") + "</span></td><td class=n>" + (ranked ? p.rating : "<span class=rd>-</span>") + "</td><td class=n>" +
-      p.wins + " - " + p.losses + "</td></tr>";
-  }).join("") || "<tr><td colspan=5 class=rd>Nadie todavía.</td></tr>";
-  document.querySelectorAll("tr.p").forEach(tr => tr.onclick = () => show(tr.dataset.n));
+    const sub = p.ranked ? esc(rankName(p.rank)) : "Clasificación " + Math.min(p.placed, p.placement) + "/" + p.placement +
+      "<div class=prog><i style='width:" + Math.round(100 * Math.min(p.placed, p.placement) / p.placement) + "%'></i></div>";
+    return "<div class=row data-n=\\"" + esc(p.name) + "\\" style='--rc:" + (rankColor(p.rank) || "var(--line)") + "'><span class=pl>" + (p.ranked ? p.place : "&ndash;") + "</span>" +
+      emblem(p.ranked ? p.rank : 1, 40) + "<div class=who><b>" + esc(p.name) + "</b><span>" + sub + "</span></div>" +
+      "<span class='fis fisc'>" + (p.fighters || []).map(fi).join("") + "</span>" +
+      "<div class=num><b>" + (p.ranked ? p.rating : "&ndash;") + "</b><span><span class=w>" + p.wins + "</span>-<span class=l>" + p.losses + "</span></span>" +
+      "<div class=bar><i style='width:" + rec(p) + "%'></i></div></div></div>";
+  }).join("") || "<div class=empty>Nadie todavía.</div>";
+  document.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); show(x.dataset.n); });
   const ms = await (await fetch("ladder_matches.json")).json();
   document.getElementById("ms").innerHTML = ms.map(m => {
     const w = m.winner === 1 ? 0 : 1;
-    return "<tr><td><a href='tournament/" + m.tid + "'><span class=" + (w === 0 ? "w" : "") + ">" + esc(m.players[0]) + "</span> vs <span class=" + (w === 1 ? "w" : "") + ">" +
-      esc(m.players[1]) + "</span></a> <span class=rd>" + when(m.closed) + "</span></td><td class=n>" + m.score.join(" - ") + "</td></tr>";
-  }).join("") || "<tr><td colspan=2 class=rd>Todavía no hay sets.</td></tr>";
+    return "<a class=set href='tournament/" + m.tid + "'><span><b class=" + (w === 0 ? "w" : "") + ">" + esc(m.players[0]) + "</b> vs <b class=" + (w === 1 ? "w" : "") + ">" +
+      esc(m.players[1]) + "</b> <span class=rd>" + when(m.closed) + "</span></span><b>" + m.score.join(" - ") + "</b></a>";
+  }).join("") || "<div class=empty>Todavía no hay sets.</div>";
   const q = location.hash.slice(1); if (q) show(decodeURIComponent(q));
   admin();
 })();
@@ -2999,6 +3073,11 @@ def start_status_server(lobby, bind, port, started):
             if ld is not None and path.startswith("/player/") and path.endswith(".json"):
                 h = ld.history(urllib.parse.unquote(path[len("/player/"):-len(".json")]))
                 if h is not None:
+                    for g in h.get("games", []):     # (2026-12-01) the fighter of each game, for its icon on the page
+                        c = g.get("chara")
+                        if isinstance(c, int) and tournament_mod is not None:
+                            g["chara_key"], g["chara_name"] = tournament_mod.chara_key(c), tournament_mod.chara_name(c)
+                        g["chara"] = bool(g.get("chara_name"))
                     return 200, json.dumps(h).encode(), "application/json"
             return 404, b'{"error":"not found"}', "application/json"
 
