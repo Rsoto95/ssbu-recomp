@@ -75,11 +75,23 @@ typedef struct {
     int score_on;
     int score_w[2], score_l[2];             /* [0] this player, [1] the opponent */
     char score_name[2][33];                 /* their names: the ladder name, else the lobby name */
+    /* (2026-12-01) ranks (tools/net/ladder.py; the 'R''K' block of WELCOME and RESULT_ACK): NET_RANK_* codes */
+    int rank, rating_rank;                  /* this player's rank (Leyenda included), the rank its rating alone is worth */
+    int placed, placement;                  /* counted games this season, games the placement needs (10) */
+    int beaten, beaten_need;                /* distinct opponents beaten this season, the distinct wins the next locked rank needs (0: none) */
+    int score_rank[2];                      /* the ranks of the two fighters of this match (SCORE) */
+    /* the last settled game (RESULT_ACK's 'G''M' block): game_seq goes up by one each time one comes in */
+    int game_seq, game_rank_before, game_rank, game_delta, game_weight, game_why;
+    char game_opp[33];
 } NetLadder;
+enum { NET_RANK_NONE = 0, NET_RANK_PLACEMENT = 1, NET_RANK_FIRST = 2, NET_RANK_LAST_DIV = 19, NET_RANK_MAESTRO = 20, NET_RANK_LEYENDA = 21 };
+/* why a game counted the way it did (ladder.py WHY_*) */
+enum { NET_WHY_COUNTED = 0, NET_WHY_SAME_NET, NET_WHY_PAIR_CAP, NET_WHY_REVIEW, NET_WHY_DISPUTED, NET_WHY_DRAW, NET_WHY_UNRANKED,
+       NET_WHY_OPP_LEFT, NET_WHY_YOU_LEFT, NET_WHY_REDUCED, NET_WHY_VOID };
 void net_ladder_get(NetLadder *out);        /* never blocks */
 /* (2026-11-22) a Battle Arena's table as the lobby last said it (ROOM_SCORE, every 2 s while this player is of the room):
  * every player of the room, most wins first. n = 0 or age_ms large: none to show. */
-typedef struct { int n, age_ms; unsigned gid; struct { char name[33]; int w, l, me; } row[16]; } NetRoomScore;
+typedef struct { int n, age_ms; unsigned gid; struct { char name[33]; int w, l, me, rank; } row[16]; } NetRoomScore;   /* rank: NET_RANK_* (2026-12-01) */
 void net_room_score_get(NetRoomScore *out); /* never blocks */
 enum { NET_LADDER_F_ABANDON = 1, NET_LADDER_F_DISCONNECT = 2, NET_LADDER_F_STOCKS_FALLS = 4 };   /* 4 (2026-11-07): stocks left = the rule's stocks less the falls */
 typedef struct {

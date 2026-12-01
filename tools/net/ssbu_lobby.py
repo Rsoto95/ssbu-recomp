@@ -36,7 +36,7 @@ match over RB messages (16) addressed to each other. The lobby counts the pair T
 between them. On the public lobby code an RB message to one player is relayed only to the player matched with the
 sender (or a player of its Local Wireless room). An older lobby ignores op 2 (the game then says "older lobby").
 
-Ranked ladder (lobby 1.5, --ladder-db, ladder.py): Glicko-2 over Bo3 sets of rollback matches between invited players.
+Ranked ladder (lobby 1.5, --ladder-db, ladder.py): Glicko-2 ratings; since 2026-12-01 over every rated game (see Ranks).
 JOIN may end (after the 'M''S' block) with 'L''D' + version u8 (1) + ladder id[16] + HMAC-SHA256(key, JOIN nonce)[32] +
 flags u8 (1: key[32] + invitation length u8 + invitation follow: the sign-up, sent until the lobby says "ranked"). WELCOME
 then ends with 'L''D' + status u8 (1 ranked, 0 not, 2 unknown id: sign up again) + rating u16 + RD u16 + wins u16 +
@@ -85,10 +85,18 @@ rollback search, 0 outside one): a match in another room starts it again at 0-0,
 (a game that loses the lobby for a moment and comes back to the same room keeps it). Both fighters
 are told when their match starts and after each counted result; the game shows it over the fight (menu.cpp).
     28 SCORE        lobby:  the other fighter's address u32, wins u16, losses u16 (the one told), wins u16, losses u16 (the other),
-                            name[32] (the one told), name[32] (the other): the ladder name, else the lobby name
+                            name[32] (the one told), name[32] (the other): the ladder name, else the lobby name; then
+                            (2026-12-01) rank u8 (the one told), rank u8 (the other): ladder.py's rank codes
     43 ROOM_SCORE   lobby:  (2026-11-22) the arena u32, rows u8, then per row name[32], wins u16, losses u16, flags u8
-                            (1 = the one told): the table of a Battle Arena, most wins first, to each of its players every
-                            2 s (room_score_send); the game shows it while no fight is on. An older game drops it.
+                            (1 = the one told; 2026-12-01: bits 1..5 = the player's rank): the table of a Battle Arena,
+                            most wins first, to each of its players every 2 s (room_score_send); the game shows it while
+                            no fight is on. An older game drops it.
+Ranks (2026-12-01, ladder.py): every 1-on-1 rollback game between two accounts is rated by itself once both games' RESULTs
+agree (rate_result); the account is the PC (the 'M''C' block of JOIN). WELCOME's 'L''D' tail and RESULT_ACK end with the
+'R''K' block (rank_block), and RESULT_ACK, once the game is settled, with 'G''M' (ladder_ack): what the game shows after
+each game. Admin: with --ladder-admin-key (a file with a secret), the web page /ladder has an admin panel (log in with the
+key: the browser signs a nonce, the key never travels) to approve or take back games, merge, ban and rename accounts; the
+same from the command line: --account-merge, --merge-machines, --season-new, --review-list, --game-approve, --game-void.
     41 HALL         game:   cookie u64, op u8, argument u32, code[5] (ASCII, NUL padded)        (1.9, 2026-11-21)
     42 HALL_STATE   lobby:  see hall_send
        A HALL is a room where several pairs play rollback matches at the same time (Smash versus, as the 1.6 arena; the
@@ -533,8 +541,9 @@ class TourneyMixin:
         self.t_changed(t, now)
 
     def t_rate(self, t):
-        """(2026-11-03) the ratings of finished sets: a ladder match's set, and every set of a rated tournament won by
-        playing it (not a bye, a forfeit or the organizer's result). Each set once (rules["rated_sets"])."""
+        """(2026-11-03) the record of finished sets: a ladder match's set, and every set of a rated tournament won by
+        playing it (not a bye, a forfeit or the organizer's result). Each set once (rules["rated_sets"]). (2026-12-01)
+        the ratings changed with each game already (rate_result): the set is kept with the ratings before and after it."""
         if self.ladder is None or not t.sets or not (t.is_ladder() or t.rules.get("rated")):
             return
         done = t.rules.setdefault("rated_sets", [])
@@ -552,8 +561,10 @@ class TourneyMixin:
                 ch = list(g.get("chara") or [None, None]) + [None, None]
                 games.append((g.get("winner"), ch[0] if isinstance(ch[0], int) else None, ch[1] if isinstance(ch[1], int) else None))
             try:
+                ra, rb = t.entrants[ea].get("rating"), t.entrants[eb].get("rating")
                 out = self.ladder.record_set(bytes.fromhex(pa), bytes.fromhex(pb), 1 if v["winner"] == ea else 2, sc[0], sc[1],
-                                             t.id if t.is_ladder() else None, games)
+                                             t.id if t.is_ladder() else None, games,
+                                             (ra, rb) if ra is not None and rb is not None else None)   # (its games were rated one by one)
             except ValueError:
                 out = None
             if out is None:
@@ -1038,9 +1049,11 @@ class TourneyMixin:
             raise tournament_mod.Error("that is not an account code (F1 > Online > Account code > Copy)")
         if self.ladder is None:
             raise tournament_mod.Error("this lobby has no accounts")
-        row = self.ladder.db.execute("SELECT key, name, banned FROM players WHERE id = ?", (pid,)).fetchone()
-        if row is None or not hmac.compare_digest(hmac.new(bytes(row[0]), nonce.encode(), hashlib.sha256).digest(), proof):
+        got = self.ladder.resolve(pid)                 # (2026-12-01) an account's own id or an alias of it (a reinstalled game)
+        if got is None or not hmac.compare_digest(hmac.new(got[1], nonce.encode(), hashlib.sha256).digest(), proof):
             raise tournament_mod.Error("no account with that code on this lobby")
+        pid = got[0]
+        row = self.ladder.db.execute("SELECT key, name, banned FROM players WHERE id = ?", (pid,)).fetchone()
         if row[2]:
             raise tournament_mod.Error("that account is banned")
         for tok, v in list(self.web_tokens.items()):
@@ -1050,6 +1063,50 @@ class TourneyMixin:
         self.web_tokens[tok] = (pid.hex(), row[1], now + self.WEB_LOGIN_FOR)
         self.say("web: %s logged in as organizer" % row[1])
         return {"token": tok, "name": row[1], "admin": self.tourney_admins is None or row[1].lower() in self.tourney_admins}
+
+    def web_ladder_login(self, a, now):
+        """(2026-12-01) the ladder's admin panel: the page signs the nonce with the admin key (--ladder-admin-key; the key
+        never travels): {"nonce", "proof": HMAC-SHA256(key, nonce)} -> {"token"}"""
+        nonce = str(a.get("nonce", ""))
+        if getattr(self, "web_nonces", {}).pop(nonce, 0) < now:
+            raise tournament_mod.Error("the login took too long: try again")
+        try:
+            proof = bytes.fromhex(str(a.get("proof", "")))
+        except ValueError:
+            proof = b""
+        if not self.ladder_admin_key or not hmac.compare_digest(hmac.new(self.ladder_admin_key, nonce.encode(), hashlib.sha256).digest(), proof):
+            raise tournament_mod.Error("wrong admin key")
+        self.ladder_admin_tokens = {t: u for t, u in self.ladder_admin_tokens.items() if u > now}
+        tok = secrets.token_hex(16)
+        self.ladder_admin_tokens[tok] = now + self.WEB_LOGIN_FOR
+        self.say("web: ladder admin logged in")
+        return {"token": tok}
+
+    def web_ladder(self, token, action, a, now):
+        """(2026-12-01) the ladder's admin panel (/ladder), after web_ladder_login. reviews: the games waiting for the
+        admin (and the latest not counted); approve / void {"id"}: count a game in review / take one back; merge {"keep",
+        "other"}: other's account joins keep's; ban / unban / rename. -> a document, or Error"""
+        if self.ladder is None:
+            raise tournament_mod.Error("this lobby has no ladder")
+        if self.ladder_admin_tokens.get(token or "", 0) < now:
+            raise tournament_mod.Error("log in again (admin key)")
+        name = "admin"
+        if action == "reviews":
+            return {"ok": True, "games": self.ladder.reviews(), "accounts": [r[0] for r in self.ladder.accounts()]}
+        if action in ("approve", "void"):
+            why = (self.ladder.approve if action == "approve" else self.ladder.void)(int(a["id"]))
+        elif action == "merge":
+            why = self.ladder.merge_names(str(a.get("keep", "")), str(a.get("other", "")))
+        elif action in ("ban", "unban"):
+            why = self.ladder.ban(str(a.get("name", "")), action == "ban")
+        elif action == "rename":
+            why = self.ladder.rename(str(a.get("old", "")), str(a.get("new", "")))
+        else:
+            raise tournament_mod.Error("unknown action")
+        if why:
+            raise tournament_mod.Error(why)
+        self.say("web: ladder admin %s: %s %s" % (name, action, json.dumps(a)[:120]))
+        return {"ok": True}
 
     def web_who(self, token, now):
         v = self.web_tokens.get(token or "")
@@ -1126,6 +1183,8 @@ class Lobby(TourneyMixin):
         self.tourneys = tournament_mod.Store(ladder.db) if ladder is not None and tournament_mod is not None else None
         self.icons_dir = ""           # (2026-11-03) the tournament pages' fighter icons (main: --icons-dir)
         self.tourney_admins = {x.lower() for x in tourney_admins} if tourney_admins else None   # (None: any account may organize)
+        self.ladder_admin_key = b""  # (2026-12-01) --ladder-admin-key: the key of the ladder's admin panel on /ladder (none: no panel)
+        self.ladder_admin_tokens = {}   # token -> until
         self.t_reports = {}       # match seed -> {"at", "tid", "sid", "by": {side: report}}
         self.t_counted = set()    # match seeds already counted (both games send their RESULT)
         self.lq = {}              # (2026-11-03) the ladder queue: client -> when it began waiting (monotonic)
@@ -1210,6 +1269,9 @@ class Lobby(TourneyMixin):
             r = self.rooms.get(c.claim)
             if r is not None and c.ip in r.nodes:   # tell its host at once
                 self.send(hdr(DATA) + struct.pack(">IIHH", c.ip, r.owner.ip, LDN_PORT, LDN_PORT) + bytes((ord("L"), M_LEAVE, 0, 0)) + r.session, r.owner.at)
+        if self.ladder is not None and c.ladder_id is not None:     # (2026-12-01) its unreported games are settled now
+            for seed, out in self.ladder.gone(c.ladder_id):
+                self.rate_told(seed, out)
         self.by_at.pop(c.at, None)
         self.by_ip.pop(c.ip, None)
         self.say("%s (%s) left: %s" % (c.name, vip_text(c.ip), why))
@@ -1315,8 +1377,11 @@ class Lobby(TourneyMixin):
             # a casual rollback match (Smash, a Battle Arena) is never ranked. The ack ends the game's resending.
             # (2026-11-08) a ladder set's game: "waiting" until both games' RESULTs agree (t_settle then acks both with the outcome);
             # any other game stays "not ranked". The ack goes out before t_result, which may settle the set and ack too.
+            # (2026-12-01) every 1-on-1 rollback game between two accounts is rated by itself (rate_result); the sets of
+            # the ladder queue and of tournaments are kept as a record (t_rate)
             act = self.t_active(c)
-            self.ladder_ack(c, struct.unpack_from(">Q", p, 12)[0], OUT_WAIT if act is not None and act[0].is_ladder() else OUT_UNRANKED)
+            if not self.rate_result(c, p, now):
+                self.ladder_ack(c, struct.unpack_from(">Q", p, 12)[0], OUT_WAIT if act is not None and act[0].is_ladder() else OUT_UNRANKED)
             self.score_result(c, p, now)
             self.hall_result(c, p, now)
             self.arena_result(c, p, now)
@@ -1389,10 +1454,11 @@ class Lobby(TourneyMixin):
                 end = 82 + n
             # (2026-11-09) 'M''C' + the game's PC id[16] (an older game sends none: not checked)
             machine = bytes(ld[end + 2:end + 18]) if ld[end:end + 2] == b"MC" and len(ld) >= end + 18 else None
-            got, why = self.ladder.identify(pid, c.name, nonce, proof, key, invite)
-            if got is not None and machine is not None and not self.ladder.machine_ok(got, machine):
-                self.say("ladder: %s uses the identity of %s from another PC (a copied game folder): told to make its own" % (c.name, why))
-                got, why, status = None, "identity of another PC", LD_COPIED
+            # (2026-12-01) the account is the PC: a reinstalled game (a new id) on a PC with an account is that account
+            got, why = self.ladder.identify(pid, c.name, nonce, proof, key, invite, machine)
+            if got is None and why == "identity of another PC":
+                self.say("ladder: %s uses the identity of another PC (a copied game folder): told to make its own" % c.name)
+                status = LD_COPIED
             if status == LD_COPIED:
                 pass
             elif got is None and why == "unknown id":
@@ -1407,7 +1473,22 @@ class Lobby(TourneyMixin):
             if got is not None:
                 self.t_rejoin(c, time.monotonic())
         c.ladder_why = why
-        return b"LD" + bytes((status,)) + self.ladder_numbers(c) + why.encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0")
+        return b"LD" + bytes((status,)) + self.ladder_numbers(c) + why.encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0") + self.rank_block(c)
+
+    def rank_block(self, c):
+        """(2026-12-01) 'R''K' + rank u8 (ladder.py: 0 none, 1 placement, 2..19 Hierro III..Diamante I, 20 Maestro,
+        21 Leyenda) + the rank the rating alone is worth u8 + counted games this season u8 + games placement needs u8 +
+        distinct opponents beaten u8 + distinct wins the next locked rank needs u8 (0 none). An older game stops reading
+        before it."""
+        st = self.ladder.standing(c.ladder_id) if self.ladder is not None and c.ladder_id is not None else None
+        if st is None:
+            return b"RK" + bytes(6)
+        return b"RK" + bytes((st["rank"], st["rating_rank"], min(st["placed"], 255), ladder_mod.PLACEMENT_GAMES,
+                              min(st["beaten"], 255), st["beaten_need"]))
+
+    def rank_of(self, c):
+        """c's rank code (0: no account, or no ladder)"""
+        return self.ladder.rank_code(c.ladder_id) if self.ladder is not None and c is not None and c.ladder_id is not None else 0
 
     def ladder_numbers(self, c):
         """rating u16, RD u16, wins u16, losses u16, place u16 of a ranked player (zeros otherwise)"""
@@ -1418,13 +1499,63 @@ class Lobby(TourneyMixin):
                            min(row[5], 65535), min(self.ladder.rank(c.ladder_id), 65535))
 
     def ladder_ack(self, c, seed, outcome, opp=None):
-        """RESULT_ACK: seed u64, outcome u8, rating u16, RD u16, wins u16, losses u16, place u16, set score (mine u8, the other's u8)"""
+        """RESULT_ACK: seed u64, outcome u8, rating u16, RD u16, wins u16, losses u16, place u16, set score (mine u8, the
+        other's u8), then (2026-12-01) the 'R''K' block (rank_block) and, once the game is settled, 'G''M' + rank before
+        u8 + rank after u8 + rating change i16 + weight u8 (percent) + why u8 (ladder.py WHY_*) + the opponent's name[32]"""
         mine = theirs = 0
         if self.ladder is not None and c.ladder_id is not None and opp is not None and opp.ladder_id is not None:
             st = self.ladder.open_set_of(c.ladder_id, opp.ladder_id)
             if st is not None:
                 mine, theirs = (st[3], st[4]) if st[1] == c.ladder_id else (st[4], st[3])
-        self.send(hdr(RESULT_ACK) + struct.pack(">QB", seed, outcome) + self.ladder_numbers(c) + bytes((mine, theirs)), c.at)
+        tail = b""
+        if self.ladder is not None:
+            tail = self.rank_block(c)
+            g = self.ladder.last.get(c.ladder_id) if c.ladder_id is not None else None
+            if g is not None and g["seed"] == seed:
+                tail += b"GM" + struct.pack(">BBhBB", g["rank_before"], g["rank"], max(-32768, min(32767, int(round(g["delta"])))),
+                                            max(0, min(100, int(round(g["weight"] * 100)))), g["why"]) \
+                    + g["opp"].encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0")
+        self.send(hdr(RESULT_ACK) + struct.pack(">QB", seed, outcome) + self.ladder_numbers(c) + bytes((mine, theirs)) + tail, c.at)
+
+    # ---- (2026-12-01) every 1-on-1 rollback game is rated (ladder.py: Battle Arenas, Smash versus, the queue, tournaments)
+    RATE_OUT = {"ok": OUT_OK, "left": OUT_OK, "draw": OUT_DRAW, "disputed": OUT_DISPUTED, "unrated": OUT_UNRANKED, "review": OUT_UNRANKED}
+
+    def ladder_client(self, acc):
+        return next((x for x in self.by_at.values() if x.ladder_id == acc), None) if acc is not None else None
+
+    def rate_result(self, c, p, now):
+        """RESULT of a rollback match: handed to the ladder (both games' reports agree: the game is rated). Returns True
+        when the ladder takes it (c and its opponent have accounts): c is told OUT_WAIT now and both the outcome later."""
+        if self.ladder is None or c.ladder_id is None:
+            return False
+        seed, peer, slot, rule_kind, stock, flags, stage = struct.unpack_from(">QIBBBBI", p, 12)
+        opp = self.by_ip.get(peer) or self.by_ip.get(c.rb_peer)
+        if opp is None or opp is c or opp.ladder_id is None or opp.ladder_id == c.ladder_id or slot > 1:
+            return False
+        ch = struct.unpack_from(">QQ", p, 32)
+        s0, s1, d0, d1, frames, desyncs = struct.unpack_from(">BBHHII", p, 48)
+        r = {"seed": seed, "slot": slot, "stage": stage, "chara": ch, "stocks": (s0, s1), "dmg": (d0, d1), "frames": frames,
+             "rule_kind": rule_kind, "stock": stock, "desyncs": desyncs, "flags": flags}
+        out = self.ladder.report(c.ladder_id, opp.ladder_id, r, c.at[0])
+        if out is None:
+            self.ladder_ack(c, seed, OUT_WAIT, opp)
+        else:
+            self.rate_told(seed, out)
+        return True
+
+    def rate_told(self, seed, out):
+        """both players of a settled game are told its outcome (RESULT_ACK with the 'G''M' block); the lobby log says it"""
+        names = []
+        for acc, o in out.items():
+            x = self.ladder_client(acc)
+            if x is not None:
+                self.ladder_ack(x, seed, self.RATE_OUT.get(o["state"], OUT_UNRANKED))
+            row = self.ladder.player(acc)
+            names.append("%s %+d (%s -> %s)" % (row[0] if row else "?", round(o["delta"]), ladder_mod.rank_name(o["rank_before"]) or "-",
+                                                ladder_mod.rank_name(o["rank"]) or "-"))
+        if out:
+            st = next(iter(out.values()))["state"]
+            self.say("ranked: game %016x %s: %s" % (seed, st, ", ".join(names)))
 
     # ---- 1.8 score
     @staticmethod
@@ -1475,7 +1606,9 @@ class Lobby(TourneyMixin):
                 if k not in rows or x is c:
                     rows[k] = (x, r[0] if ok else 0, r[1] if ok else 0)
         order = sorted(rows.values(), key=lambda t: (-t[1], t[2], t[0].name.lower()))[:16]
-        body = b"".join(self.score_name(x) + struct.pack(">HHB", min(w, 65535), min(l, 65535), 1 if x is c else 0) for x, w, l in order)
+        # (2026-12-01) flags: bit 0 = c itself, bits 1..5 = the player's rank (ladder.py codes; an older game reads bit 0 only)
+        body = b"".join(self.score_name(x) + struct.pack(">HHB", min(w, 65535), min(l, 65535), (1 if x is c else 0) | (self.rank_of(x) & 31) << 1)
+                        for x, w, l in order)
         self.send(hdr(ROOM_SCORE) + struct.pack(">IB", gid & 0xFFFFFFFF, len(order)) + body, c.at)
 
     def score_send(self, a, b, now, touch=False):
@@ -1486,9 +1619,10 @@ class Lobby(TourneyMixin):
         rb = self.score_row(b, now, getattr(b, "match_key", 0) if touch else None)
         if touch:
             ra[2] = rb[2] = now
-        for x, o, rx, ro in ((a, b, ra, rb), (b, a, rb, ra)):
+        ka, kb = self.rank_of(a), self.rank_of(b)
+        for x, o, rx, ro, kx, ko in ((a, b, ra, rb, ka, kb), (b, a, rb, ra, kb, ka)):
             self.send(hdr(SCORE) + struct.pack(">IHHHH", o.ip, min(rx[0], 65535), min(rx[1], 65535), min(ro[0], 65535), min(ro[1], 65535))
-                      + self.score_name(x) + self.score_name(o), x.at)
+                      + self.score_name(x) + self.score_name(o) + bytes((kx, ko)), x.at)     # (2026-12-01) + the two ranks u8
 
     def score_result(self, c, p, now):
         """RESULT of a rollback match: the winner's win and the loser's loss, once per match"""
@@ -1810,6 +1944,9 @@ class Lobby(TourneyMixin):
         self.t_sweep(now)
         self.lq_sweep(now)
         self.hall_sweep(now)
+        if self.ladder is not None:                  # (2026-12-01) games whose second report never came: left, or disputed
+            for seed, out in self.ladder.sweep():
+                self.rate_told(seed, out)
         for a in list(self.arenas.values()):
             if a.pair and not a.playing and now - a.at > ARENA_TURN_FOR:
                 # (a turn not started in time: whoever did not even search is away and leaves the arena; the other keeps its place)
@@ -2168,43 +2305,89 @@ def status_json(lobby, started, now):
 
 LADDER_PAGE = """<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SSBU ladder</title>
+<title>SSBU ranking</title>
 <style>
 :root { --bg: #f6f6f4; --fg: #1d1d1b; --muted: #6b6b66; --line: #ddddd6; --card: #ffffff; --accent: #c2410c; --win: #15803d; --loss: #b91c1c; }
 @media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ecece8; --muted: #9a9a93; --line: #2e2e2b; --card: #1f1f1d; --accent: #fb923c; --win: #4ade80; --loss: #f87171; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
-main { max-width: 860px; margin: 0 auto; padding: 24px 16px; }
+main { max-width: 900px; margin: 0 auto; padding: 24px 16px; }
 h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 26px 0 8px; } p.sub { color: var(--muted); margin: 0 0 18px; }
 a { color: var(--accent); }
 .wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; } th, td { padding: 7px 6px; border-bottom: 1px solid var(--line); text-align: left; }
 th { color: var(--muted); font-weight: 600; font-size: 13px; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
 tr.p { cursor: pointer; } tr.p:hover td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .rd { color: var(--muted); font-size: 12px; } .w { color: var(--win); } .l { color: var(--loss); }
+.em { display: inline-block; vertical-align: middle; } .rk { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .fi { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; color: #fff;
       font-size: 9px; font-weight: 700; vertical-align: middle; }
 img.fi { background: transparent; border-radius: 0; object-fit: contain; }
 .fis { display: inline-flex; gap: 3px; margin-left: 7px; vertical-align: middle; }
-.how { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 8px; }
-.how ol { margin: 6px 0; padding-left: 20px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 10px; }
+.card ol, .card ul { margin: 6px 0; padding-left: 20px; }
+.tiers { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 8px 0; }
+.tier { display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.tier b { display: block; } .tier span { color: var(--muted); font-size: 12px; }
+.prof { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+input, button { font: inherit; } input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+button { padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
+.msg { font-size: 14px; } .msg.err { color: var(--loss); } .msg.ok { color: var(--win); }
 </style></head><body><main>
-<h1>Ladder</h1><p class="sub">Rating Glicko-2. Cada set (mejor de 3, 3 stocks) suma puntos al ganador y le quita al perdedor.
-Ordenado por rating menos dos veces la desviación (quien jugó poco sube despacio).</p>
-<div class="how"><b>Cómo jugar</b><ol>
-<li>En el juego presiona <b>F3</b> (o mantén <b>&minus;</b> un segundo) y elige <b>Ladder: buscar rival</b>.</li>
-<li>Cuando alguien más busca, el servidor los junta (el rating más parecido primero). La pantalla se abre sola.</li>
-<li>Tachen escenarios, vayan a <b>Smash</b>, elijan personaje y presionen <b>start</b>: la pelea empieza sola.</li>
-<li>Al terminar el set cambia el rating de los dos.</li></ol></div>
-<p id="live" class="how" style="font-size:16px">&nbsp;</p>
+<h1>Ranking</h1><p class="sub" id="season">&nbsp;</p>
+<div class="card"><b>Cómo funciona</b><ul>
+<li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>
+<li>Tu rango es <b>tu PC</b>. Si reinstalas el juego o cambias de nombre, conservas tu rango.</li>
+<li>Primero juegas <b>10 games de clasificación</b> ("Sin rango 4/10"); después aparece tu rango.</li>
+<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>
+<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>
+</ul></div>
+<div class="card"><b>Juego limpio (lo que no suma)</b><ul>
+<li>Contra <b>una misma persona</b> puedes ganar como máximo <b>+60 por día</b>. Después de 10 games seguidos contra alguien, cada game vale menos.</li>
+<li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>
+<li>Un game ganado sin perder un stock y demasiado rápido queda en <b>revisión</b> (alguien se dejó ganar).</li>
+<li>Para pasar de <b>Oro</b> necesitas haberle ganado a <b>3 personas distintas</b> en la temporada; a 5 para Diamante; a 8 para Maestro.</li>
+<li>Salir de un game a la mitad (cerrar el juego) cuenta como <b>derrota</b>.</li>
+</ul></div>
+<h2>Rangos</h2><div class="tiers" id="tiers"></div>
 <h2>Tabla</h2>
-<div class="wrap"><table><thead><tr><th>#</th><th>Jugador</th><th class="n">Rating</th><th class="n">Sets G-P</th></tr></thead><tbody id="t"></tbody></table></div>
+<div class="wrap"><table><thead><tr><th>#</th><th>Rango</th><th>Jugador</th><th class="n">Rating</th><th class="n">G-P</th></tr></thead><tbody id="t"></tbody></table></div>
 <section id="hist"></section>
-<h2>Últimos sets</h2>
-<div class="wrap"><table><thead><tr><th>Set</th><th class="n">Marcador</th><th class="n">Rating</th></tr></thead><tbody id="ms"></tbody></table></div>
+<h2>Últimos sets del ladder</h2>
+<div class="wrap"><table><thead><tr><th>Set</th><th class="n">Marcador</th></tr></thead><tbody id="ms"></tbody></table></div>
+<section id="admin"></section>
 </main><script>
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// ---- the emblems: a shield in the rank's colour, pips for the division (I = three), a star for Maestro / Leyenda
+const METAL = [["Hierro", "#6b6f76", "#9aa0a8"], ["Bronce", "#9a5a2c", "#d08a52"], ["Plata", "#8d98a5", "#dfe5ec"], ["Oro", "#b8860b", "#f5cf55"],
+               ["Platino", "#2a9d8f", "#7fe0d3"], ["Diamante", "#3b6fd8", "#9cc0ff"]];
+function rankName(c) {
+  if (c === 21) return "Leyenda"; if (c === 20) return "Maestro"; if (c === 1) return "Sin rango";
+  if (c >= 2 && c <= 19) { const i = c - 2; return METAL[Math.floor(i / 3)][0] + " " + ["III", "II", "I"][i % 3]; }
+  return "";
+}
+function emblem(c, s) {
+  s = s || 22;
+  const shield = "M3 2 H21 V12 Q21 19 12 23 Q3 19 3 12 Z", inner = "M6 5 H18 V12 Q18 17 12 20 Q6 17 6 12 Z";
+  let dark, light, extra = "";
+  if (c === 1) {
+    return "<svg class=em width=" + s + " height=" + s + " viewBox='0 0 24 24'><path d='" + shield + "' fill='none' stroke='#8a8a85' stroke-width='1.6' stroke-dasharray='2 1.6'/>" +
+      "<text x='12' y='15.5' text-anchor='middle' font-size='9' font-weight='700' fill='#8a8a85'>?</text></svg>";
+  }
+  if (c >= 2 && c <= 19) {
+    const i = c - 2, m = METAL[Math.floor(i / 3)], pips = i % 3 + 1;
+    dark = m[1]; light = m[2];
+    for (let k = 0; k < pips; k++) extra += "<circle cx='" + (12 + (k - (pips - 1) / 2) * 4.2) + "' cy='12.5' r='1.6' fill='#fff' fill-opacity='.92'/>";
+  } else if (c === 20 || c === 21) {
+    dark = c === 20 ? "#6d28d9" : "#b91c1c"; light = c === 20 ? "#c4a1ff" : "#ff8a7a";
+    extra = "<path d='M12 7 L13.5 10.6 L17.3 10.8 L14.3 13.2 L15.3 16.9 L12 14.8 L8.7 16.9 L9.7 13.2 L6.7 10.8 L10.5 10.6 Z' fill='" + (c === 21 ? "#ffd54a" : "#fff") + "'/>";
+  } else return "";
+  const rim = c === 21 ? "#ffd54a" : dark;
+  return "<svg class=em width=" + s + " height=" + s + " viewBox='0 0 24 24' aria-label='" + esc(rankName(c)) + "'><path d='" + shield + "' fill='" + dark + "' stroke='" + rim +
+    "' stroke-width='1.2'/><path d='" + inner + "' fill='" + light + "' fill-opacity='.55'/>" + extra + "</svg>";
+}
+const rk = (c, s) => "<span class=rk>" + emblem(c, s) + "<span>" + esc(rankName(c)) + "</span></span>";
 let ICONS = new Set();
-function fi(c) {                                     // c: {key, name}
+function fi(c) {
   if (!c || !c.name) return "";
   if (c.key && ICONS.has(c.key)) return "<img class=fi src='icons/" + c.key + ".png' alt='" + esc(c.name) + "' title='" + esc(c.name) + "'>";
   const w = c.name.replace(/[^A-Za-z0-9 ]/g, " ").trim().split(/\\s+/).filter(Boolean);
@@ -2213,40 +2396,96 @@ function fi(c) {                                     // c: {key, name}
   return "<span class=fi style='background:hsl(" + h + " 55% 42%)' title='" + esc(c.name) + "'>" + esc(ini) + "</span>";
 }
 const when = t => t ? new Date(t * 1000).toLocaleString("es", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
-const delta = r => { const d = r[1] - r[0]; return "<span class=" + (d >= 0 ? "w" : "l") + ">" + (d >= 0 ? "+" : "") + d + "</span>"; };
+const WHY = ["", "misma red: no suma", "límite del día contra este rival", "en revisión", "no contó (los dos juegos no coincidieron)", "empate",
+             "rival sin cuenta", "el rival se salió", "te saliste", "vale menos (muchos games seguidos contra este rival)", "anulado"];
+const ST = {ok: "", left: "", draw: "empate", disputed: "no contó", unrated: "no suma", review: "en revisión", void: "anulado"};
 async function show(name) {
   const r = await fetch("player/" + encodeURIComponent(name) + ".json"); if (!r.ok) return;
   const h = await r.json(), el = document.getElementById("hist");
-  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class=wrap><table><thead><tr><th>Rival</th><th>Resultado</th><th class=n>Marcador</th><th class=n>Rating</th></tr></thead><tbody>" +
-    (h.sets.map(s => "<tr><td>" + (s.tid ? "<a href='tournament/" + s.tid + "'>" + esc(s.opponent) + "</a>" : esc(s.opponent)) + "</td><td class=" +
-      (s.won === true ? "w" : s.won === false ? "l" : "") + ">" + (s.state === "done" ? (s.won ? "ganó" : "perdió") : esc(s.state)) + "</td><td class=n>" +
-      s.score.join(" - ") + "</td><td class=n>" + (s.rating ? s.rating[0] + " &rarr; " + s.rating[1] + " (" + delta(s.rating) + ")" : "") + "</td></tr>").join("") ||
-     "<tr><td colspan=4 class=rd>Todavía no jugó sets de ladder.</td></tr>") + "</tbody></table></div>";
+  const former = h.former_names && h.former_names.length ? "<p class=rd>Antes: " + h.former_names.map(esc).join(", ") + "</p>" : "";
+  const seasons = h.seasons && h.seasons.length ? "<p class=rd>Temporadas: " + h.seasons.map(s => esc(s.season) + " " + emblem(s.rank, 16) + " " + esc(s.rank_name) + " (#" + s.place + ")").join(" &middot; ") + "</p>" : "";
+  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class='card prof'>" + emblem(h.rank, 64) + "<div><b style='font-size:18px'>" + esc(h.rank_name || "Sin rango") +
+    "</b><br>Rating " + h.rating + " &middot; " + h.wins + " ganados, " + h.losses + " perdidos" + former + seasons + "</div></div>" +
+    "<div class=wrap><table><thead><tr><th>Rival</th><th>Resultado</th><th class=n>Stocks</th><th class=n>Rating</th><th>Nota</th></tr></thead><tbody>" +
+    (h.games.map(g => "<tr><td>" + esc(g.opponent) + " <span class=rd>" + when(g.at) + "</span></td><td class=" + (g.won === true ? "w" : g.won === false ? "l" : "") + ">" +
+      (g.won === true ? "ganó" : g.won === false ? "perdió" : "-") + "</td><td class=n>" + (g.stocks || []).join(" - ") + "</td><td class=n>" +
+      ((g.state === "ok" || g.state === "left") ? "<span class=" + (g.delta >= 0 ? "w" : "l") + ">" + (g.delta >= 0 ? "+" : "") + g.delta + "</span>" : "") +
+      "</td><td class=rd>" + esc(ST[g.state] || "") + (g.why ? " " + esc(WHY[g.why] || "") : "") + "</td></tr>").join("") ||
+     "<tr><td colspan=5 class=rd>Todavía no jugó games de ranking.</td></tr>") + "</tbody></table></div>";
   el.scrollIntoView({behavior: "smooth"});
 }
-async function live() {                             // how many search for an opponent now (every 5 s)
-  try {
-    const q = await (await fetch("ladder_queue.json")).json();
-    document.getElementById("live").innerHTML = "<b>Buscando rival ahora: " + q.searching + "</b> &middot; sets de ladder en juego: " + q.playing +
-      (q.searching === 1 ? " &middot; <span class=w>alguien te espera: entra a buscar (F3 &gt; Ladder)</span>" : "");
-  } catch (e) {}
-  setTimeout(live, 5000);
+// ---- the admin panel (the lobby's admin key: the browser signs a nonce with it; the key is never sent)
+/*SHA_JS*/
+const hex = b => b.map(x => x.toString(16).padStart(2, "0")).join("");
+let tok = ""; try { tok = localStorage.getItem("ssbu_ladder_admin") || ""; } catch (e) {}
+async function api(path, args) {
+  const r = await fetch("api/" + path, {method: "POST", headers: {"Content-Type": "application/json", "Authorization": "Bearer " + tok}, body: JSON.stringify(args || {})});
+  return r.json();
+}
+async function adminLogin() {
+  const key = document.getElementById("akey").value.trim(), m = document.getElementById("amsg");
+  const n = await api("nonce", {}); if (n.error) { m.textContent = n.error; return; }
+  const r = await api("ladder_login", {nonce: n.nonce, proof: hex(hmac256(Array.from(new TextEncoder().encode(key)), Array.from(new TextEncoder().encode(n.nonce))))});
+  if (r.error) { m.textContent = r.error; return; }
+  tok = r.token; try { localStorage.setItem("ssbu_ladder_admin", tok); } catch (e) {}
+  admin();
+}
+async function adminAct(action, args) {
+  const r = await api("ladder/" + action, args);
+  const m = document.getElementById("amsg2"); if (m) { m.className = "msg " + (r.error ? "err" : "ok"); m.textContent = r.error || "Hecho."; }
+  if (!r.error) setTimeout(admin, 400);
+}
+async function admin() {
+  const el = document.getElementById("admin");
+  if (!tok) {
+    el.innerHTML = "<details class=card><summary><b>Admin</b></summary><p class=rd>La clave de admin del servidor. No se envía: el navegador solo firma una prueba.</p>" +
+      "<input id=akey type=password style='width:100%'> <p><button id=alb>Entrar</button></p><p class='msg err' id=amsg></p></details>";
+    document.getElementById("alb").onclick = adminLogin; return;
+  }
+  const r = await api("ladder/reviews", {});
+  if (r.error) { tok = ""; try { localStorage.removeItem("ssbu_ladder_admin"); } catch (e) {} return admin(); }
+  const opts = r.accounts.map(a => "<option>" + esc(a) + "</option>").join("");
+  el.innerHTML = "<h2>Admin</h2><p class='msg' id=amsg2></p><div class=card><b>Games en revisión y que no sumaron</b><div class=wrap><table><thead><tr><th>#</th><th>Game</th><th>Estado</th><th></th></tr></thead><tbody>" +
+    (r.games.map(g => "<tr><td>" + g.id + "</td><td>" + esc(g.players[0]) + " vs " + esc(g.players[1]) + " <span class=rd>" + when(g.at) + " &middot; stocks " + g.stocks.join("-") +
+      " &middot; " + g.seconds + " s</span></td><td>" + esc(g.state) + " <span class=rd>" + esc(g.why || "") + "</span></td><td>" +
+      (g.state === "review" ? "<button data-a=approve data-i=" + g.id + ">Contar</button> <button data-a=void data-i=" + g.id + ">Rechazar</button>" : "") + "</td></tr>").join("") ||
+     "<tr><td colspan=4 class=rd>Nada pendiente.</td></tr>") + "</tbody></table></div></div>" +
+    "<div class=card><b>Unir cuentas</b> (la segunda pasa a ser parte de la primera; se queda el rating de la primera)<p><select id=mk>" + opts + "</select> &larr; <select id=mo>" + opts +
+    "</select> <button id=mb>Unir</button></p><b>Anular un game ya contado</b><p><input id=vg placeholder='# del game' size=8> <button id=vb>Anular</button></p>" +
+    "<b>Cuenta</b><p><select id=bn>" + opts + "</select> <button id=bb>Banear</button> <button id=ub>Quitar ban</button></p>" +
+    "<p><a href='#' id=alo>salir</a></p></div>";
+  el.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => adminAct(b.dataset.a, {id: +b.dataset.i}));
+  document.getElementById("mb").onclick = () => adminAct("merge", {keep: document.getElementById("mk").value, other: document.getElementById("mo").value});
+  document.getElementById("vb").onclick = () => adminAct("void", {id: +document.getElementById("vg").value});
+  document.getElementById("bb").onclick = () => adminAct("ban", {name: document.getElementById("bn").value});
+  document.getElementById("ub").onclick = () => adminAct("unban", {name: document.getElementById("bn").value});
+  document.getElementById("alo").onclick = e => { e.preventDefault(); tok = ""; try { localStorage.removeItem("ssbu_ladder_admin"); } catch (x) {} admin(); };
 }
 (async () => {
-  live();
   try { ICONS = new Set(await (await fetch("icons.json")).json()); } catch (e) {}
+  try {
+    const info = await (await fetch("ladder_info.json")).json();
+    document.getElementById("season").textContent = info.season + " · clasificación: " + info.placement + " games";
+    document.getElementById("tiers").innerHTML = info.tiers.map(t => "<div class=tier>" + emblem(t.code, 34) + "<div><b>" + esc(t.name) + "</b><span>" + esc(t.range) + "</span></div></div>").join("");
+  } catch (e) {}
   const rows = await (await fetch("ladder.json")).json();
-  document.getElementById("t").innerHTML = rows.map((p, i) => "<tr class=p data-n=\\"" + esc(p.name) + "\\"><td>" + (i + 1) + "</td><td>" + esc(p.name) +
-    "<span class=fis>" + (p.fighters || []).map(fi).join("") + "</span></td><td class=n>" + p.rating + " <span class=rd>&plusmn;" + p.rd + "</span></td><td class=n>" +
-    p.wins + " - " + p.losses + "</td></tr>").join("") || "<tr><td colspan=4 class=rd>Nadie todavía.</td></tr>";
+  let place = 0;
+  document.getElementById("t").innerHTML = rows.map(p => {
+    const ranked = p.rank >= 2;
+    return "<tr class=p data-n=\\"" + esc(p.name) + "\\"><td>" + (ranked ? ++place : "") + "</td><td>" + (ranked ? rk(p.rank, 22) : emblem(1, 22) +
+      " <span class=rd>" + Math.min(p.placed, p.placement) + "/" + p.placement + "</span>") + "</td><td>" + esc(p.name) +
+      "<span class=fis>" + (p.fighters || []).map(fi).join("") + "</span></td><td class=n>" + (ranked ? p.rating : "<span class=rd>-</span>") + "</td><td class=n>" +
+      p.wins + " - " + p.losses + "</td></tr>";
+  }).join("") || "<tr><td colspan=5 class=rd>Nadie todavía.</td></tr>";
   document.querySelectorAll("tr.p").forEach(tr => tr.onclick = () => show(tr.dataset.n));
   const ms = await (await fetch("ladder_matches.json")).json();
   document.getElementById("ms").innerHTML = ms.map(m => {
     const w = m.winner === 1 ? 0 : 1;
     return "<tr><td><a href='tournament/" + m.tid + "'><span class=" + (w === 0 ? "w" : "") + ">" + esc(m.players[0]) + "</span> vs <span class=" + (w === 1 ? "w" : "") + ">" +
-      esc(m.players[1]) + "</span></a> <span class=rd>" + when(m.closed) + "</span></td><td class=n>" + m.score.join(" - ") + "</td><td class=n>" +
-      (m.rating ? delta(m.rating[0]) + " / " + delta(m.rating[1]) : "") + "</td></tr>";
-  }).join("") || "<tr><td colspan=3 class=rd>Todavía no hay sets.</td></tr>";
+      esc(m.players[1]) + "</span></a> <span class=rd>" + when(m.closed) + "</span></td><td class=n>" + m.score.join(" - ") + "</td></tr>";
+  }).join("") || "<tr><td colspan=2 class=rd>Todavía no hay sets.</td></tr>";
+  const q = location.hash.slice(1); if (q) show(decodeURIComponent(q));
+  admin();
 })();
 </script></body></html>
 """
@@ -2671,6 +2910,10 @@ function autoLoad() {                                 // (not while the organize
 """
 
 
+# (2026-12-01) the ladder page signs the admin login with the tournament page's SHA-256 / HMAC-SHA256 (one copy of them)
+LADDER_PAGE = LADDER_PAGE.replace("/*SHA_JS*/", TOURNEY_PAGE[TOURNEY_PAGE.index("function sha256"):TOURNEY_PAGE.index("const hex = b =>")])
+
+
 def start_status_server(lobby, bind, port, started):
     """Serve GET /status (and, with a ladder, /ladder, /ladder.json, /player/<name>.json) on a daemon thread. Returns the
     server (its .server_address has the real port)."""
@@ -2710,6 +2953,23 @@ def start_status_server(lobby, bind, port, started):
                 except RuntimeError:                # (the lobby's thread changed them meanwhile: the next poll)
                     playing = searching = 0
                 return 200, json.dumps({"searching": searching, "playing": playing}).encode(), "application/json"
+            if ld is not None and path == "/ladder_info.json":         # (2026-12-01) the season and the ranks' lines
+                tiers = [{"code": c, "name": ladder_mod.rank_name(c),
+                          "range": ("%d o más" % ladder_mod.rank_floor(c)) if c == ladder_mod.T_MAESTRO else
+                                   ("menos de %d" % ladder_mod.rank_floor(c + 1)) if c == ladder_mod.T_FIRST else
+                                   "%d - %d" % (ladder_mod.rank_floor(c), ladder_mod.rank_floor(c + 1) - 1)}
+                         for c in range(ladder_mod.T_FIRST, ladder_mod.T_MAESTRO + 1)]
+                tiers.append({"code": ladder_mod.T_LEYENDA, "name": "Leyenda", "range": "el #1 de la temporada (Diamante o más)"})
+                season = ""
+                try:
+                    db = sqlite3.connect(ld.path)
+                    try:
+                        season = db.execute("SELECT name FROM seasons WHERE ended IS NULL ORDER BY id DESC").fetchone()[0]
+                    finally:
+                        db.close()
+                except sqlite3.Error:
+                    pass
+                return 200, json.dumps({"season": season, "placement": ladder_mod.PLACEMENT_GAMES, "tiers": tiers}).encode(), "application/json"
             if ld is not None and path == "/ladder_matches.json":
                 return 200, json.dumps(ld.matches()).encode(), "application/json"
             if lobby.tourneys is not None and path == "/tournaments":
@@ -2777,6 +3037,13 @@ def start_status_server(lobby, bind, port, started):
                     elif path == "/api/me":
                         out = lobby.web_call(lambda now: lobby.web_action(tok, 0, "me", a, now))
                         code = 200
+                    elif path == "/api/ladder_login":           # (2026-12-01) the ladder's admin panel
+                        out = lobby.web_call(lambda now: lobby.web_ladder_login(a, now))
+                        code = 200
+                    elif path.startswith("/api/ladder/"):
+                        act = path[len("/api/ladder/"):]
+                        out = lobby.web_call(lambda now: lobby.web_ladder(tok, act, a, now))
+                        code = 200
                     elif path.startswith("/api/tournament/"):
                         parts = path[len("/api/tournament/"):].split("/")
                         if len(parts) == 2 and (parts[0].isdigit() or parts[0] == "new"):
@@ -2826,6 +3093,13 @@ def main():
     ap.add_argument("--account-ban", metavar="NAME", help="accounts: ban one (it plays on, unranked), and exit")
     ap.add_argument("--account-unban", metavar="NAME", help="accounts: lift a ban, and exit")
     ap.add_argument("--account-delete", metavar="NAME", help="accounts: delete one (its game signs up again as a new account), and exit")
+    ap.add_argument("--account-merge", nargs=2, metavar=("KEEP", "OTHER"), help="accounts: OTHER joins KEEP (KEEP's rating stays), and exit")
+    ap.add_argument("--merge-machines", action="store_true", help="accounts: one account per PC (merge those of the same PC), and exit (the lobby does it at its start too)")
+    ap.add_argument("--season-new", metavar="NAME", help="ranks: end the season (final ranks kept), start NAME (ratings halfway back to 1500, placement again), and exit")
+    ap.add_argument("--review-list", action="store_true", help="ranks: list the games waiting for review (and the latest not counted), and exit")
+    ap.add_argument("--game-approve", type=int, metavar="ID", help="ranks: count a game waiting for review, and exit")
+    ap.add_argument("--game-void", type=int, metavar="ID", help="ranks: take a counted game back (its rating changes undone), and exit")
+    ap.add_argument("--ladder-admin-key", default="", help="ranks: a file with the secret of the admin panel of /ladder (empty: no panel)")
     ap.add_argument("--tournament-admins", default="", help="tournaments: the account names that may make them, comma-separated (empty: any account)")
     ap.add_argument("--icons-dir", default="", help="tournament pages: folder of fighter icons <name>.png (default: icons beside --ladder-db)")
     ap.add_argument("--relay-secret", default="", help="a file with the key of the relay near the players (ssbu_relay.py); empty: no relay")
@@ -2847,12 +3121,28 @@ def main():
             for name, rating, wins, losses, banned, _ in ladder.accounts():
                 print("%-24s %6.0f  sets %d-%d%s" % (name, rating, wins, losses, "  BANNED" if banned else ""))
             return 0
+        if o.merge_machines:
+            for kept, merged in ladder.merge_machines():
+                print("%s  <-  %s" % (kept, ", ".join(merged)))
+            return 0
+        if o.season_new:
+            ladder.new_season(o.season_new)
+            print("season %s started" % o.season_new)
+            return 0
+        if o.review_list:
+            for g in ladder.reviews():
+                print("%6d  %-7s %-24s %s vs %s  stocks %s  %d s  (%s)" % (g["id"], g["state"], time.strftime("%Y-%m-%d %H:%M", time.localtime(g["at"])),
+                                                                         g["players"][0], g["players"][1], "-".join(map(str, g["stocks"])), g["seconds"], g["why"]))
+            return 0
         act = (ladder.rename(*o.account_rename) if o.account_rename else ladder.ban(o.account_ban) if o.account_ban else
-               ladder.ban(o.account_unban, False) if o.account_unban else ladder.delete(o.account_delete) if o.account_delete else 0)
+               ladder.ban(o.account_unban, False) if o.account_unban else ladder.delete(o.account_delete) if o.account_delete else
+               ladder.merge_names(*o.account_merge) if o.account_merge else ladder.approve(o.game_approve) if o.game_approve else
+               ladder.void(o.game_void) if o.game_void else 0)
         if act != 0:
             print(act or "done")
             return 1 if act else 0
-    elif o.ladder_invite or o.account_list or o.account_rename or o.account_ban or o.account_unban or o.account_delete:
+    elif (o.ladder_invite or o.account_list or o.account_rename or o.account_ban or o.account_unban or o.account_delete or o.account_merge
+          or o.merge_machines or o.season_new or o.review_list or o.game_approve or o.game_void):
         print("--ladder-invite and --account-* need --ladder-db", file=sys.stderr)
         return 2
     started = time.monotonic()
@@ -2874,6 +3164,12 @@ def main():
     lobby.say("lobby on UDP %s:%d (protocol SU %d)" % (o.bind, o.port, PROTO))
     if ladder is not None:
         lobby.say("ladder: %s (%s)" % (o.ladder_db, "open sign-up" if o.ladder_open else "by invitation"))
+        for kept, merged in ladder.merge_machines():     # (2026-12-01) one account per PC
+            lobby.say("ladder: accounts of one PC merged: %s <- %s" % (kept, ", ".join(merged)))
+        if o.ladder_admin_key:
+            with open(o.ladder_admin_key, "rb") as f:
+                lobby.ladder_admin_key = f.read().strip()
+            lobby.say("ladder: admin panel on /ladder (key from %s)" % o.ladder_admin_key)
         lobby.say("tournaments: %s" % ("off (tournament.py is not next to ssbu_lobby.py)" if lobby.tourneys is None else
                                        "made by %s" % (", ".join(admins) if admins else "any account")))
     if o.status_port:

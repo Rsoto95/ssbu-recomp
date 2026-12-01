@@ -77,6 +77,10 @@ static void net_set_rcvtimeo(SOCKET s, DWORD ms) {
 #include "net_relay.h"
 #include "net_stats.h"
 #include "gfx_options.h"
+#if defined(__APPLE__)
+#include <unistd.h>                                    /* gethostuuid: the Mac's id for the ladder (ladder_machine) */
+#include <uuid/uuid.h>
+#endif
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -262,6 +266,30 @@ static int ladder_machine(void) {
         memcpy(g_ld_machine, h, sizeof g_ld_machine);
         g_ld_have_machine = 1;
     }
+#elif defined(__linux__) || defined(__APPLE__)
+    /* (2026-12-01) the account is the PC (ladder.py): Linux's machine id (systemd / D-Bus), the Mac's host UUID */
+    char guid[80] = "";
+#if defined(__APPLE__)
+    { uuid_t u; struct timespec w = {1, 0};
+      if (gethostuuid(u, &w) == 0) for (int i = 0; i < 16; i++) snprintf(guid + 2 * i, 3, "%02x", u[i]); }
+#else
+    {   static const char *const files[] = {"/etc/machine-id", "/var/lib/dbus/machine-id"};
+        for (int i = 0; i < 2 && !guid[0]; i++) {
+            FILE *f = fopen(files[i], "r");
+            if (!f) continue;
+            if (!fgets(guid, sizeof guid, f)) guid[0] = 0;
+            fclose(f);
+            guid[strcspn(guid, "\r\n")] = 0;
+        }
+    }
+#endif
+    if (guid[0]) {
+        Sha256 s;
+        uint8_t h[32];
+        sha256_init(&s); sha256_add(&s, (const uint8_t *)"ssbu-machine:", 13); sha256_add(&s, (const uint8_t *)guid, strlen(guid)); sha256_end(&s, h);
+        memcpy(g_ld_machine, h, sizeof g_ld_machine);
+        g_ld_have_machine = 1;
+    }
 #endif
     return g_ld_have_machine;
 }
@@ -302,6 +330,14 @@ static int ladder_block(uint8_t *p, const uint8_t *nonce) {
 static void ladder_numbers(const uint8_t *p) {          /* rating, RD, wins, losses, place (u16 each); g_ld_lock held */
     g_ld.rating = g16(p); g_ld.rd = g16(p + 2); g_ld.wins = g16(p + 4); g_ld.losses = g16(p + 6); g_ld.place = g16(p + 8);
 }
+/* (2026-12-01) the 'R''K' block (tools/net/ssbu_lobby.py rank_block): rank u8, the rating's rank u8, counted games this
+ * season u8, games the placement needs u8, distinct opponents beaten u8, distinct wins the next locked rank needs u8.
+ * Returns the bytes read (0: not there, an older lobby). g_ld_lock held. */
+static int ladder_rank(const uint8_t *p, int n) {
+    if (n < 8 || p[0] != 'R' || p[1] != 'K') return 0;
+    g_ld.rank = p[2]; g_ld.rating_rank = p[3]; g_ld.placed = p[4]; g_ld.placement = p[5]; g_ld.beaten = p[6]; g_ld.beaten_need = p[7];
+    return 8;
+}
 static void ladder_welcome(const uint8_t *p, int n) {   /* WELCOME's 'L''D' tail: status u8, numbers, text[32] */
     if (!g_ld_on || n < 3 + 10 + NAME_LEN || p[0] != 'L' || p[1] != 'D') return;
     int st = p[2];
@@ -313,7 +349,10 @@ static void ladder_welcome(const uint8_t *p, int n) {   /* WELCOME's 'L''D' tail
     g_ld.state = st == 1 ? NET_LADDER_RANKED : NET_LADDER_UNRANKED;
     ladder_numbers(p + 3);
     memcpy(g_ld.text, text, sizeof g_ld.text);
+    if (!ladder_rank(p + 13 + NAME_LEN, n - 13 - NAME_LEN)) g_ld.rank = 0;      /* (2026-12-01) this player's rank */
+    int rank = g_ld.rank, placed = g_ld.placed;
     ReleaseSRWLockExclusive(&g_ld_lock);
+    if (st == 1 && n >= 13 + NAME_LEN + 8) { static int said = -1; if (said != rank) { said = rank; printf("[online] ladder: rank %d (%d counted games this season)\n", rank, placed); fflush(stdout); } }
     if (st == 1 && !g_ld_registered) { InterlockedExchange(&g_ld_registered, 1); gfx_ini_set("ladder_registered", "1"); if (g_ld_invite[0]) gfx_ini_set("ladder_invite", ""); g_ld_invite[0] = 0; }
     if (st == 2 && g_ld_registered) { InterlockedExchange(&g_ld_registered, 0); gfx_ini_set("ladder_registered", "0"); }   /* (a new ladder: sign up again) */
     if (st == 3) {                                      /* (2026-11-09) this identity is another PC's (a copied game folder): a new one */
@@ -1465,8 +1504,21 @@ static void ladder_ack(const uint8_t *p, int n) {       /* (client thread) a RES
     g_ld.last_outcome = o;
     if (g_ld.state == NET_LADDER_RANKED) ladder_numbers(p + 9);
     g_ld.set_mine = p[19]; g_ld.set_theirs = p[20];
+    /* (2026-12-01) then the 'R''K' block and, once the game is settled, 'G''M' + rank before u8 + rank after u8 + rating
+     * change i16 + weight u8 (percent) + why u8 (NET_WHY_*) + the opponent's name[32]: the game's outcome for this player */
+    int k = 21 + ladder_rank(p + 21, n - 21), gm = 0;
+    if (n >= k + 2 + 6 + 32 && p[k] == 'G' && p[k + 1] == 'M') {
+        const uint8_t *q = p + k + 2;
+        gm = 1;
+        g_ld.game_seq++;
+        g_ld.game_rank_before = q[0]; g_ld.game_rank = q[1]; g_ld.game_delta = (int16_t)g16(q + 2); g_ld.game_weight = q[4]; g_ld.game_why = q[5];
+        for (int i = 0; i < 32; i++) g_ld.game_opp[i] = q[6 + i] && q[6 + i] < 0x20 ? '?' : (char)q[6 + i];
+        g_ld.game_opp[32] = 0;
+    }
+    int rb = g_ld.game_rank_before, ra = g_ld.game_rank, d = g_ld.game_delta, why = g_ld.game_why;
     ReleaseSRWLockExclusive(&g_ld_lock);
     if (was != o) say("ladder: match %016llx: %s; set %d-%d", (unsigned long long)g64(p), out[o], p[19], p[20]);
+    if (gm) say("ranked: match %016llx: rank %d -> %d, rating %+d, why %d", (unsigned long long)g64(p), rb, ra, d, why);
 }
 /* (2026-11-07, lobby 1.8) the score over online fights: the lobby counts each player's wins and losses of the session (per
  * ladder id or name: the port and the lobby name of a match do not matter) and tells both fighters at the start of their
@@ -1476,7 +1528,7 @@ static void ladder_ack(const uint8_t *p, int n) {       /* (client thread) a RES
  * An older lobby never sends it: no score is shown. */
 #define T_SCORE 28
 static uint32_t g_score_peer;                           /* (g_ld_lock) the fighter the last SCORE was about */
-static int g_score_w[2], g_score_l[2];
+static int g_score_w[2], g_score_l[2], g_score_rank[2];
 static char g_score_name[2][33];
 static void score_rx(const uint8_t *p, int n) {         /* (client thread) a SCORE body */
     if (n < 12) return;
@@ -1486,6 +1538,7 @@ static void score_rx(const uint8_t *p, int n) {         /* (client thread) a SCO
     int same = peer == g_score_peer && w0 == g_score_w[0] && l0 == g_score_l[0] && w1 == g_score_w[1] && l1 == g_score_l[1];
     g_score_peer = peer; g_score_w[0] = w0; g_score_l[0] = l0; g_score_w[1] = w1; g_score_l[1] = l1;
     for (int k = 0; k < 2; k++) { g_score_name[k][0] = 0; if (n >= 12 + 64) { memcpy(g_score_name[k], p + 12 + 32 * k, 32); g_score_name[k][32] = 0; } }
+    for (int k = 0; k < 2; k++) g_score_rank[k] = n >= 12 + 64 + 2 ? p[12 + 64 + k] : 0;      /* (2026-12-01) the two ranks */
     ReleaseSRWLockExclusive(&g_ld_lock);
     if (!same) { char a[16]; say("score: %s %d won / %d lost, %s (%s) %d won / %d lost (in this room)", g_score_name[0][0] ? g_score_name[0] : "this player", w0, l0, g_score_name[1][0] ? g_score_name[1] : "the other", ip_text(peer, a), w1, l1); }
 }
@@ -1500,7 +1553,7 @@ static void room_score_rx(const uint8_t *p, int n) {    /* (client thread) a ROO
     NetRoomScore t; memset(&t, 0, sizeof t);
     t.gid = g32(p); t.n = p[4] > 16 ? 16 : p[4];
     if (n < 5 + 37 * t.n) return;
-    for (int i = 0; i < t.n; i++) { const uint8_t *r = p + 5 + 37 * i; memcpy(t.row[i].name, r, 32); t.row[i].w = r[32] << 8 | r[33]; t.row[i].l = r[34] << 8 | r[35]; t.row[i].me = r[36] & 1; }
+    for (int i = 0; i < t.n; i++) { const uint8_t *r = p + 5 + 37 * i; memcpy(t.row[i].name, r, 32); t.row[i].w = r[32] << 8 | r[33]; t.row[i].l = r[34] << 8 | r[35]; t.row[i].me = r[36] & 1; t.row[i].rank = r[36] >> 1 & 31; }
     AcquireSRWLockExclusive(&g_ld_lock);
     int was = g_room_score.gid != t.gid || g_room_score.n != t.n;
     g_room_score = t; g_room_score_at = ms_now();
@@ -1518,7 +1571,7 @@ void net_ladder_get(NetLadder *o) {
     AcquireSRWLockShared(&g_ld_lock);
     *o = g_ld;
     o->score_on = g_score_peer && g_score_peer == g_rb_match_peer;
-    for (int k = 0; k < 2; k++) { o->score_w[k] = g_score_w[k]; o->score_l[k] = g_score_l[k]; memcpy(o->score_name[k], g_score_name[k], sizeof o->score_name[k]); }
+    for (int k = 0; k < 2; k++) { o->score_w[k] = g_score_w[k]; o->score_l[k] = g_score_l[k]; o->score_rank[k] = g_score_rank[k]; memcpy(o->score_name[k], g_score_name[k], sizeof o->score_name[k]); }
     ReleaseSRWLockShared(&g_ld_lock);
     if (g_cfg <= 0) o->state = NET_LADDER_OFF;
 }
