@@ -2342,7 +2342,7 @@ button { padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; b
 <li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>
 </ul></div>
 <div class="card"><b>Juego limpio (lo que no suma)</b><ul>
-<li>Contra <b>una misma persona</b> puedes ganar como máximo <b>+60 por día</b>. Después de 10 games seguidos contra alguien, cada game vale menos.</li>
+<li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>
 <li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>
 <li>Un game ganado sin perder un stock y demasiado rápido queda en <b>revisión</b> (alguien se dejó ganar).</li>
 <li>Para pasar de <b>Oro</b> necesitas haberle ganado a <b>3 personas distintas</b> en la temporada; a 5 para Diamante; a 8 para Maestro.</li>

@@ -226,7 +226,10 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(self.play(2, stocks=(3, 0), frames=9000, flags=LD.F_STOCKS_FALLS)[self.a]["state"], "ok")   # (slow enough)
         self.assertEqual(self.play(3, stocks=(2, 0), frames=600, flags=LD.F_STOCKS_FALLS)[self.a]["state"], "ok")    # (the winner lost a stock)
 
-    def test_the_net_against_one_opponent_is_capped(self):
+    def test_the_net_against_one_opponent_is_capped_when_a_cap_is_set(self):
+        LD.PAIR_NET_CAP, LD.PAIR_NET_CAP_PLACEMENT = 60.0, 200.0                 # (off by default since 2026-12-01: 0)
+        self.addCleanup(setattr, LD, "PAIR_NET_CAP", 0.0)
+        self.addCleanup(setattr, LD, "PAIR_NET_CAP_PLACEMENT", 0.0)
         for acc in (self.a, self.b):                                           # (both placed: the cap of placed players)
             self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
         total, whys = 0.0, set()
@@ -234,17 +237,19 @@ class LadderTest(unittest.TestCase):
             out = self.play(seed, 0)
             total += out[self.a]["delta"]
             whys.add(out[self.a]["why"])
-        self.assertLessEqual(total, LD.PAIR_NET_CAP + 1e-6)
-        self.assertGreaterEqual(self.ld.player(self.b)[1], 1500 - LD.PAIR_NET_CAP - 1e-6)
+        self.assertLessEqual(total, 60.0 + 1e-6)
         self.assertIn(LD.WHY_PAIR_CAP, whys)
         self.assertEqual(self.ld.player(self.a)[4], 24)                       # (the wins still count)
         self.clock.t += LD.PAIR_WINDOW + 1                                     # (the next day)
         self.assertGreater(self.play(99, 0)[self.a]["delta"], 0)
 
-    def test_placement_games_move_more(self):
-        total = sum(self.play(seed, 0)[self.a]["delta"] for seed in range(1, 6))
-        self.assertGreater(total, LD.PAIR_NET_CAP)
-        self.assertLessEqual(total, LD.PAIR_NET_CAP_PLACEMENT + 1e-6)
+    def test_no_daily_limit_by_default(self):
+        for acc in (self.a, self.b):
+            self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
+        outs = [self.play(seed, 0)[self.a] for seed in range(1, 25)]
+        self.assertGreater(sum(o["delta"] for o in outs), 100)
+        self.assertNotIn(LD.WHY_PAIR_CAP, {o["why"] for o in outs})
+        self.assertTrue(all(o["delta"] > 0 for o in outs))
 
     def test_many_games_against_one_opponent_weigh_less(self):
         for seed in range(1, LD.PAIR_FULL + 1):

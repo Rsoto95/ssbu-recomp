@@ -17,9 +17,8 @@ player after LEAVE_MIN_FRAMES of fight (its game went silent: only the other one
 the one who left. Each counted game is one Glicko-2 period for both, with the RD grown first for the idle weeks.
 
 AGAINST BOOSTING (one person feeding another):
-  - the net rating one player can take from (or lose to) the same opponent in PAIR_WINDOW (24 h) is at most PAIR_NET_CAP
-    (PAIR_NET_CAP_PLACEMENT while that player is still in placement: its first games move a lot); between two players
-    who really play, wins go both ways and the net stays small; a fed account hits the cap at once;
+  - (optional, off since 2026-12-01: 0) the net rating one player can take from (or lose to) the same opponent in
+    PAIR_WINDOW (24 h) is at most PAIR_NET_CAP (PAIR_NET_CAP_PLACEMENT while that player is still in placement);
   - games against the same opponent in PAIR_WINDOW after the first PAIR_FULL weigh less and less (PAIR_FULL / (n + 1));
   - a placed player who beats (or loses to) a player still in placement moves half as much;
   - the same public address on both sides (one house, one network): the game does not count;
@@ -59,8 +58,11 @@ MAESTRO_AT = 1950.0
 T_NONE, T_PLACEMENT, T_FIRST, T_LAST_DIV, T_MAESTRO, T_LEYENDA = 0, 1, 2, 19, 20, 21
 RANK_NAMES = ("Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante")
 VARIETY = ((14, 3), (17, 5), (20, 8))   # (lowest rank code, distinct opponents beaten this season it needs)
-PAIR_WINDOW, PAIR_FULL, PAIR_NET_CAP = 24 * 3600.0, 10, 60.0
-PAIR_NET_CAP_PLACEMENT = 200.0    # (a player still in placement: its first games move a lot, Glicko-2's RD is large)
+PAIR_WINDOW, PAIR_FULL = 24 * 3600.0, 10
+# the net rating one player may take from one opponent in PAIR_WINDOW (0: no limit; 2026-12-01, owner: no limit; it was
+# 60, and 200 in placement: in the arenas sessions of 15-24 games against one person are normal and one game in five hit it)
+PAIR_NET_CAP = 0.0
+PAIR_NET_CAP_PLACEMENT = 0.0
 PLACEMENT_OPP_WEIGHT = 0.5
 SUSPECT_FRAMES = 15 * 60          # frames per stock taken: faster, with no stock lost, is a game to review
 LEAVE_MIN_FRAMES = 60 * 60        # a game left after this much fight is lost by the one who left
@@ -715,10 +717,12 @@ class Ladder:
             nr, nrd, nv = glicko2(r0, rd0, v0, [(cur[o][0], cur[o][1], s)])
             w = pair_w * (PLACEMENT_OPP_WEIGHT if placed[x] and not placed[o] else 1.0)
             d = w * (nr - r0)
-            _, net = self.pair_history(x, o, gid)
             cap = PAIR_NET_CAP if placed[x] else PAIR_NET_CAP_PLACEMENT
             capped = False
-            if d > 0 and d > cap - net:
+            net = self.pair_history(x, o, gid)[1] if cap else 0.0
+            if not cap:
+                pass                                     # (2026-12-01, owner: no daily limit against one opponent)
+            elif d > 0 and d > cap - net:
                 d, capped = max(0.0, cap - net), True
             elif d < 0 and -d > cap + net:
                 d, capped = -max(0.0, cap + net), True

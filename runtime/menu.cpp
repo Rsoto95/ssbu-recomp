@@ -1511,7 +1511,7 @@ static void sec_rank(void) {
              "Maestro. The #1 of the season (Diamante or more) is Leyenda.");
         help("4. Winning raises your rating, losing lowers it; beating a stronger player gives more. You drop a division only a little "
              "under its line, not after one bad game.");
-        help("5. Fair play: at most +60 a day from the same person; after 10 games in a row against someone each game is worth less; "
+        help("5. Fair play: after 10 games in a row against the same person in a day each game is worth a little less; "
              "two players on the same network do not count; leaving a game halfway counts as a loss; a game won too fast without "
              "losing a stock waits for review; above Oro you need wins against 3 different people (5 for Diamante, 8 for Maestro).");
         help("6. Your emblem shows next to your name in the fight and in the arena's table.");
