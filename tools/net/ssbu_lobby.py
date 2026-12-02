@@ -2627,14 +2627,16 @@ function rankName(c) {
   if (c >= 2 && c <= 19) { const i = c - 2; return T.metals[Math.floor(i / 3)] + " " + ["III", "II", "I"][i % 3]; }
   return "";
 }
+const RANKPICS = true;
 function rankFile(c) {
+  if (c === 1) return "unranked";
   if (c === 22) return "legend"; if (c === 21) return "grandmaster"; if (c === 20) return "master";
   if (c >= 2 && c <= 19) { const i = c - 2; return METAL[Math.floor(i / 3)][1] + "-" + ["iii", "ii", "i"][i % 3]; }
   return "";
 }
 function emblem(c, s) {
   s = s || 22;
-  if (c === 1) {
+  if (c === 1 && !RANKPICS) {          // (2026-12-01) placement / no rank: unranked.png; the dashed outline only without pictures
     return "<svg class=em width=" + s + " height=" + s + " viewBox='0 0 24 24'><path d='M3 2 H21 V12 Q21 19 12 23 Q3 19 3 12 Z' fill='none' stroke='#8a8a85' stroke-width='1.6' stroke-dasharray='2 1.6'/>" +
       "<text x='12' y='15.5' text-anchor='middle' font-size='9' font-weight='700' fill='#8a8a85'>?</text></svg>";
   }
@@ -3224,7 +3226,7 @@ LADDER_PAGE = LADDER_PAGE.replace("/*SHA_JS*/", TOURNEY_PAGE[TOURNEY_PAGE.index(
 # (2026-12-01) the rank emblems of /ladder: media/ranks/<name>.png of the repository (deploy_lobby.sh installs them in
 # /opt/ssbu-lobby/ranks), the same pictures the game's F1 menu draws (tools/make_rank_badges.py). Read once, kept.
 RANK_PICTURES = frozenset(["%s-%s" % (m, d) for m in ("iron", "bronze", "silver", "gold", "platinum", "diamond") for d in ("iii", "ii", "i")] +
-                          ["master", "grandmaster", "legend"])
+                          ["master", "grandmaster", "legend", "unranked"])
 _rank_png = {}
 
 

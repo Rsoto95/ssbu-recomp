@@ -702,8 +702,8 @@ static void help(const char *s) { ImGui::PushTextWrapPos(0.0f); ImGui::TextDisab
 
 /* ------------------------------------------------------------------ ranks (2026-12-01, tools/net/ladder.py)
  * The rank codes the lobby sends (NET_RANK_*): 1 placement, 2..19 Hierro III .. Diamante I, 20 Maestro, 21 Gran Maestro,
- * 22 Leyenda. The emblem is the rank's picture (media/ranks, the same files as the web page /ladder; badges_fill), a dashed
- * outline with "?" during placement. Without the pictures (they could not be unpacked) a shield in the rank's colour is
+ * 22 Leyenda. The emblem is the rank's picture (media/ranks, the same files as the web page /ladder; badges_fill); placement
+ * has one too (unranked.png, a grey shield with "?"; a dashed outline with "?" without the pictures). Without the pictures (they could not be unpacked) a shield in the rank's colour is
  * drawn: one to three pips for the division (I = three), a star for Maestro and above. */
 static const char *const k_rank_metal[6] = {"Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante"};
 static const ImU32 k_rank_dark[6] = {IM_COL32(0x6b, 0x6f, 0x76, 255), IM_COL32(0x9a, 0x5a, 0x2c, 255), IM_COL32(0x8d, 0x98, 0xa5, 255),
@@ -728,8 +728,8 @@ static ImU32 rank_color(int code) {                    /* the rank's main colour
 }
 static void draw_emblem(ImDrawList *dl, ImVec2 c, float s, int code, float alpha = 1.0f) {
     if (code <= NET_RANK_NONE || code > NET_RANK_LEYENDA) return;
-    if (code >= NET_RANK_FIRST && g_badges_ok) {        /* the picture: the smallest size at least as big as drawn */
-        int b = code - NET_RANK_FIRST, m = 0;
+    if ((code >= NET_RANK_FIRST || code == NET_RANK_PLACEMENT) && g_badges_ok) {        /* the picture: the smallest size at least as big as drawn */
+        int b = code == NET_RANK_PLACEMENT ? RANK_BADGE_UNRANKED : code - NET_RANK_FIRST, m = 0;     /* (2026-12-01, owner: placement has its picture too) */
         for (int k = RANK_BADGE_MIPS - 1; k >= 0; k--) if ((float)k_rank_badge_sizes[k] >= s) { m = k; break; }
         float h = s * 0.5f;
         dl->AddImage((ImTextureID)1, ImVec2(c.x - h, c.y - h), ImVec2(c.x + h, c.y + h), g_badge_uv[b][m][0], g_badge_uv[b][m][1],
