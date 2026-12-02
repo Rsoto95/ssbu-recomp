@@ -3271,3 +3271,11 @@ void net_status(char *out, size_t n) {
     snprintf(out, n, "online (%s): %ld players%s, %ld rooms, 10.13.%u.%u, ping %ld ms%s%s", m[g_mode], (long)g_players, srch, (long)g_rooms, g_ip >> 8 & 255, g_ip & 255,
              (long)g_ping, g_mode == NET_MODE_HOST && g_room_code[0] ? ", room code " : "", g_mode == NET_MODE_HOST ? g_room_code : "");
 }
+
+/* (2026-12-01) the relay for the game's own player-to-player sockets (nnnet_c4a.inc, "arena relay"): its address once the
+ * lobby client found it (relay_tick); 0 = none */
+int net_arena_relay_at(struct sockaddr_in *out) {
+    if (!g_relay.sin_port) return 0;
+    *out = g_relay;
+    return 1;
+}

@@ -12,6 +12,15 @@ Wire (UDP, big-endian; every packet starts 'S' 'U' 1 <type>):
   63 RLY_DATA  both:   lobby ip u32, from u32, to u32, rollback message
                        (passed as it came to the address "to" registered for (lobby, to, from); dropped otherwise)
 
+(2026-12-01) The game's own player-to-player traffic (Pia: joining a Battle Arena, its fights' session) when two players
+cannot reach each other directly (runtime/nnnet_c4a.inc, "arena relay"). Sent from the game's Pia socket itself, so its
+router lets the answers in:
+  64 PIA_REG   client: its socket's local port u16              -> 66 PIA_ACK (the relay hears it; registered for 30 s)
+  65 PIA_DATA  client: to ip u32, to port u16, Pia datagram      (the address the game sent to: the other player's public one)
+            -> relay to the registered socket of that public address: from ip u32, from port u16 (the sender as the relay
+               sees it), the datagram. Only between two registered sockets: one public address with several registered
+               sockets (two players in one house) takes the one whose port is the "to" port, else nothing.
+
 Run:  python3 ssbu_relay_v2.py [--port 39600]      (a systemd unit: see docs/RELAY.md)
 """
 import argparse
@@ -21,6 +30,7 @@ import struct
 import time
 
 T_PING, T_PONG, T_REG, T_DATA = 60, 61, 62, 63
+T_PIA_REG, T_PIA_DATA, T_PIA_ACK = 64, 65, 66
 EXPIRE_S = 30            # a registration not renewed for this long is dropped
 MAX_PER_S = 1500         # datagrams per second from one address (a match sends ~120); more are dropped
 MAX_LEN = 1500
@@ -32,7 +42,8 @@ class Relay(asyncio.DatagramProtocol):
     def __init__(self):
         self.reg = {}            # (lobby, mine, other) -> (address, last time)
         self.rate = {}           # address -> [window start, count]
-        self.stats = dict(ping=0, reg=0, data=0, passed=0, dropped=0)
+        self.pia = {}            # (2026-12-01) a game's Pia socket as seen here (ip str, port) -> last PIA_REG time
+        self.stats = dict(ping=0, reg=0, data=0, passed=0, dropped=0, pia_reg=0, pia_passed=0, pia_dropped=0)
         self.transport = None
 
     def connection_made(self, transport):
@@ -75,6 +86,30 @@ class Relay(asyncio.DatagramProtocol):
             self.reg[(lobby, frm, to)] = (addr, now)
             self.transport.sendto(data, dst[0])
             self.stats['passed'] += 1
+        elif t == T_PIA_REG and len(data) >= 6:
+            if addr not in self.pia or now - self.pia[addr] > EXPIRE_S:
+                log.info('arena relay: %s:%d registered (local port %d)', addr[0], addr[1], struct.unpack('>H', data[4:6])[0])
+            self.pia[addr] = now
+            self.stats['pia_reg'] += 1
+            self.transport.sendto(b'SU' + bytes([T_PIA_ACK]), addr)
+        elif t == T_PIA_DATA and len(data) > 10:
+            to = self.pia_target(data[4:10], now)
+            seen = self.pia.get(addr)
+            if to is None or seen is None or now - seen > EXPIRE_S or to == addr:
+                self.stats['pia_dropped'] += 1
+                return
+            self.transport.sendto(b'SU' + bytes([T_PIA_DATA]) + socket_ip(addr[0]) + struct.pack('>H', addr[1]) + data[10:], to)
+            self.stats['pia_passed'] += 1
+
+    def pia_target(self, b, now):
+        """the registered Pia socket for the address a game sent to (to ip, to port), or None"""
+        to_ip = ip(struct.unpack('>I', b[:4])[0])
+        port = struct.unpack('>H', b[4:6])[0]
+        live = [a for a, t in self.pia.items() if a[0] == to_ip and now - t <= EXPIRE_S]
+        if len(live) == 1:
+            return live[0]
+        same = [a for a in live if a[1] == port]
+        return same[0] if len(same) == 1 else None
 
     def sweep(self):
         now = time.monotonic()
@@ -82,6 +117,12 @@ class Relay(asyncio.DatagramProtocol):
             del self.reg[k]
         for a in [a for a, r in self.rate.items() if now - r[0] > 10]:
             del self.rate[a]
+        for a in [a for a, t in self.pia.items() if now - t > EXPIRE_S]:
+            del self.pia[a]
+
+
+def socket_ip(text):
+    return bytes(int(x) for x in text.split('.'))
 
 
 def ip(v):

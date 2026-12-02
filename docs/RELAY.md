@@ -23,6 +23,13 @@ anything, not even a ping: a game pings it only from a pairing until the first r
 opponent that round trip) and while the direct path does not answer; its messages go through it only then (and only when it
 is the shorter way, see above).
 
+**Battle Arenas too (2026-12-01).** Joining an arena is the game's own Pia connecting straight to the host's public
+address; two routers that never let each other's datagrams in made the join fail ("por lo de la IP"). The runtime owns the
+game's sockets (`runtime/nnnet_c4a.inc`, "arena relay"): a player that gets nothing straight back from another player's
+address for 3 s registers its Pia socket with this relay (`PIA_REG`, answered `PIA_ACK`) and sends that player's
+datagrams through it (`PIA_DATA`); they come out at the other side as if straight from the player. Same rule: never while
+the player answers directly. The log says `[online-menu] arena relay: ...`. `SSBU_ARENA_RELAY=0` turns it off.
+
 Spending cap: Vultr has none, so `tools/net/vultr_budget_guard.py` runs every hour on the Oracle VM
 (`vultr-budget-guard.timer`, key in `/etc/ssbu-vultr.key`; the API key's access control allows the owner's home and
 160.34.219.118). At $5.90 of charges in the month it deletes every instance of the account (the relay alone is $5).

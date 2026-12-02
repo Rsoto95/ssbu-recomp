@@ -245,12 +245,13 @@ static SoObj *so_get(int fd, int *flags) {
     ReleaseSRWLockExclusive(&g_so_lock);
     return o;
 }
+static void ar_forget(SOCKET s);                         /* (2026-12-01) the arena relay's notes of a closed socket */
 static void so_put(SoObj *o) {
     int last;
     AcquireSRWLockExclusive(&g_so_lock);
     last = --o->refs == 0;
     ReleaseSRWLockExclusive(&g_so_lock);
-    if (last) { closesocket(o->s); free(o); }
+    if (last) { ar_forget(o->s); closesocket(o->s); free(o); }
 }
 static int so_install(SoObj *o, int flags) {             /* lowest free descriptor, or -1 */
     int fd = -1;
@@ -488,12 +489,19 @@ static void so_recv(Ctx *c, uint64_t addr, uint64_t lenp) {   /* (fd, buf, size,
     memset(&a, 0, sizeof a);
     if (temp) so_nonblock(o, 1);
     int want = (int)(size > (1u << 20) ? (1u << 20) : size);       /* (at most 1 MB per call: a stream gives the rest next time) */
-    char *tmp = so_bounce((size_t)want);
-    if (!tmp) { tmp = (char *)(uintptr_t)buf; want = (int)(size > 0x7fffffff ? 0x7fffffff : size); }
+    int ar = addr && o->type == SOCK_DGRAM;               /* (2026-12-01) the arena relay: its datagrams carry 10 bytes more */
+    char *tmp = so_bounce((size_t)want + (ar ? 16 : 0));
+    if (!tmp) { tmp = (char *)(uintptr_t)buf; want = (int)(size > 0x7fffffff ? 0x7fffffff : size); ar = 0; }
+    int cap = want + (ar ? 16 : 0);
     for (int icmp = 0; ; icmp++) {
         alen = sizeof a;
-        if (addr) n = recvfrom(o->s, tmp, want, so_host_flags(gf), (struct sockaddr *)&a, &alen);
+        if (addr) n = recvfrom(o->s, tmp, cap, so_host_flags(gf), (struct sockaddr *)&a, &alen);
         else n = recv(o->s, tmp, want, so_host_flags(gf));
+        if (n >= 0 && ar) {
+            n = ar_recv(o->s, tmp, n, &a);
+            if (n < 0) { icmp--; continue; }              /* (the relay's own or a hint: not for the game; the next one) */
+            if (n > want) n = want;                       /* (BSD truncates a datagram longer than the buffer) */
+        }
         if (n >= 0) break;
         int w = WSAGetLastError();
         if (w == WSAEMSGSIZE) { n = want; break; }        /* datagram longer than the buffer: BSD truncates silently */
@@ -548,9 +556,166 @@ static int so_opener_now(SOCKET s, const struct sockaddr_in *a) {      /* 1 = th
         printf("[online-menu] openers: the first %d ms of datagrams to %s:%u go out with a time to live of %d hops (this side's router notes the way; the other side's never sees them)\n", so_opener_ms(), ip, ntohs(a->sin_port), SO_OPEN_TTL); fflush(stdout); }
     return 1;
 }
+
+/* (2026-12-01, owner: friends sometimes cannot get into each other's Battle Arena "por lo de la IP"; "haz que vaya por
+ * miami") THE ARENA RELAY. Joining an arena is Pia connecting straight to the host's public address (the server's
+ * GetSessionURLs; its GetRelaySignatureKey says "no relay"): two routers that never let each other's datagrams in (hard NAT
+ * on both sides, the provider's NAT) and the join fails. This runtime owns the game's sockets, so a player-to-player
+ * datagram (om_openers_for: a player's public address) that gets no answer from that player goes through the project's
+ * relay (net_relay.c NET_RELAY_DEFAULT, Vultr Miami; tools/net/ssbu_relay_v2.py PIA_REG / PIA_DATA) and comes back as if
+ * it came straight from the player: the game never knows.
+ *   - The owner's rule: the relay only when there is no direct path. A player this socket has sent to for AR_WAIT_MS with
+ *     nothing straight back for AR_QUIET_MS goes through the relay; anything straight from it again ends that. Until then
+ *     the relay is not even registered with.
+ *   - The socket registers itself (PIA_REG, from the same socket: its router lets the relay's datagrams in) and sends
+ *     through the relay once the relay acknowledged (PIA_ACK). 1 datagram in 8 still goes straight (it opens the moment
+ *     the routers let it).
+ *   - One way may work and the other not: a socket that sends through the relay also sends the player a HINT straight
+ *     once a second ("SUPH"), and a socket that hears a hint, or a datagram through the relay, from a player answers it
+ *     through the relay too (AR_KEEP_MS). Neither ever reaches the game.
+ *   - A datagram through the relay carries the address the sender sent to; the relay finds that player's registered
+ *     socket, and the receiver gives the game the address it sends that player to (the same public address).
+ * SSBU_ARENA_RELAY=0: off. */
+int net_arena_relay_at(struct sockaddr_in *out);         /* net_relay.c: the relay once the lobby client found it */
+#define AR_WAIT_MS 2000
+#define AR_QUIET_MS 3000
+#define AR_KEEP_MS 5000
+#define AR_HINT_MS 1000
+#define AR_REG_MS 5000
+#define AR_ACK_MS 15000
+#define AR_PEERS 64
+#define AR_T_REG 64
+#define AR_T_DATA 65
+#define AR_T_ACK 66
+typedef struct { int used; SOCKET s; uint32_t ip; uint16_t port; uint64_t first_tx, last_tx, direct_rx, relay_rx, hint_rx, hint_tx; unsigned n; int on; } ArPeer;
+typedef struct { int used; SOCKET s; uint64_t reg_tx, ack; } ArSock;
+static ArPeer g_ar[AR_PEERS];
+static ArSock g_ars[16];
+static SRWLOCK g_ar_lock = SRWLOCK_INIT;
+static volatile LONG64 g_ar_tx, g_ar_rx;
+static const char AR_HINT[8] = {'S', 'U', 'P', 'H', 0, 0, 0, 1};
+static int ar_off(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_ARENA_RELAY"); v = e && e[0] == '0'; } return v; }
+static ArPeer *ar_peer(SOCKET s, uint32_t ip, uint16_t port, int make) {      /* (g_ar_lock exclusive) */
+    ArPeer *old = NULL;
+    for (int i = 0; i < AR_PEERS; i++)
+        if (g_ar[i].used && g_ar[i].s == s && g_ar[i].ip == ip && g_ar[i].port == port) return &g_ar[i];
+    if (!make) return NULL;
+    for (int i = 0; i < AR_PEERS; i++) {                 /* a free entry, else the one sent to longest ago */
+        ArPeer *p = &g_ar[i];
+        if (!p->used) { old = p; break; }
+        if (!old || p->last_tx < old->last_tx) old = p;
+    }
+    memset(old, 0, sizeof *old);
+    old->used = 1; old->s = s; old->ip = ip; old->port = port;
+    return old;
+}
+static ArSock *ar_sock(SOCKET s) {                                             /* (g_ar_lock exclusive) */
+    ArSock *f = NULL;
+    for (int i = 0; i < 16; i++) { if (g_ars[i].used && g_ars[i].s == s) return &g_ars[i]; if (!f && !g_ars[i].used) f = &g_ars[i]; }
+    if (!f) f = &g_ars[0];
+    memset(f, 0, sizeof *f); f->used = 1; f->s = s;
+    return f;
+}
+static void ar_forget(SOCKET s) {                         /* the socket is closed */
+    AcquireSRWLockExclusive(&g_ar_lock);
+    for (int i = 0; i < AR_PEERS; i++) if (g_ar[i].used && g_ar[i].s == s) g_ar[i].used = 0;
+    for (int i = 0; i < 16; i++) if (g_ars[i].used && g_ars[i].s == s) g_ars[i].used = 0;
+    ReleaseSRWLockExclusive(&g_ar_lock);
+}
+static void ar_say(const char *what, uint32_t ip, uint16_t port) {
+    char t[32]; struct in_addr a; a.s_addr = ip; InetNtopA(AF_INET, &a, t, sizeof t);
+    printf("[online-menu] arena relay: %s %s:%u\n", what, t, ntohs(port)); fflush(stdout);
+}
+/* a datagram to a player: through the relay when it has no direct path. Returns 1 = handled (n = what was sent), 0 = send it
+ * straight as usual */
+static int ar_send(SOCKET s, const char *buf, int len, int flags, const struct sockaddr_in *a, int *n) {
+    struct sockaddr_in rl;
+    if (ar_off() || len <= 0 || len > 1490 || !net_arena_relay_at(&rl)) return 0;
+    uint64_t t = GetTickCount64();
+    AcquireSRWLockExclusive(&g_ar_lock);
+    ArPeer *p = ar_peer(s, a->sin_addr.s_addr, a->sin_port, 1);
+    if (!p->first_tx || t - p->last_tx > 30000) { p->first_tx = t; p->direct_rx = 0; }
+    p->last_tx = t;
+    int quiet = t - p->first_tx >= AR_WAIT_MS && (!p->direct_rx || t - p->direct_rx >= AR_QUIET_MS);
+    int asked = (p->relay_rx && t - p->relay_rx < AR_KEEP_MS) || (p->hint_rx && t - p->hint_rx < AR_KEEP_MS);
+    int want = quiet || asked;
+    ArSock *k = ar_sock(s);
+    int acked = k->ack && t - k->ack < AR_ACK_MS;
+    int reg = want && (!k->reg_tx || t - k->reg_tx >= (uint64_t)(acked ? AR_REG_MS : 500));
+    if (reg) k->reg_tx = t;
+    int hint = want && t - p->hint_tx >= AR_HINT_MS;
+    if (hint) p->hint_tx = t;
+    int via = want && acked, said = via != p->on, straight_too = !via || ++p->n % 8 == 0;
+    p->on = via;
+    uint32_t ip = p->ip; uint16_t port = p->port;
+    ReleaseSRWLockExclusive(&g_ar_lock);
+    if (said) ar_say(via ? (quiet ? "no direct answer from this player: its datagrams go through the relay" : "the player asked for the relay: its datagrams go through it")
+                         : "this player answers directly again: no more relay for", ip, port);
+    if (reg) {
+        struct sockaddr_in me; int ml = sizeof me; uint16_t lp = 0;
+        if (!getsockname(s, (struct sockaddr *)&me, &ml)) lp = ntohs(me.sin_port);
+        char r[6] = {'S', 'U', 1, AR_T_REG, (char)(lp >> 8), (char)lp};
+        sendto(s, r, 6, 0, (const struct sockaddr *)&rl, sizeof rl);
+    }
+    if (hint) sendto(s, AR_HINT, 8, 0, (const struct sockaddr *)a, sizeof *a);
+    if (!via) return 0;
+    char b[1500];
+    b[0] = 'S'; b[1] = 'U'; b[2] = 1; b[3] = AR_T_DATA;
+    memcpy(b + 4, &a->sin_addr.s_addr, 4); memcpy(b + 8, &a->sin_port, 2);       /* (both already big-endian) */
+    memcpy(b + 10, buf, (size_t)len);
+    int r = sendto(s, b, 10 + len, flags, (const struct sockaddr *)&rl, sizeof rl);
+    InterlockedIncrement64(&g_ar_tx);
+    if (straight_too) return 0;
+    *n = r < 0 ? r : len;
+    return 1;
+}
+/* a datagram received by a player-to-player socket: the relay's (unwrapped, its sender's address put in a), a hint, or
+ * one straight from a player. Returns its new length, or -1 = not for the game (read the next one) */
+static int ar_recv(SOCKET s, char *b, int n, struct sockaddr_in *a) {
+    struct sockaddr_in rl;
+    if (ar_off() || n < 0) return n;
+    uint64_t t = GetTickCount64();
+    if (net_arena_relay_at(&rl) && a->sin_addr.s_addr == rl.sin_addr.s_addr && a->sin_port == rl.sin_port) {
+        if (n < 4 || b[0] != 'S' || b[1] != 'U' || b[2] != 1) return n;             /* (not the relay's protocol: as it came) */
+        if (b[3] == AR_T_ACK) {
+            AcquireSRWLockExclusive(&g_ar_lock);
+            ArSock *k = ar_sock(s); int first = !k->ack;
+            k->ack = t;
+            ReleaseSRWLockExclusive(&g_ar_lock);
+            if (first) ar_say("the relay answers at", rl.sin_addr.s_addr, rl.sin_port);
+            return -1;
+        }
+        if (b[3] != AR_T_DATA || n <= 10) return -1;
+        uint32_t ip; uint16_t port; memcpy(&ip, b + 4, 4); memcpy(&port, b + 8, 2);
+        AcquireSRWLockExclusive(&g_ar_lock);
+        ArPeer *one = NULL; int many = 0;                 /* the address the game sends this player to (its public one) */
+        for (int i = 0; i < AR_PEERS; i++) if (g_ar[i].used && g_ar[i].s == s && g_ar[i].ip == ip) { if (one) many = 1; one = &g_ar[i]; }
+        ArPeer *p = one && !many ? one : ar_peer(s, ip, port, 1);
+        int first = !p->relay_rx || t - p->relay_rx > 30000;
+        p->relay_rx = t;
+        uint16_t gp = p->port;
+        ReleaseSRWLockExclusive(&g_ar_lock);
+        if (first) ar_say("datagrams come through the relay from", ip, gp);
+        memmove(b, b + 10, (size_t)(n - 10));
+        a->sin_addr.s_addr = ip; a->sin_port = gp;
+        InterlockedIncrement64(&g_ar_rx);
+        return n - 10;
+    }
+    if (!om_openers_for(a->sin_addr.s_addr)) return n;
+    int is_hint = n == 8 && !memcmp(b, AR_HINT, 8);
+    AcquireSRWLockExclusive(&g_ar_lock);
+    ArPeer *p = ar_peer(s, a->sin_addr.s_addr, a->sin_port, is_hint);
+    int first = 0;
+    if (p) { if (is_hint) { first = !p->hint_rx || t - p->hint_rx > 30000; p->hint_rx = t; } else p->direct_rx = t; }
+    ReleaseSRWLockExclusive(&g_ar_lock);
+    if (first) ar_say("the player asks for the relay (its datagrams do not get here straight):", a->sin_addr.s_addr, a->sin_port);
+    return is_hint ? -1 : n;
+}
+
 /* the datagram, as an opener while its player address is new */
 static int so_sendto_player(SOCKET s, const char *buf, int len, int flags, const struct sockaddr_in *a) {
     int n;
+    if (om_openers_for(a->sin_addr.s_addr) && ar_send(s, buf, len, flags, a, &n)) return n;      /* (2026-12-01) the arena relay */
     if (!so_opener_ms() || !om_openers_for(a->sin_addr.s_addr)) return sendto(s, buf, len, flags, (const struct sockaddr *)a, sizeof *a);
     AcquireSRWLockExclusive(&g_so_ttl_lock);
     if (so_opener_now(s, a)) {
