@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #define _GNU_SOURCE
 #include <assert.h>
+#include <string.h>
 #include <ucontext.h>
 #include "rollback/model/game_state_internal.h"
 
@@ -14,10 +15,22 @@ FILE *g_log;
 int g_rg_ready, g_rg_keep, g_ra_phase;
 long long g_rgs_next = 2;
 static int fighting = 1, in_game = 1, loads;
+uint8_t *g_win1; uint64_t g_wn1;
+static int vq_reserve, va_calls, on_commit_calls;
 
 int ra_fight_on(void) { return fighting; }
 uint64_t guest_function_of(uint64_t ip) { (void)ip; return in_game; }
 DWORD GetCurrentThreadId(void) { return 1; }
+SIZE_T VirtualQuery(LPCVOID addr, MEMORY_BASIC_INFORMATION *mi, SIZE_T len) {
+    (void)addr;
+    if (len < sizeof *mi) return 0;
+    memset(mi, 0, sizeof *mi);
+    mi->State = vq_reserve ? MEM_RESERVE : MEM_COMMIT;
+    mi->RegionSize = PG;
+    return sizeof *mi;
+}
+LPVOID VirtualAlloc(LPVOID addr, SIZE_T size, DWORD type, DWORD prot) { (void)size; (void)type; (void)prot; va_calls++; return addr; }
+void r1_on_commit(void *p, size_t n) { (void)p; (void)n; on_commit_calls++; }
 const char *guest_thread_name_of(DWORD tid) { (void)tid; return "NetSystem"; }
 int os_thread_is_network_name(const char *s) { return !strcmp(s, "NetSystem"); }
 void rg_dump_recent_loads(const char *why) { (void)why; }
@@ -57,6 +70,14 @@ int main(int argc, char **argv) {
         rb_fault_note_repair(0x100);
         assert(!rb_fault_pending());
     } else {
+        /* a fault on a reserved page of window 1 commits it (zeros) and runs the instruction again */
+        g_win1 = (uint8_t *)(uintptr_t)0x10000000; g_wn1 = 0x10000; vq_reserve = 1;
+        u.uc_mcontext.gregs[REG_RIP] = (greg_t)(uintptr_t)mov;
+        assert(rb_fault_try_absorb(&u, g_win1 + 0x1234));
+        assert(u.uc_mcontext.gregs[REG_RIP] == (greg_t)(uintptr_t)mov);     /* not stepped over */
+        assert(va_calls == 1 && on_commit_calls == 1);
+        assert(!rb_fault_pending());
+        g_win1 = NULL; g_wn1 = 0; vq_reserve = 0;
         assert(rb_fault_try_absorb(&u, (void *)8));
         assert(u.uc_mcontext.gregs[REG_RIP] == (greg_t)(uintptr_t)(mov + 4));
         assert(u.uc_mcontext.gregs[REG_RAX] == 0);
