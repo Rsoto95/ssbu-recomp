@@ -849,8 +849,8 @@ static void rbf_handle(SOCKET s, const uint8_t *b, int n, const struct sockaddr_
     if (n < 8 || b[0] != 'S' || b[1] != 'U' || b[2] != PROTO || b[3] != T_RB_DIRECT || !g_joined) return;
     int moved = 0; uint16_t was = 0;
     AcquireSRWLockExclusive(&g_rbd_lock);
-    int ok = g_rbf_sock == s && g_rbd_at.sin_port && from.sin_addr.s_addr == g_rbd_at.sin_addr.s_addr && g32(b + 4) == g_rbd_peer && g_rbd_peer == g_rb_match_peer;
-    if (ok && g_rbf_at.sin_port != from.sin_port) { moved = 1; was = ntohs(g_rbf_at.sin_port); g_rbf_at = from; }      /* (answered where it came from) */
+    int ok = g_rbf_sock == s && g_rbd_at.sin_port && (from.sin_addr.s_addr == g_rbd_at.sin_addr.s_addr || (ntohl(from.sin_addr.s_addr) >> 8) == (ntohl(g_rbd_at.sin_addr.s_addr) >> 8)) && g32(b + 4) == g_rbd_peer && g_rbd_peer == g_rb_match_peer;    /* (2026-12-02: or a neighbour address, see same_net24) */
+    if (ok && (g_rbf_at.sin_port != from.sin_port || g_rbf_at.sin_addr.s_addr != from.sin_addr.s_addr)) { moved = 1; was = ntohs(g_rbf_at.sin_port); g_rbf_at = from; }      /* (answered where it came from) */
     ReleaseSRWLockExclusive(&g_rbd_lock);
     if (!ok) return;
     if (moved && was) say("match: second port: the opponent's packets come from port %u, not %u: answered there", ntohs(from.sin_port), was);
@@ -1185,7 +1185,7 @@ static void nat_adopt(int i, const uint8_t *b, int n, const struct sockaddr_in *
     net_set_rcvtimeo(s, 200);
     RbfArg *ra = malloc(sizeof *ra);
     AcquireSRWLockExclusive(&g_rbd_lock);
-    int ok = ra && g_rbd_at.sin_port && from->sin_addr.s_addr == g_rbd_at.sin_addr.s_addr && g32(b + 4) == g_rbd_peer;
+    int ok = ra && g_rbd_at.sin_port && (from->sin_addr.s_addr == g_rbd_at.sin_addr.s_addr || (ntohl(from->sin_addr.s_addr) >> 8) == (ntohl(g_rbd_at.sin_addr.s_addr) >> 8)) && g32(b + 4) == g_rbd_peer;    /* (2026-12-02: or a neighbour address, see same_net24) */
     if (ok) {                                           /* (the old second socket goes: its thread ends with the generation) */
         if (g_rbf_sock != INVALID_SOCKET) { InterlockedIncrement(&g_rbf_gen); closesocket(g_rbf_sock); }
         g_rbf_sock = s; g_rbf_port = ntohs(a.sin_port); g_rbf_at = *from;
@@ -1403,11 +1403,26 @@ static void relay_rx(const uint8_t *b, int n) {         /* (client thread) a dat
     rbn_rx_one(b + 16, n - 16);
 }
 
+/* (2026-12-02, Kaine vs Porky at 200 ms through the relay when they are ~20 ms apart) a provider that hands out its public
+ * addresses from a pool: Kaine's router went out as 154.12.109.158 to the lobby and as .157 to the other servers, so the
+ * opponent dropped its direct messages (not from the address the lobby gave). A message of the opponent (its lobby address
+ * inside) from a neighbour of the given address (the same /24) is taken, and the answers go where it came from. */
+static int same_net24(uint32_t a, uint32_t b) { return (ntohl(a) >> 8) == (ntohl(b) >> 8); }
 static void rbd_rx(const uint8_t *b, int n, const struct sockaddr_in *from) {      /* (client thread) RB_DIRECT */
     if (n <= 8 || !g_joined) return;
     AcquireSRWLockShared(&g_rbd_lock);
     int ok = g_rbd_at.sin_port && from->sin_addr.s_addr == g_rbd_at.sin_addr.s_addr && g32(b + 4) == g_rbd_peer && g_rbd_peer == g_rb_match_peer;
+    int moved = !ok && g_rbd_at.sin_port && same_net24(from->sin_addr.s_addr, g_rbd_at.sin_addr.s_addr) && g32(b + 4) == g_rbd_peer && g_rbd_peer == g_rb_match_peer;
     ReleaseSRWLockShared(&g_rbd_lock);
+    if (moved) {
+        char a1[16], a2[16];
+        AcquireSRWLockExclusive(&g_rbd_lock);
+        say("match: the opponent's direct messages come from %s:%u, not %s:%u (its provider has several addresses): the answers go there now",
+            ip_text(ntohl(from->sin_addr.s_addr), a1), ntohs(from->sin_port), ip_text(ntohl(g_rbd_at.sin_addr.s_addr), a2), ntohs(g_rbd_at.sin_port));
+        g_rbd_at = *from;
+        ReleaseSRWLockExclusive(&g_rbd_lock);
+        ok = 1;
+    }
     if (!ok) return;
     InterlockedExchange64(&g_rbd_last_rx, (LONG64)ms_now()); InterlockedExchange64(&g_rbm_last_rx, (LONG64)ms_now()); InterlockedIncrement64(&g_rbd_rx);
     if (!g_rbm_ever) InterlockedExchange(&g_rbm_ever, 1);
