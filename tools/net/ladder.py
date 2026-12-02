@@ -79,6 +79,11 @@ WEEK = 7 * 24 * 3600.0
 COUNTED_STATES = ("ok", "left")   # games that moved the ratings
 
 
+# (2026-12-02, owner) the table's order is what it shows: the rank, then the points (it was rating - 2 * RD, Glicko's
+# conservative rating: a player with fewer games, so a wider RD, stood below one with fewer points and a lower rank)
+TABLE_ORDER = "rank DESC, rating DESC, name"
+
+
 # ---- Glicko-2
 def glicko2(rating, rd, vol, results, tau=TAU):
     """One rating period of a player (rating, rd, vol) against results [(opp rating, opp rd, score 1 / 0.5 / 0)].
@@ -504,10 +509,11 @@ class Ladder:
 
     def rank(self, pid):
         """pid's place in the table (1 = first), 0 = not ranked"""
-        row = self.db.execute("SELECT rating - 2 * rd FROM players WHERE id = ?", (pid,)).fetchone()
+        row = self.db.execute("SELECT rank, rating FROM players WHERE id = ?", (pid,)).fetchone()
         if row is None:
             return 0
-        return 1 + self.db.execute("SELECT COUNT(*) FROM players WHERE rating - 2 * rd > ? AND banned = 0", row).fetchone()[0]
+        return 1 + self.db.execute("SELECT COUNT(*) FROM players WHERE banned = 0 AND (rank > ? OR (rank = ? AND rating > ?))",
+                                   (row[0], row[0], row[1])).fetchone()[0]
 
     def player(self, pid):
         return self.db.execute("SELECT name, rating, rd, vol, wins, losses FROM players WHERE id = ?", (pid,)).fetchone()
@@ -541,7 +547,7 @@ class Ladder:
 
     def leader(self):
         """the account at the top of the table among the placed ones (Leyenda when it is at least Diamante)"""
-        row = self.db.execute("SELECT id, rank FROM players WHERE banned = 0 AND rank >= ? ORDER BY rating - 2 * rd DESC, rating DESC LIMIT 1",
+        row = self.db.execute("SELECT id, rank FROM players WHERE banned = 0 AND rank >= ? ORDER BY " + TABLE_ORDER + " LIMIT 1",
                               (T_FIRST,)).fetchone()
         return bytes(row[0]) if row is not None and row[1] >= VARIETY[1][0] else None
 
@@ -799,7 +805,7 @@ class Ladder:
         1500, the RD up to at least 200, placement again. Returns the new season's id."""
         old = self.season()
         lead = self.leader()
-        rows = self.db.execute("SELECT id, rating, rank FROM players WHERE banned = 0 ORDER BY rating - 2 * rd DESC, rating DESC").fetchall()
+        rows = self.db.execute("SELECT id, rating, rank FROM players WHERE banned = 0 ORDER BY " + TABLE_ORDER).fetchall()
         place = 0
         for pid, rating, code in rows:
             if code < T_FIRST:
@@ -894,7 +900,7 @@ class Ladder:
         try:
             season = db.execute("SELECT id FROM seasons WHERE ended IS NULL ORDER BY id DESC").fetchone()[0]
             rows = db.execute("SELECT id, name, rating, rd, wins, losses, rank, played FROM players WHERE banned = 0"
-                              " ORDER BY rank >= 2 DESC, rating - 2 * rd DESC, name").fetchall()
+                              " ORDER BY " + TABLE_ORDER).fetchall()
             lead = None
             for pid, _, _, _, _, _, code, _ in rows:
                 if code >= T_FIRST:
@@ -944,7 +950,7 @@ class Ladder:
                       if r[0].lower() != row[1].lower()]
             seasons = [{"season": sn, "rank": code, "rank_name": rank_name(code), "place": place} for sn, code, place in db.execute(
                 "SELECT s.name, r.rank, r.place FROM season_results r JOIN seasons s ON s.id = r.season WHERE r.account = ? ORDER BY r.season DESC", (pid,))]
-            top = db.execute("SELECT id, rank FROM players WHERE banned = 0 AND rank >= ? ORDER BY rating - 2 * rd DESC, rating DESC LIMIT 1",
+            top = db.execute("SELECT id, rank FROM players WHERE banned = 0 AND rank >= ? ORDER BY " + TABLE_ORDER + " LIMIT 1",
                              (T_FIRST,)).fetchone()
             code = T_LEYENDA if top is not None and top[0] == pid and top[1] >= VARIETY[1][0] else row[3]
             return {"name": row[1], "rating": round(row[2]), "rank": code, "rank_name": rank_name(code), "wins": row[4], "losses": row[5],
