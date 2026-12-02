@@ -153,6 +153,18 @@ class Prog:
         self.emit(ev='step', id=sid, state=state, secs=round(secs, 1), msg=msg)
 
 
+def compiled_without_inline():
+    """(2026-12-02) True when the game objects were compiled with --no-inline (the installer window's "Shorter build"):
+    build\\work\\obj_eh_o1\\_inline.txt says 0 (tools/lifter/build_opt.py). The choice was not kept: Play SSBU.bat's
+    automatic update runs install.py without it, so every object was deleted and compiled again with inlining (hours on
+    a laptop, the window "stuck at Compile"; closed half way it started from zero the next time)."""
+    try:
+        with open(os.path.join(BUILD, 'work', 'obj_eh_o1', '_inline.txt')) as f:
+            return f.read().strip() == '0'
+    except OSError:
+        return False
+
+
 class State:
     """build\\install_state.json: what finished (so a second start skips it), the inputs used, DLC paths. Not written in a dry run."""
     def __init__(self, dry):
@@ -907,7 +919,7 @@ def step_build(cx, P):
                 P.end(s, 'dry', 'would run scripts/setup.py step %s' % s)
         return
     cmd = [sys.executable, os.path.join(HERE, 'setup.py'), '--build', BUILD, '--dump', cx.dump] + cx.setup_args
-    if getattr(a, 'no_inline', False):
+    if getattr(a, 'no_inline', False) or (not getattr(a, 'inline', False) and compiled_without_inline()):
         cmd += ['--no-inline']
     if a.jobs:
         cmd += ['--jobs', str(a.jobs)]
@@ -1080,6 +1092,8 @@ def parse(argv):
                                         'so Resume, setup.py, run.py, Play SSBU.bat and the shortcuts use it too')
     ap.add_argument('--jobs', type=int, help='parallel compiler jobs')
     ap.add_argument('--no-inline', action='store_true', help='a shorter game compile (about 45 %% less), a slower game (setup.py --no-inline)')
+    ap.add_argument('--inline', action='store_true', help='back to the normal compile after --no-inline (the game objects are compiled '
+                                                     'again once); with neither, the choice the game was compiled with is kept')
     ap.add_argument('--rollback', action='store_true', help='not needed any more (online rollback runs on the normal build); ignored')
     ap.add_argument('--prepare-only', action='store_true', help='stop before the build (steps 1-7 only)')
     ap.add_argument('--runtime', help='prebuilt runtime package (zip or folder) to use instead of the one of the GitHub Release')
