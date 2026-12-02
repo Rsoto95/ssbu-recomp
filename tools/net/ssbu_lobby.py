@@ -1355,13 +1355,13 @@ class Lobby(TourneyMixin):
             dst = struct.unpack_from(">I", p, 12)[0]
             if dst == 0 and c.part[1] == "public":
                 return
-            if dst:
-                c.rb_at, c.rb_to = now, dst
             if dst and c.part[1] == "public" and dst != c.rb_peer:
                 room = self.room_of(c)
                 if room is None or dst not in [m.ip for m in self.members(room)]:
                     self.stats["dropped"] += 1
                     return
+            if dst and dst in self.by_ip:
+                c.rb_at, c.rb_to = now, dst      # (fighting: only messages that reach its opponent; a game keeps sending after a fight)
             out = hdr(RB) + struct.pack(">I", c.ip) + p[16:]
             for x in list(self.by_at.values()):
                 if x is not c and x.part == c.part and (dst == 0 or x.ip == dst):
