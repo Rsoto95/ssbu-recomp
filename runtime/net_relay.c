@@ -1336,9 +1336,13 @@ static DWORD WINAPI relay_lookup_thread(LPVOID u) {
     return 0;
 }
 static int relay_from(const struct sockaddr_in *from) { return g_relay.sin_port && same_at(from, &g_relay); }
-static int relay_better(void) {                         /* both games compute the same from the same four numbers */
-    int a = relay_rtt(), b = g_peer_relay_rtt, c = g_ping, d = g_peer_lobby_rtt;
-    return a >= 0 && b >= 0 && c >= 0 && d >= 0 && a + b + RELAY_GAIN_MS < c + d;
+/* (2026-12-02, owner: "nunca se tienen que ir por queretaro: es directa o es miami nada mas") a fight without a direct path
+ * goes through the relay whenever it answers, shorter or not than the lobby; the lobby carries it only while the relay does
+ * not answer (or the opponent is not there yet: relay_send), and 1 message in 30 as before (the room sees the fight) */
+static int relay_better(void) { return relay_rtt() >= 0; }
+int net_relay_path_rtt_ms(void) {                       /* (2026-12-02) the round trip of a fight through the relay: both games' to it; -1 = not known */
+    int a = relay_rtt(), b = g_peer_relay_rtt;
+    return a >= 0 && b >= 0 ? a + b : -1;
 }
 static void relay_tick(uint64_t t) {                    /* (client thread, joined) */
     static uint64_t last_ping, last_reg;
