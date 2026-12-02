@@ -12,6 +12,21 @@ two players in Central America use the relay.
 Measured from Honduras (TCP connect, 2026-11-27): Miami 26–34 ms, Atlanta 38–46, Dallas 53–61, Ashburn 59–68,
 Bogotá 79–90, Querétaro 87–93, Monterrey 87–97, Mexico City 81–95.
 
+## Where it runs (2026-12-01)
+
+Vultr, Miami: `207.246.69.246`, UDP 39600, plan vc2-1c-1gb ($5 a month), service `ssbu-relay` (user `ssbu-relay`), ufw
+open for 22/tcp and 39600/udp only. It is the game's `NET_RELAY_DEFAULT`. Round trips measured from it: the owner's home
+(Costa Rica) 55 ms ICMP / 35 ms from the game's own ping, Futabatata (Honduras) 44 ms, the Oracle VM 68 ms.
+
+The owner's rule: **the relay only when the two games have no direct path.** A match with a direct path does not send it
+anything, not even a ping: a game pings it only from a pairing until the first rollback message (the NAT message tells the
+opponent that round trip) and while the direct path does not answer; its messages go through it only then (and only when it
+is the shorter way, see above).
+
+Spending cap: Vultr has none, so `tools/net/vultr_budget_guard.py` runs every hour on the Oracle VM
+(`vultr-budget-guard.timer`, key in `/etc/ssbu-vultr.key`; the API key's access control allows the owner's home and
+160.34.219.118). At $5.90 of charges in the month it deletes every instance of the account (the relay alone is $5).
+
 ## Setting it up
 
 1. A small Linux VPS in Miami (for example Vultr, Miami, the smallest plan): 1 CPU and 512 MB are plenty. A match

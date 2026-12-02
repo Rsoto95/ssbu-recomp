@@ -512,7 +512,7 @@ static void mods_scan(void) {
 static int g_mode, g_auto, g_upnp = 1, g_list_other = 1;     /* g_list_other: online_list_other (O1) */
 static uint16_t g_host_port;                    /* HOST mode: the in-game lobby's UDP port (default 39500) */
 static char g_join[64], g_peer[256], g_stun[128] = "stun.l.google.com:19302";
-#define NET_RELAY_DEFAULT ""                            /* (2026-11-27) the project's relay (T_RLY_PING): none yet; online_relay = host:port sets one */
+#define NET_RELAY_DEFAULT "207.246.69.246:39600"        /* (2026-11-27) the project's relay (T_RLY_PING); (2026-12-01) Vultr Miami, ssbu_relay_v2.py; online_relay = host:port / off */
 static char g_relay_name[128] = NET_RELAY_DEFAULT;
 
 static void configure(void) {
@@ -1346,8 +1346,20 @@ static void relay_tick(uint64_t t) {                    /* (client thread, joine
     if (!g_relay_name[0]) return;
     if (!started) { started = 1; HANDLE th = CreateThread(NULL, 0, relay_lookup_thread, NULL, 0, NULL); if (th) CloseHandle(th); }
     if (!g_relay.sin_port) return;
-    if (t - last_ping >= 2000) { uint8_t p[12]; hdr(p, T_RLY_PING); s64(p + 4, t); last_ping = t; tx(p, sizeof p, &g_relay); }
     uint32_t mp = g_rb_match_peer;
+    /* (2026-12-01, owner: "el de miami solo se conectaria si y solo si no conectan directo") the relay is not even pinged
+     * while the match has a direct path, nor outside a match: only a rollback match whose direct path does not answer
+     * (its start, before the path opens, or a path that stopped) pings it, at once and then every second. The pairing
+     * too, until the first rollback message (at most 60 s): the NAT message (nat_tell, ~1 s after each pairing) tells the
+     * opponent this game's round trip to the relay, and without it neither game would choose the relay */
+    static int pinging;
+    static uint32_t ping_mp; static uint64_t ping_pair_at; static int was_sending;
+    int sending = g_rbd_first_tx != 0;
+    if (mp != ping_mp || (was_sending && !sending)) ping_pair_at = t;     /* a new pairing (rbd_set clears the first send) */
+    ping_mp = mp; was_sending = sending;
+    int want_ping = mp && !net_rb_direct() && (t - (uint64_t)g_rbd_last_tx < 2000 || (!sending && t - ping_pair_at < 60000));
+    if (want_ping && (!pinging || t - last_ping >= 1000)) { uint8_t p[12]; hdr(p, T_RLY_PING); s64(p + 4, t); last_ping = t; tx(p, sizeof p, &g_relay); }
+    pinging = want_ping;
     int use = mp && !net_rb_direct() && relay_better() && t - (uint64_t)g_rbd_last_tx < 2000;
     if (use != (int)g_relay_used) {
         InterlockedExchange(&g_relay_used, use);
