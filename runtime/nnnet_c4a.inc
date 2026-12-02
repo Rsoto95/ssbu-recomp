@@ -572,13 +572,14 @@ static int so_opener_now(SOCKET s, const struct sockaddr_in *a) {      /* 1 = th
  *     through the relay once the relay acknowledged (PIA_ACK). 1 datagram in 8 still goes straight (it opens the moment
  *     the routers let it).
  *   - One way may work and the other not: a socket that sends through the relay also sends the player a HINT straight
- *     once a second ("SUPH"), and a socket that hears a hint, or a datagram through the relay, from a player answers it
- *     through the relay too (AR_KEEP_MS). Neither ever reaches the game.
+ *     once a second ("SUPH"), and a socket that hears a hint from a player answers it through the relay too (AR_KEEP_MS);
+ *     (2026-12-02) a datagram through the relay alone does not (both sides would keep each other there). Neither ever reaches the game.
  *   - A datagram through the relay carries the address the sender sent to; the relay finds that player's registered
  *     socket, and the receiver gives the game the address it sends that player to (the same public address).
  * SSBU_ARENA_RELAY=0: off. */
 int net_arena_relay_at(struct sockaddr_in *out);         /* net_relay.c: the relay once the lobby client found it */
-#define AR_WAIT_MS 2000
+#define AR_WAIT_MS 6000        /* (2026-12-02) not 2000: joining an arena, the server asks both games to open the way ~4 s after
+                                  * the join (InitiateProbe); at 2 s two players 3 ms apart went to the relay and stayed there */
 #define AR_QUIET_MS 3000
 #define AR_KEEP_MS 5000
 #define AR_HINT_MS 1000
@@ -637,8 +638,12 @@ static int ar_send(SOCKET s, const char *buf, int len, int flags, const struct s
     ArPeer *p = ar_peer(s, a->sin_addr.s_addr, a->sin_port, 1);
     if (!p->first_tx || t - p->last_tx > 30000) { p->first_tx = t; p->direct_rx = 0; }
     p->last_tx = t;
-    int quiet = t - p->first_tx >= AR_WAIT_MS && (!p->direct_rx || t - p->direct_rx >= AR_QUIET_MS);
-    int asked = (p->relay_rx && t - p->relay_rx < AR_KEEP_MS) || (p->hint_rx && t - p->hint_rx < AR_KEEP_MS);
+    int direct = p->direct_rx && t - p->direct_rx < AR_QUIET_MS;
+    int quiet = t - p->first_tx >= AR_WAIT_MS && !direct;
+    /* (2026-12-02) only a HINT keeps this side on the relay while the player answers straight (it does not hear this side);
+     * its datagrams coming through the relay no longer do: two sides that both answer straight leave the relay at once
+     * (before, each kept the other there with its own relayed datagrams, for ever) */
+    int asked = p->hint_rx && t - p->hint_rx < AR_KEEP_MS;
     int want = quiet || asked;
     ArSock *k = ar_sock(s);
     int acked = k->ack && t - k->ack < AR_ACK_MS;
