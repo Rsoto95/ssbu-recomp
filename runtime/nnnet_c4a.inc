@@ -246,6 +246,7 @@ static SoObj *so_get(int fd, int *flags) {
     return o;
 }
 static void ar_forget(SOCKET s);                         /* (2026-12-01) the arena relay's notes of a closed socket */
+static int ar_recv(SOCKET s, char *b, int n, struct sockaddr_in *a);     /* (2026-12-01) the arena relay: a datagram received */
 static void so_put(SoObj *o) {
     int last;
     AcquireSRWLockExclusive(&g_so_lock);
