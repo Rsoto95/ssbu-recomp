@@ -904,6 +904,16 @@ def step_dlc(cx):
 def step_build(cx, P):
     """setup.py, its "[k/11] name ..." lines forwarded as step events with the ids of setup.py's steps."""
     a, st = cx.a, cx.st
+    work = os.path.join(BUILD, 'work')
+    if (not a.dry_run and not getattr(a, 'build_here', False) and os.path.isfile(os.path.join(work, 'ssbu_game_eh_o1.dll'))
+            and not os.path.isdir(os.path.join(work, 'obj_eh_o1'))):
+        # (2026-12-02) a game built on another PC and copied here (its build\work has the game DLL but neither the objects
+        # nor the lifted sources): setup.py would make the whole game again from the dump (hours: a friend's update "stuck
+        # at Compile"). Stopped here; Play SSBU.bat then installs the new game program alone (run.py runtime_only_update).
+        raise Stop('this game was built on another PC and copied here (build\\work has no obj_eh_o1): it cannot be compiled '
+                   'again here part by part, only made again from zero (hours)',
+                   'Open "Play SSBU.bat": it installs the new game program by itself and the game starts. To build the whole '
+                   'game on this PC anyway: python scripts\\install.py --build-here')
     if a.dry_run:
         done = {}
         try:
@@ -1094,6 +1104,8 @@ def parse(argv):
     ap.add_argument('--no-inline', action='store_true', help='a shorter game compile (about 45 %% less), a slower game (setup.py --no-inline)')
     ap.add_argument('--inline', action='store_true', help='back to the normal compile after --no-inline (the game objects are compiled '
                                                      'again once); with neither, the choice the game was compiled with is kept')
+    ap.add_argument('--build-here', action='store_true', help='build the game on this PC even when its build\\work was copied '
+                                                         'from another PC (no obj_eh_o1): everything from zero, hours')
     ap.add_argument('--rollback', action='store_true', help='not needed any more (online rollback runs on the normal build); ignored')
     ap.add_argument('--prepare-only', action='store_true', help='stop before the build (steps 1-7 only)')
     ap.add_argument('--runtime', help='prebuilt runtime package (zip or folder) to use instead of the one of the GitHub Release')
