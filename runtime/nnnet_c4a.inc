@@ -578,8 +578,9 @@ static int so_opener_now(SOCKET s, const struct sockaddr_in *a) {      /* 1 = th
  *     socket, and the receiver gives the game the address it sends that player to (the same public address).
  * SSBU_ARENA_RELAY=0: off. */
 int net_arena_relay_at(struct sockaddr_in *out);         /* net_relay.c: the relay once the lobby client found it */
-#define AR_WAIT_MS 6000        /* (2026-12-02) not 2000: joining an arena, the server asks both games to open the way ~4 s after
-                                  * the join (InitiateProbe); at 2 s two players 3 ms apart went to the relay and stayed there */
+#define AR_WAIT_MS 2500        /* (2026-12-02) 6000 for a while: with several players in an arena a joiner behind a random NAT
+                                  * (Siyei) ran out of time (2618-0502); a side that goes to the relay too early now leaves it as
+                                  * soon as the player answers straight (only a hint keeps it there) */
 #define AR_QUIET_MS 3000
 #define AR_KEEP_MS 5000
 #define AR_HINT_MS 1000
@@ -710,9 +711,18 @@ static int ar_recv(SOCKET s, char *b, int n, struct sockaddr_in *a) {
     if (!om_openers_for(a->sin_addr.s_addr)) return n;
     int is_hint = n == 8 && !memcmp(b, AR_HINT, 8);
     AcquireSRWLockExclusive(&g_ar_lock);
-    ArPeer *p = ar_peer(s, a->sin_addr.s_addr, a->sin_port, is_hint);
     int first = 0;
-    if (p) { if (is_hint) { first = !p->hint_rx || t - p->hint_rx > 30000; p->hint_rx = t; } else p->direct_rx = t; }
+    if (is_hint) {
+        /* (2026-12-02, Siyei: a NAT that gives every destination its own random port) a hint comes from another port than the
+         * one this game sends the player to: it counts for every address of that player (its IP) on this socket */
+        int any = 0;
+        for (int i = 0; i < AR_PEERS; i++)
+            if (g_ar[i].used && g_ar[i].s == s && g_ar[i].ip == a->sin_addr.s_addr) { if (!g_ar[i].hint_rx || t - g_ar[i].hint_rx > 30000) first = 1; g_ar[i].hint_rx = t; any = 1; }
+        if (!any) { ArPeer *p = ar_peer(s, a->sin_addr.s_addr, a->sin_port, 1); p->hint_rx = t; first = 1; }
+    } else {
+        ArPeer *p = ar_peer(s, a->sin_addr.s_addr, a->sin_port, 0);
+        if (p) p->direct_rx = t;
+    }
     ReleaseSRWLockExclusive(&g_ar_lock);
     if (first) ar_say("the player asks for the relay (its datagrams do not get here straight):", a->sin_addr.s_addr, a->sin_port);
     return is_hint ? -1 : n;
