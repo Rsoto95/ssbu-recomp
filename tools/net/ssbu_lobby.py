@@ -290,6 +290,8 @@ class Client:
         self.room_gid = 0         # (2026-11-22) the Battle Arena it was last seen in (a search with its key, its group), 0 = none
         self.room_seen = 0.0      # (when)
         self.room_tx = 0.0        # (when it was last sent the room's table)
+        self.rb_at = 0.0          # (2026-12-01) when it last sent a rollback message to one player, and to whom (its ip):
+        self.rb_to = 0            # it is fighting while these keep coming (/online.json)
         self.hall = None          # 1.9: the Hall it is in
         self.hall_to = None       # (the Client it challenged, and when)
         self.hall_to_at = 0.0
@@ -1353,6 +1355,8 @@ class Lobby(TourneyMixin):
             dst = struct.unpack_from(">I", p, 12)[0]
             if dst == 0 and c.part[1] == "public":
                 return
+            if dst:
+                c.rb_at, c.rb_to = now, dst
             if dst and c.part[1] == "public" and dst != c.rb_peer:
                 room = self.room_of(c)
                 if room is None or dst not in [m.ip for m in self.members(room)]:
@@ -2371,14 +2375,40 @@ class Lobby(TourneyMixin):
         self.arena_end(a, c if win == slot else other, "result", now)
 
 
+FIGHT_SEEN = 5.0      # s: a player sent a rollback message this recently: it is fighting
+
+
+def shown_name(c):
+    """the name a player is shown by: its ladder name when it is ranked"""
+    return c.ladder_why if c.ladder_id is not None and c.ladder_why else c.name
+
+
 def online_json(lobby, now):
     """(2026-12-01) /online.json: players online, the arenas where a host waits alone (code, host's name and rank, seconds
-    waited) and how many are being played. Names and codes only, never addresses (the code is what a player types)."""
+    waited) and how many are being played. Names and codes only, never addresses (the code is what a player types).
+    (owner: the page shows who is online and every arena) also "who": each player online (name, rank, state "fight" /
+    "arena" / "online", the opponent's name while fighting), and "arenas": every open arena with its players' names."""
     rows = lobby.open_arena_rows(now)
-    return json.dumps({"players": len(lobby.by_at), "rival_code": "RIVAL",
+    clients = list(lobby.by_at.values())
+    who = []
+    for c in clients:
+        fighting = c.rb_to and now - c.rb_at <= FIGHT_SEEN
+        opp = lobby.by_ip.get(c.rb_to) if fighting else None
+        in_arena = c.room_gid and now - c.room_seen <= ROOM_SCORE_FOR
+        who.append({"name": shown_name(c), "rank": lobby.rank_of(c), "state": "fight" if fighting else "arena" if in_arena else "online",
+                    "vs": shown_name(opp) if opp is not None else ""})
+    who.sort(key=lambda w: ({"fight": 0, "arena": 1}.get(w["state"], 2), -w["rank"], w["name"].lower()))
+    arenas = []
+    for r in rows:
+        names = [shown_name(x) for x in clients if x.room_gid == r["gid"] and now - x.room_seen <= ROOM_SCORE_FOR and x.at[0] != r["ip"]]
+        arenas.append({"code": r["code"], "host": r["host"], "rank": r["rank"], "members": r["members"], "most": r["most"],
+                       "waited": r["waited"], "players": [r["host"]] + names})
+    return json.dumps({"players": len(clients), "rival_code": "RIVAL",
                        "waiting": [{"code": r["code"], "host": r["host"], "rank": r["rank"], "waited": r["waited"], "most": r["most"]}
                                    for r in rows if r["members"] == 1],
-                       "playing": sum(1 for r in rows if r["members"] >= 2)})
+                       "playing": sum(1 for r in rows if r["members"] >= 2),
+                       "fighting": sum(1 for w in who if w["state"] == "fight"),
+                       "arenas": arenas, "who": who})
 
 
 def status_json(lobby, started, now):
@@ -2474,6 +2504,12 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .how { margin-top: 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: color-mix(in srgb, var(--accent2) 14%, var(--card));
        border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--line)); border-radius: 12px; padding: 10px 14px; font-size: 14px; }
 .how .rival { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 800; letter-spacing: 3px; color: var(--accent); }
+.wait.full { opacity: .92; } .wait .ppl { display: block; color: var(--fg); font-size: 13px; margin-top: 2px; }
+.who { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.who .p { display: flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px 3px 4px; font-size: 13.5px; }
+.who .p small { color: var(--muted); font-size: 12px; }
+.who .p.fight { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.who .p.fight small { color: var(--accent); font-weight: 700; }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--win); margin-right: 6px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--win) 25%, transparent); }
 .lang { position: absolute; top: 12px; right: 16px; display: flex; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; overflow: hidden; }
 .lang button { border: 0; border-radius: 0; background: transparent; color: #fff; padding: 3px 11px; font-size: 13px; font-weight: 700; opacity: .75; }
@@ -2484,6 +2520,7 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 <h2 data-i="live"></h2>
 <p class="rd" id="livec"></p>
 <div class="live" id="live"></div>
+<div class="who" id="who"></div>
 <div class="how"><span data-i="rivalHow"></span><span class="rival">RIVAL</span></div>
 <div class="podium" id="podium"></div>
 <h2 data-i="table"></h2>
@@ -2508,6 +2545,9 @@ const TX = {
     live: "Ahora en línea", rivalHow: "Para jugar con quien espera: en el juego <b>Online &gt; Battle Arenas &gt; buscar por Arena ID</b> y escribe",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " en línea · " + w + " esperando rival · " + g + " arena" + (g === 1 ? "" : "s") + " jugando",
     waiting: "esperando", noWait: "Nadie espera ahora. Crea una arena en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
+    noArena: "No hay arenas abiertas ahora. Crea una en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
+    inArena: "jugando", full: "llena", open: "abierta", fight: "peleando", vs: "vs", stArena: "en una arena", stOnline: "en línea",
+    liveCount2: (p, a, f) => "<span class=dot></span>" + p + " en línea · " + a + " arena" + (a === 1 ? "" : "s") + " abierta" + (a === 1 ? "" : "s") + " · " + f + " peleando ahora",
     title: "Ranking SSBU", table: "Tabla", latest: "Últimos games", ranks: "Rangos", rules: "Reglas", sets: "Últimos sets de la cola",
     how: "&#128214; Cómo funciona", fair: "&#129309; Juego limpio",
     howList: "<li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>" +
@@ -2538,6 +2578,9 @@ const TX = {
     live: "Online now", rivalHow: "To play whoever is waiting: in the game <b>Online &gt; Battle Arenas &gt; search by Arena ID</b> and type",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " online · " + w + " waiting for a rival · " + g + " arena" + (g === 1 ? "" : "s") + " being played",
     waiting: "waiting", noWait: "Nobody is waiting now. Create an arena in the game: everyone online sees your name and rank.",
+    noArena: "No arenas open now. Create one in the game: everyone online sees your name and rank.",
+    inArena: "playing", full: "full", open: "open", fight: "fighting", vs: "vs", stArena: "in an arena", stOnline: "online",
+    liveCount2: (p, a, f) => "<span class=dot></span>" + p + " online · " + a + " open arena" + (a === 1 ? "" : "s") + " · " + f + " fighting now",
     title: "SSBU Ranking", table: "Table", latest: "Latest games", ranks: "Ranks", rules: "Rules", sets: "Latest queue sets",
     how: "&#128214; How it works", fair: "&#129309; Fair play",
     howList: "<li><b>Every online 1-on-1 game counts</b>: Battle Arenas, Smash online, the ladder queue and tournaments. Nothing to turn on: just play.</li>" +
@@ -2687,13 +2730,20 @@ async function admin() {
 async function live() {
   try {
     const o = await (await fetch("online.json")).json();
-    const w = o.waiting || [];
-    document.getElementById("livec").innerHTML = T.liveCount(o.players, w.length, o.playing);
-    document.getElementById("live").innerHTML = w.map(a => {
+    // (a lobby before "arenas": the waiting ones only)
+    const all = o.arenas || (o.waiting || []).map(a => Object.assign({members: 1, players: [a.host]}, a));
+    const who = o.who || [];
+    document.getElementById("livec").innerHTML = T.liveCount2(o.players, all.length, o.fighting != null ? o.fighting : 2 * (o.playing || 0));
+    document.getElementById("live").innerHTML = all.map(a => {
       const m = Math.floor(a.waited / 60), sec = String(a.waited % 60).padStart(2, "0");
-      return "<div class=wait style='--rc:" + (rankColor(a.rank) || "var(--line)") + "'>" + emblem(a.rank >= 2 ? a.rank : 1, 40) + "<div><b>" + esc(a.host) +
-        "</b><span>" + esc(a.rank >= 2 ? rankName(a.rank) : T.unranked) + " · " + T.waiting + " " + m + ":" + sec + " · Arena ID <span class=code>" + esc(a.code || "-") + "</span></span></div></div>";
-    }).join("") || "<div class=empty>" + T.noWait + "</div>";
+      const alone = a.members <= 1, st = alone ? T.waiting + " " + m + ":" + sec : a.members + "/" + a.most + " " + T.inArena;
+      const ppl = (a.players || []).length > 1 ? "<span class=ppl>" + a.players.map(esc).join(" · ") + "</span>" : "";
+      return "<div class='wait" + (alone ? "" : " full") + "' style='--rc:" + (rankColor(a.rank) || "var(--line)") + "'>" + emblem(a.rank >= 2 ? a.rank : 1, 40) + "<div><b>" + esc(a.host) +
+        "</b><span>" + esc(a.rank >= 2 ? rankName(a.rank) : T.unranked) + " · " + st + " · Arena ID <span class=code>" + esc(a.code || "-") + "</span></span>" + ppl + "</div></div>";
+    }).join("") || "<div class=empty>" + T.noArena + "</div>";
+    document.getElementById("who").innerHTML = who.map(p =>
+      "<span class='p " + p.state + "'>" + emblem(p.rank >= 2 ? p.rank : 1, 24) + "<b>" + esc(p.name) + "</b><small>" +
+      (p.state === "fight" ? T.fight + (p.vs ? " " + T.vs + " " + esc(p.vs) : "") : p.state === "arena" ? T.stArena : T.stOnline) + "</small></span>").join("");
   } catch (e) {}
 }
 live(); setInterval(live, 15000);
