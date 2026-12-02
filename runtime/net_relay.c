@@ -1360,6 +1360,13 @@ static void relay_tick(uint64_t t) {                    /* (client thread, joine
     int want_ping = mp && !net_rb_direct() && (t - (uint64_t)g_rbd_last_tx < 2000 || (!sending && t - ping_pair_at < 60000));
     if (want_ping && (!pinging || t - last_ping >= 1000)) { uint8_t p[12]; hdr(p, T_RLY_PING); s64(p + 4, t); last_ping = t; tx(p, sizeof p, &g_relay); }
     pinging = want_ping;
+    /* (2026-12-02, Lenzzz vs Hitboy at ~250 ms through Queretaro, the relay never used) the NAT message of the pairing went
+     * out before the relay's first answer: the opponent was told "no round trip to the relay" and neither game chose it.
+     * Now it is told again once this game knows its round trip, and every 5 s while the direct path does not answer */
+    static uint32_t told_mp; static uint64_t told_at; static int told_rr;
+    if (want_ping && relay_rtt() >= 0 && (told_mp != mp || told_rr < 0 || t - told_at >= 5000)) {
+        nat_tell(mp); told_mp = mp; told_at = t; told_rr = relay_rtt();
+    } else if (told_mp != mp) { told_mp = mp; told_rr = -1; told_at = t; }
     int use = mp && !net_rb_direct() && relay_better() && t - (uint64_t)g_rbd_last_tx < 2000;
     if (use != (int)g_relay_used) {
         InterlockedExchange(&g_relay_used, use);
@@ -1371,20 +1378,23 @@ static void relay_tick(uint64_t t) {                    /* (client thread, joine
         last_reg = t; tx(p, sizeof p, &g_relay);
     }
 }
-static int relay_send(uint32_t dst, const void *msg, int n) {  /* 1 = sent through the relay */
+static volatile LONG64 g_relay_data_rx_ms;             /* (2026-12-02) when the opponent's last message came through the relay */
+static int relay_send(uint32_t dst, const void *msg, int n) {  /* 1 = sent through the relay AND the opponent is there */
     if (!g_relay_used || !g_relay.sin_port || dst != g_rb_match_peer || n > 1400) return 0;
     uint8_t b[1500];
     hdr(b, T_RLY_DATA); s32(b + 4, ntohl(g_lobby.sin_addr.s_addr)); s32(b + 8, g_ip); s32(b + 12, dst);
     memcpy(b + 16, msg, (size_t)n);
     tx(b, 16 + n, &g_relay); InterlockedIncrement64(&g_relay_tx);
-    return 1;
+    /* (2026-12-02) only once the opponent's messages come through the relay too (it registered there): until then the lobby
+     * carries every message as well. Before, a game that chose the relay alone sent 29 of 30 messages where nobody took them */
+    return g_relay_data_rx_ms && ms_now() - (uint64_t)g_relay_data_rx_ms < 1500;
 }
 static void relay_rx(const uint8_t *b, int n) {         /* (client thread) a datagram of the relay */
     if (b[3] == T_RLY_PONG && n >= 12) { uint64_t t = ms_now(), sent = g64(b + 4); if (sent <= t) { InterlockedExchange(&g_relay_rtt_ms, (LONG)(t - sent)); InterlockedExchange64(&g_relay_last_pong, (LONG64)t); } return; }
     if (b[3] != T_RLY_DATA || n <= 16 || !g_joined) return;
     uint32_t from = g32(b + 8), to = g32(b + 12);
     if (to != g_ip || !from || from != g_rb_match_peer) return;
-    InterlockedIncrement64(&g_relay_rx);
+    InterlockedIncrement64(&g_relay_rx); InterlockedExchange64(&g_relay_data_rx_ms, (LONG64)ms_now());
     g_rb_peer = from;
     rbn_rx_one(b + 16, n - 16);
 }
