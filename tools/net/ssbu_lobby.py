@@ -290,6 +290,8 @@ class Client:
         self.room_gid = 0         # (2026-11-22) the Battle Arena it was last seen in (a search with its key, its group), 0 = none
         self.room_seen = 0.0      # (when)
         self.room_tx = 0.0        # (when it was last sent the room's table)
+        self.rb_at = 0.0          # (2026-12-01) when it last sent a rollback message to one player, and to whom (its ip):
+        self.rb_to = 0            # it is fighting while these keep coming (/online.json)
         self.hall = None          # 1.9: the Hall it is in
         self.hall_to = None       # (the Client it challenged, and when)
         self.hall_to_at = 0.0
@@ -1358,6 +1360,8 @@ class Lobby(TourneyMixin):
                 if room is None or dst not in [m.ip for m in self.members(room)]:
                     self.stats["dropped"] += 1
                     return
+            if dst and dst in self.by_ip:
+                c.rb_at, c.rb_to = now, dst      # (fighting: only messages that reach its opponent; a game keeps sending after a fight)
             out = hdr(RB) + struct.pack(">I", c.ip) + p[16:]
             for x in list(self.by_at.values()):
                 if x is not c and x.part == c.part and (dst == 0 or x.ip == dst):
@@ -1674,7 +1678,17 @@ class Lobby(TourneyMixin):
         # (2026-12-01) flags: bit 0 = c itself, bits 1..5 = the player's rank (ladder.py codes; an older game reads bit 0 only)
         body = b"".join(self.score_name(x) + struct.pack(">HHB", min(w, 65535), min(l, 65535), (1 if x is c else 0) | (self.rank_of(x) & 31) << 1)
                         for x, w, l in order)
+        # (2026-12-01) then "RT" + a rating u16 per row (0: no rank yet: no account, or still in placement); an older game
+        # stops reading after the rows
+        body += b"RT" + b"".join(struct.pack(">H", self.rating_of(x)) for x, w, l in order)
         self.send(hdr(ROOM_SCORE) + struct.pack(">IB", gid & 0xFFFFFFFF, len(order)) + body, c.at)
+
+    def rating_of(self, c):
+        """(2026-12-01) c's rating for the arena's table, 0 while it has no rank (no account, placement)"""
+        if self.rank_of(c) < 2:
+            return 0
+        row = self.ladder.player(c.ladder_id)
+        return max(0, min(65535, int(round(row[1])))) if row else 0
 
     def score_send(self, a, b, now, touch=False):
         """SCORE to both fighters a and b (b may be None: a alone is told nothing)"""
@@ -2361,14 +2375,40 @@ class Lobby(TourneyMixin):
         self.arena_end(a, c if win == slot else other, "result", now)
 
 
+FIGHT_SEEN = 5.0      # s: a player sent a rollback message this recently: it is fighting
+
+
+def shown_name(c):
+    """the name a player is shown by: its ladder name when it is ranked"""
+    return c.ladder_why if c.ladder_id is not None and c.ladder_why else c.name
+
+
 def online_json(lobby, now):
     """(2026-12-01) /online.json: players online, the arenas where a host waits alone (code, host's name and rank, seconds
-    waited) and how many are being played. Names and codes only, never addresses (the code is what a player types)."""
+    waited) and how many are being played. Names and codes only, never addresses (the code is what a player types).
+    (owner: the page shows who is online and every arena) also "who": each player online (name, rank, state "fight" /
+    "arena" / "online", the opponent's name while fighting), and "arenas": every open arena with its players' names."""
     rows = lobby.open_arena_rows(now)
-    return json.dumps({"players": len(lobby.by_at), "rival_code": "RIVAL",
+    clients = list(lobby.by_at.values())
+    who = []
+    for c in clients:
+        fighting = c.rb_to and now - c.rb_at <= FIGHT_SEEN
+        opp = lobby.by_ip.get(c.rb_to) if fighting else None
+        in_arena = c.room_gid and now - c.room_seen <= ROOM_SCORE_FOR
+        who.append({"name": shown_name(c), "rank": lobby.rank_of(c), "state": "fight" if fighting else "arena" if in_arena else "online",
+                    "vs": shown_name(opp) if opp is not None else ""})
+    who.sort(key=lambda w: ({"fight": 0, "arena": 1}.get(w["state"], 2), -w["rank"], w["name"].lower()))
+    arenas = []
+    for r in rows:
+        names = [shown_name(x) for x in clients if x.room_gid == r["gid"] and now - x.room_seen <= ROOM_SCORE_FOR and x.at[0] != r["ip"]]
+        arenas.append({"code": r["code"], "host": r["host"], "rank": r["rank"], "members": r["members"], "most": r["most"],
+                       "waited": r["waited"], "players": [r["host"]] + names})
+    return json.dumps({"players": len(clients), "rival_code": "RIVAL",
                        "waiting": [{"code": r["code"], "host": r["host"], "rank": r["rank"], "waited": r["waited"], "most": r["most"]}
                                    for r in rows if r["members"] == 1],
-                       "playing": sum(1 for r in rows if r["members"] >= 2)})
+                       "playing": sum(1 for r in rows if r["members"] >= 2),
+                       "fighting": sum(1 for w in who if w["state"] == "fight"),
+                       "arenas": arenas, "who": who})
 
 
 def status_json(lobby, started, now):
@@ -2464,6 +2504,12 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .how { margin-top: 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: color-mix(in srgb, var(--accent2) 14%, var(--card));
        border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--line)); border-radius: 12px; padding: 10px 14px; font-size: 14px; }
 .how .rival { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 800; letter-spacing: 3px; color: var(--accent); }
+.wait.full { opacity: .92; } .wait .ppl { display: block; color: var(--fg); font-size: 13px; margin-top: 2px; }
+.who { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.who .p { display: flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px 3px 4px; font-size: 13.5px; }
+.who .p small { color: var(--muted); font-size: 12px; }
+.who .p.fight { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.who .p.fight small { color: var(--accent); font-weight: 700; }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--win); margin-right: 6px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--win) 25%, transparent); }
 .lang { position: absolute; top: 12px; right: 16px; display: flex; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; overflow: hidden; }
 .lang button { border: 0; border-radius: 0; background: transparent; color: #fff; padding: 3px 11px; font-size: 13px; font-weight: 700; opacity: .75; }
@@ -2474,6 +2520,7 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 <h2 data-i="live"></h2>
 <p class="rd" id="livec"></p>
 <div class="live" id="live"></div>
+<div class="who" id="who"></div>
 <div class="how"><span data-i="rivalHow"></span><span class="rival">RIVAL</span></div>
 <div class="podium" id="podium"></div>
 <h2 data-i="table"></h2>
@@ -2498,13 +2545,19 @@ const TX = {
     live: "Ahora en línea", rivalHow: "Para jugar con quien espera: en el juego <b>Online &gt; Battle Arenas &gt; buscar por Arena ID</b> y escribe",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " en línea · " + w + " esperando rival · " + g + " arena" + (g === 1 ? "" : "s") + " jugando",
     waiting: "esperando", noWait: "Nadie espera ahora. Crea una arena en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
+    noArena: "No hay arenas abiertas ahora. Crea una en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
+    inArena: "jugando", full: "llena", open: "abierta", fight: "peleando", vs: "vs", stArena: "en una arena", stOnline: "en línea",
+    liveCount2: (p, a, f) => "<span class=dot></span>" + p + " en línea · " + a + " arena" + (a === 1 ? "" : "s") + " abierta" + (a === 1 ? "" : "s") + " · " + f + " peleando ahora",
     title: "Ranking SSBU", table: "Tabla", latest: "Últimos games", ranks: "Rangos", rules: "Reglas", sets: "Últimos sets de la cola",
     how: "&#128214; Cómo funciona", fair: "&#129309; Juego limpio",
     howList: "<li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>" +
       "<li>Tu rango es <b>tu PC</b>. Si reinstalas el juego o cambias de nombre, conservas tu rango.</li>" +
       "<li>Primero juegas <b>10 games de clasificación</b> (\\"Sin rango 4/10\\"); después aparece tu rango.</li>" +
       "<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>" +
-      "<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>",
+      "<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>" +
+      "<li>Si pierdes contra alguien <b>300 puntos o más por debajo</b> de ti, pierdes como máximo <b>12 puntos</b>: jugar con rangos más bajos no da miedo.</li>" +
+      "<li><b>Platino o más:</b> después de <b>3 días sin jugar</b> pierdes <b>15 puntos por día</b>, hasta el inicio de Oro I.</li>",
+
     fairList: "<li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>" +
       "<li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>" +
       "<li>Un game ganado sin perder un stock y demasiado rápido queda en <b>revisión</b> (alguien se dejó ganar).</li>" +
@@ -2516,7 +2569,8 @@ const TX = {
     under: n => "menos de " + n, orMore: n => n + " o más", top: "el #1 de la temporada (Diamante o más)", locale: "es",
     metals: ["Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante"], master: "Maestro", grand: "Gran Maestro", legend: "Leyenda", unranked: "Sin rango",
     why: ["", "misma red: no suma", "límite del día contra este rival", "en revisión", "no contó (los dos juegos no coincidieron)", "empate",
-          "rival sin cuenta", "el rival se salió", "te saliste", "vale menos (muchos games seguidos contra este rival)", "anulado"],
+          "rival sin cuenta", "el rival se salió", "te saliste", "vale menos (muchos games seguidos contra este rival)", "anulado",
+          "vale la mitad (el rival aún está en clasificación)"],
     st: {ok: "", left: "", draw: "empate", disputed: "no contó", unrated: "no suma", review: "en revisión", void: "anulado"},
     done: "Hecho.", adminKey: "La clave de admin del servidor. No se envía: el navegador solo firma una prueba.", enter: "Entrar",
     reviewT: "Games en revisión y que no sumaron", game: "Game", state: "Estado", count: "Contar", reject: "Rechazar", nothing: "Nada pendiente.",
@@ -2527,13 +2581,19 @@ const TX = {
     live: "Online now", rivalHow: "To play whoever is waiting: in the game <b>Online &gt; Battle Arenas &gt; search by Arena ID</b> and type",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " online · " + w + " waiting for a rival · " + g + " arena" + (g === 1 ? "" : "s") + " being played",
     waiting: "waiting", noWait: "Nobody is waiting now. Create an arena in the game: everyone online sees your name and rank.",
+    noArena: "No arenas open now. Create one in the game: everyone online sees your name and rank.",
+    inArena: "playing", full: "full", open: "open", fight: "fighting", vs: "vs", stArena: "in an arena", stOnline: "online",
+    liveCount2: (p, a, f) => "<span class=dot></span>" + p + " online · " + a + " open arena" + (a === 1 ? "" : "s") + " · " + f + " fighting now",
     title: "SSBU Ranking", table: "Table", latest: "Latest games", ranks: "Ranks", rules: "Rules", sets: "Latest queue sets",
     how: "&#128214; How it works", fair: "&#129309; Fair play",
     howList: "<li><b>Every online 1-on-1 game counts</b>: Battle Arenas, Smash online, the ladder queue and tournaments. Nothing to turn on: just play.</li>" +
       "<li>Your rank belongs to <b>your PC</b>. A reinstalled game or a new name keeps it.</li>" +
       "<li>You first play <b>10 placement games</b> (\\"Unranked 4/10\\"); then your rank shows.</li>" +
       "<li>Winning raises your rating and losing lowers it. Beating a stronger player gives more points.</li>" +
-      "<li>You drop a division only a little under its line: one bad game does not drop you.</li>",
+      "<li>You drop a division only a little under its line: one bad game does not drop you.</li>" +
+      "<li>Losing to someone <b>300 points or more below</b> you costs at most <b>12 points</b>: playing lower ranks is safe.</li>" +
+      "<li><b>Platinum and above:</b> after <b>3 days without playing</b> you lose <b>15 points a day</b>, down to the start of Gold I.</li>",
+
     fairList: "<li>After <b>10 games in a row against the same person</b> in a day, each game is worth a little less. Play several people to climb faster.</li>" +
       "<li>Two players in <b>the same house / the same network</b> earn nothing from each other.</li>" +
       "<li>A game won without losing a stock and too fast waits for <b>review</b> (someone let the other win).</li>" +
@@ -2545,7 +2605,8 @@ const TX = {
     under: n => "under " + n, orMore: n => n + " or more", top: "the season's #1 (Diamond or above)", locale: "en",
     metals: ["Iron", "Bronze", "Silver", "Gold", "Platinum", "Diamond"], master: "Master", grand: "Grandmaster", legend: "Legend", unranked: "Unranked",
     why: ["", "same network: no points", "the day's limit against this opponent", "under review", "not counted (the two games did not agree)", "draw",
-          "opponent has no account", "the opponent left", "you left", "worth less (many games in a row against this opponent)", "voided"],
+          "opponent has no account", "the opponent left", "you left", "worth less (many games in a row against this opponent)", "voided",
+          "worth half (the opponent is still in placement)"],
     st: {ok: "", left: "", draw: "draw", disputed: "not counted", unrated: "no points", review: "under review", void: "voided"},
     done: "Done.", adminKey: "The server's admin key. It is not sent: the browser only signs a proof.", enter: "Log in",
     reviewT: "Games under review and games that did not count", game: "Game", state: "State", count: "Count", reject: "Reject", nothing: "Nothing pending.",
@@ -2572,14 +2633,16 @@ function rankName(c) {
   if (c >= 2 && c <= 19) { const i = c - 2; return T.metals[Math.floor(i / 3)] + " " + ["III", "II", "I"][i % 3]; }
   return "";
 }
+const RANKPICS = true;
 function rankFile(c) {
+  if (c === 1) return "unranked";
   if (c === 22) return "legend"; if (c === 21) return "grandmaster"; if (c === 20) return "master";
   if (c >= 2 && c <= 19) { const i = c - 2; return METAL[Math.floor(i / 3)][1] + "-" + ["iii", "ii", "i"][i % 3]; }
   return "";
 }
 function emblem(c, s) {
   s = s || 22;
-  if (c === 1) {
+  if (c === 1 && !RANKPICS) {          // (2026-12-01) placement / no rank: unranked.png; the dashed outline only without pictures
     return "<svg class=em width=" + s + " height=" + s + " viewBox='0 0 24 24'><path d='M3 2 H21 V12 Q21 19 12 23 Q3 19 3 12 Z' fill='none' stroke='#8a8a85' stroke-width='1.6' stroke-dasharray='2 1.6'/>" +
       "<text x='12' y='15.5' text-anchor='middle' font-size='9' font-weight='700' fill='#8a8a85'>?</text></svg>";
   }
@@ -2675,13 +2738,20 @@ async function admin() {
 async function live() {
   try {
     const o = await (await fetch("online.json")).json();
-    const w = o.waiting || [];
-    document.getElementById("livec").innerHTML = T.liveCount(o.players, w.length, o.playing);
-    document.getElementById("live").innerHTML = w.map(a => {
+    // (a lobby before "arenas": the waiting ones only)
+    const all = o.arenas || (o.waiting || []).map(a => Object.assign({members: 1, players: [a.host]}, a));
+    const who = o.who || [];
+    document.getElementById("livec").innerHTML = T.liveCount2(o.players, all.length, o.fighting != null ? o.fighting : 2 * (o.playing || 0));
+    document.getElementById("live").innerHTML = all.map(a => {
       const m = Math.floor(a.waited / 60), sec = String(a.waited % 60).padStart(2, "0");
-      return "<div class=wait style='--rc:" + (rankColor(a.rank) || "var(--line)") + "'>" + emblem(a.rank >= 2 ? a.rank : 1, 40) + "<div><b>" + esc(a.host) +
-        "</b><span>" + esc(a.rank >= 2 ? rankName(a.rank) : T.unranked) + " · " + T.waiting + " " + m + ":" + sec + " · Arena ID <span class=code>" + esc(a.code || "-") + "</span></span></div></div>";
-    }).join("") || "<div class=empty>" + T.noWait + "</div>";
+      const alone = a.members <= 1, st = alone ? T.waiting + " " + m + ":" + sec : a.members + "/" + a.most + " " + T.inArena;
+      const ppl = (a.players || []).length > 1 ? "<span class=ppl>" + a.players.map(esc).join(" · ") + "</span>" : "";
+      return "<div class='wait" + (alone ? "" : " full") + "' style='--rc:" + (rankColor(a.rank) || "var(--line)") + "'>" + emblem(a.rank >= 2 ? a.rank : 1, 40) + "<div><b>" + esc(a.host) +
+        "</b><span>" + esc(a.rank >= 2 ? rankName(a.rank) : T.unranked) + " · " + st + " · Arena ID <span class=code>" + esc(a.code || "-") + "</span></span>" + ppl + "</div></div>";
+    }).join("") || "<div class=empty>" + T.noArena + "</div>";
+    document.getElementById("who").innerHTML = who.map(p =>
+      "<span class='p " + p.state + "'>" + emblem(p.rank >= 2 ? p.rank : 1, 24) + "<b>" + esc(p.name) + "</b><small>" +
+      (p.state === "fight" ? T.fight + (p.vs ? " " + T.vs + " " + esc(p.vs) : "") : p.state === "arena" ? T.stArena : T.stOnline) + "</small></span>").join("");
   } catch (e) {}
 }
 live(); setInterval(live, 15000);
@@ -3162,7 +3232,7 @@ LADDER_PAGE = LADDER_PAGE.replace("/*SHA_JS*/", TOURNEY_PAGE[TOURNEY_PAGE.index(
 # (2026-12-01) the rank emblems of /ladder: media/ranks/<name>.png of the repository (deploy_lobby.sh installs them in
 # /opt/ssbu-lobby/ranks), the same pictures the game's F1 menu draws (tools/make_rank_badges.py). Read once, kept.
 RANK_PICTURES = frozenset(["%s-%s" % (m, d) for m in ("iron", "bronze", "silver", "gold", "platinum", "diamond") for d in ("iii", "ii", "i")] +
-                          ["master", "grandmaster", "legend"])
+                          ["master", "grandmaster", "legend", "unranked"])
 _rank_png = {}
 
 
@@ -3468,6 +3538,7 @@ def main():
         srv = start_status_server(lobby, o.status_bind, o.status_port, started)
         lobby.say("status endpoint on http://%s:%d/status%s" % (srv.server_address[:2] + (" (ladder: /ladder)" if ladder is not None else "",)))
     last_sweep = last_stats = time.monotonic()
+    last_decay = last_sweep - 3600.0            # (2026-12-03) ladder.py decay (rule 1): at the start, then every hour
     while True:
         r, _, _ = select.select([sock], [], [], 0.2)
         now = time.monotonic()
@@ -3484,6 +3555,13 @@ def main():
         if now - last_sweep >= 1.0:
             last_sweep = now
             lobby.sweep(now)
+        if lobby.ladder is not None and now - last_decay >= 3600.0:
+            last_decay = now
+            try:
+                for name, lost, was, code in lobby.ladder.decay():
+                    lobby.say("ranked: %s lost %d points for inactivity (%s -> %s)" % (name, round(lost), ladder_mod.rank_name(was), ladder_mod.rank_name(code)))
+            except Exception as e:  # never stops the lobby
+                lobby.say("ranked: decay failed: %r" % (e,))
         if o.stats and now - last_stats >= o.stats:
             last_stats = now
             if lobby.by_at:

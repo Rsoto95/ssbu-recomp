@@ -15,7 +15,7 @@ from PIL import Image
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAMES = ["%s-%s" % (m, d) for m in ("iron", "bronze", "silver", "gold", "platinum", "diamond") for d in ("iii", "ii", "i")] + \
-        ["master", "grandmaster", "legend"]
+        ["master", "grandmaster", "legend", "unranked"]      # (unranked: placement, no rank yet; RANK_BADGE_UNRANKED)
 SIZES = (128, 64, 32)
 
 
@@ -47,6 +47,7 @@ def main():
                 " * tools/net/ladder.py), each at %s px, RGBA8, one raw deflate stream (menu.cpp). */\n" % ", ".join(map(str, SIZES)))
         f.write("#define RANK_BADGE_COUNT %d\n" % len(NAMES))
         f.write("#define RANK_BADGE_MIPS %d\n" % len(SIZES))
+        f.write("#define RANK_BADGE_UNRANKED %d   /* (2026-12-01) the picture of placement / no rank yet */\n" % NAMES.index("unranked"))
         f.write("static const int k_rank_badge_sizes[RANK_BADGE_MIPS] = {%s};\n" % ", ".join(map(str, SIZES)))
         f.write("#define RANK_BADGE_RAW %d\n" % len(raw))
         f.write("#define RANK_BADGE_Z %d\n" % len(z))

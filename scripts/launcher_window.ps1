@@ -726,6 +726,7 @@ function HexColor([string]$h) { return [System.Drawing.Color]::FromArgb([Convert
 function Get-EmblemImage([string]$file, [int]$px = 96) {      # the picture made small with a good filter (a PictureBox's own zoom is rough)
     $bm = New-Object System.Drawing.Bitmap((S $px), (S $px))
     $g = [System.Drawing.Graphics]::FromImage($bm); $g.InterpolationMode = 'HighQualityBicubic'; $g.SmoothingMode = 'AntiAlias'; $g.PixelOffsetMode = 'HighQuality'
+    if (-not $file) { $file = 'unranked' }    # (2026-12-01) placement / no rank yet: its picture (a grey shield with "?")
     $path = Join-Path $repo "media\ranks\$file.png"
     if ($file -and (Test-Path -LiteralPath $path)) {
         try { $src = [System.Drawing.Image]::FromFile($path); $g.DrawImage($src, 0, 0, (S $px), (S $px)); $src.Dispose() } catch {}

@@ -162,9 +162,33 @@ def main():
     check("/online.json: players, the waiting arena, the played ones, the RIVAL code",
           doc["players"] == 2 and [w["code"] for w in doc["waiting"]] == ["ABCDE"] and doc["playing"] == 1 and doc["rival_code"] == "RIVAL", doc)
     check("/online.json: no addresses", "10.0." not in json.dumps(doc))
+    check("/online.json: every open arena, the played one with its member count", sorted((a["code"], a["members"]) for a in doc["arenas"]) == [("ABCDE", 1), ("FGHJK", 2)], doc["arenas"])
+    lob.by_ip[host.ip], lob.by_ip[other.ip] = host, other
+    other.room_gid, other.room_seen = 7, now
+    host.room_seen = now
+    other.rb_at, other.rb_to = now, host.ip
+    doc = json.loads(L.online_json(lob, now))
+    who = {w["name"]: w for w in doc["who"]}
+    check("/online.json: who is fighting whom, who is in an arena", who["Zed"]["state"] == "fight" and who["Zed"]["vs"] == "Alice"
+          and who["Alice"]["state"] == "arena" and doc["fighting"] == 1, doc["who"])
+    check("/online.json: an arena lists its players (host first)", [a["players"] for a in doc["arenas"] if a["code"] == "ABCDE"] == [["Alice", "Zed"]], doc["arenas"])
+    check("/online.json: a fight is over after a few quiet seconds", json.loads(L.online_json(lob, now + L.FIGHT_SEEN + 1))["fighting"] == 0)
+    other.room_gid, other.rb_to = 0, 0
+    host.room_gid = 0
     lob.packet(info(7, 0, 1, 4, "ABCDE", "10.0.1.2", 40), ("127.0.0.1", 1), now)
     check("a closed arena leaves the list", 7 not in lob.open_arenas)
     check("an arena not heard of for a minute is dropped", parse_oa(lob.open_arenas_block(other, now + L.OPEN_ARENA_FOR + 1))[2] == 0)
+
+    # --- (2026-12-01) the arena's table: "RT" + a rating per row after the rows (0 without a rank)
+    sent = []
+    lob.send = lambda data, at: sent.append(data)
+    for x in (host, other):
+        x.room_gid, x.room_seen, x.room_tx = 7, now, 0
+    lob.room_score_send(host, now + 3)
+    body = sent[-1][4:] if sent else b""
+    n = body[4] if len(body) > 4 else -1
+    check("ROOM_SCORE: the rows, then RT and one rating per row (0: no rank)",
+          n == 2 and body[5 + 37 * n:5 + 37 * n + 2] == b"RT" and len(body) == 5 + 37 * n + 2 + 2 * n and body[-4:] == b"\0\0\0\0", body[-8:])
 
     print("find-a-rival test: %s" % ("all passed" if not fails else "%d FAILED" % fails))
     return 1 if fails else 0

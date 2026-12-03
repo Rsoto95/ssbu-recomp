@@ -921,6 +921,10 @@ static int hs_auto_delay(int dm, int dp, uint64_t waited_ms) {
      * direct paths are allowed (the arena's handshake may take 10 s; the second port answers within 1-3 s). */
     { int net_direct_allowed(void); uint64_t wait_direct = net_direct_allowed() ? 5000 : 2000;
       if (!g_loop && !rb_direct_now() && waited_ms < wait_direct) return -1; }
+    /* (2026-12-02, owner: a fight is direct or through the relay, never through the lobby) without a direct path the fight
+     * goes through the relay: the delay from its round trip, not from the pings that went through the lobby meanwhile */
+    { int net_relay_path_rtt_ms(void); int rr = net_relay_path_rtt_ms();
+      if (!g_loop && !rb_direct_now() && rr > 0) { mid = (long)rr * 1000; if (!n) n = 1; } }
     int a = delay_for_rtt(n ? mid : -1), measured = a;
     static char last_opp[64]; static int last_a;
     int kept = 0;
