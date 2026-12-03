@@ -2554,7 +2554,10 @@ const TX = {
       "<li>Tu rango es <b>tu PC</b>. Si reinstalas el juego o cambias de nombre, conservas tu rango.</li>" +
       "<li>Primero juegas <b>10 games de clasificación</b> (\\"Sin rango 4/10\\"); después aparece tu rango.</li>" +
       "<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>" +
-      "<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>",
+      "<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>" +
+      "<li>Si pierdes contra alguien <b>300 puntos o más por debajo</b> de ti, pierdes como máximo <b>12 puntos</b>: jugar con rangos más bajos no da miedo.</li>" +
+      "<li><b>Platino o más:</b> después de <b>3 días sin jugar</b> pierdes <b>15 puntos por día</b>, hasta el inicio de Oro I.</li>",
+
     fairList: "<li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>" +
       "<li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>" +
       "<li>Un game ganado sin perder un stock y demasiado rápido queda en <b>revisión</b> (alguien se dejó ganar).</li>" +
@@ -2587,7 +2590,10 @@ const TX = {
       "<li>Your rank belongs to <b>your PC</b>. A reinstalled game or a new name keeps it.</li>" +
       "<li>You first play <b>10 placement games</b> (\\"Unranked 4/10\\"); then your rank shows.</li>" +
       "<li>Winning raises your rating and losing lowers it. Beating a stronger player gives more points.</li>" +
-      "<li>You drop a division only a little under its line: one bad game does not drop you.</li>",
+      "<li>You drop a division only a little under its line: one bad game does not drop you.</li>" +
+      "<li>Losing to someone <b>300 points or more below</b> you costs at most <b>12 points</b>: playing lower ranks is safe.</li>" +
+      "<li><b>Platinum and above:</b> after <b>3 days without playing</b> you lose <b>15 points a day</b>, down to the start of Gold I.</li>",
+
     fairList: "<li>After <b>10 games in a row against the same person</b> in a day, each game is worth a little less. Play several people to climb faster.</li>" +
       "<li>Two players in <b>the same house / the same network</b> earn nothing from each other.</li>" +
       "<li>A game won without losing a stock and too fast waits for <b>review</b> (someone let the other win).</li>" +
@@ -3532,6 +3538,7 @@ def main():
         srv = start_status_server(lobby, o.status_bind, o.status_port, started)
         lobby.say("status endpoint on http://%s:%d/status%s" % (srv.server_address[:2] + (" (ladder: /ladder)" if ladder is not None else "",)))
     last_sweep = last_stats = time.monotonic()
+    last_decay = last_sweep - 3600.0            # (2026-12-03) ladder.py decay (rule 1): at the start, then every hour
     while True:
         r, _, _ = select.select([sock], [], [], 0.2)
         now = time.monotonic()
@@ -3548,6 +3555,13 @@ def main():
         if now - last_sweep >= 1.0:
             last_sweep = now
             lobby.sweep(now)
+        if lobby.ladder is not None and now - last_decay >= 3600.0:
+            last_decay = now
+            try:
+                for name, lost, was, code in lobby.ladder.decay():
+                    lobby.say("ranked: %s lost %d points for inactivity (%s -> %s)" % (name, round(lost), ladder_mod.rank_name(was), ladder_mod.rank_name(code)))
+            except Exception as e:  # never stops the lobby
+                lobby.say("ranked: decay failed: %r" % (e,))
         if o.stats and now - last_stats >= o.stats:
             last_stats = now
             if lobby.by_at:

@@ -79,9 +79,22 @@ WEEK = 7 * 24 * 3600.0
 COUNTED_STATES = ("ok", "left")   # games that moved the ratings
 
 
+# (2026-12-03, owner: "que los altos no holdeen puntos": a Platino who stops playing so a Bronce cannot take its points,
+# and the Bronces stay in Bronce because only Bronces play them) two rules (a third, an idle penalty shown in the table,
+# waits: the owner wants it easier to understand first):
+#  1. DECAY: a player of Platino or above that played no counted game for DECAY_GRACE days loses DECAY_PER_DAY points a
+#     day, down to DECAY_FLOOR (the start of Oro I) at most; points really lost (decay(), run by the lobby every hour).
+#  3. UPSET CAP: a placed player who loses to one UPSET_GAP or more points below loses UPSET_MAX_LOSS at most (rate()):
+#     playing the lower ranks is not feared any more, and they climb by beating the higher ones.
+DAY = 24 * 3600.0
+DECAY_FROM, DECAY_GRACE, DECAY_PER_DAY = 14, 3, 15.0     # (14: Platino III; owner 2026-12-03: 3 days of grace, 15 a day)
+DECAY_FLOOR = RANK_BASE + (DECAY_FROM - 1 - T_FIRST) * RANK_STEP     # 1600: Oro I's line
+UPSET_GAP, UPSET_MAX_LOSS = 300.0, 12.0
+
+
 # (2026-12-02, owner) the table's order is what it shows: the rank, then the points (it was rating - 2 * RD, Glicko's
 # conservative rating: a player with fewer games, so a wider RD, stood below one with fewer points and a lower rank)
-TABLE_ORDER = "rank DESC, rating DESC, name"
+# (2026-12-03: the order is Ladder.board(): the rank shown, then the effective points, then the name)
 
 
 # ---- Glicko-2
@@ -228,6 +241,7 @@ ADD_COLUMNS = (
     ("games", "r1", "REAL"), ("games", "r2", "REAL"), ("games", "d1", "REAL"), ("games", "d2", "REAL"),
     ("games", "w1", "REAL"), ("games", "w2", "REAL"), ("games", "why1", "INTEGER"), ("games", "why2", "INTEGER"),
     ("games", "flags", "INTEGER"), ("games", "stock", "INTEGER"),
+    ("players", "decayed", "INTEGER NOT NULL DEFAULT 0"),      # (2026-12-03) days of decay applied since the last game (rule 1)
 )
 
 
@@ -507,13 +521,50 @@ class Ladder:
         self.db.commit()
         return None
 
+    def decay(self):
+        """(2026-12-03, rule 1) a placed player of Platino or above (stored rank) idle more than DECAY_GRACE days loses
+        DECAY_PER_DAY points for each further day, down to DECAY_FLOOR at most; its rank follows. Idempotent (the days
+        already applied are kept in `decayed`); the lobby runs it every hour. Returns [(name, points lost, rank before,
+        rank after)]."""
+        now, out = self.now(), []
+        for pid, name, rating, code, played, done in self.db.execute(
+                "SELECT id, name, rating, rank, played, decayed FROM players WHERE banned = 0 AND rank >= ? AND rank <= ? AND played IS NOT NULL",
+                (DECAY_FROM, T_GRAN_MAESTRO)).fetchall():
+            due = int((now - played) // DAY) - DECAY_GRACE
+            if due <= done:
+                continue
+            lost = min((due - done) * DECAY_PER_DAY, max(0.0, rating - DECAY_FLOOR))
+            self.db.execute("UPDATE players SET rating = ?, decayed = ? WHERE id = ?", (rating - lost, due, pid))
+            if lost > 0:
+                out.append((name, lost, code, self.update_rank(pid)))
+        if out:
+            self.db.commit()
+        return out
+
+    def board(self, db=None):
+        """(2026-12-03) the table's order: the rank, then the points, then the name. Rows (id, name, rating, rd, wins,
+        losses, stored rank, played, rank shown, points shown): the last two are the stored rank and the rating for now (a
+        penalty shown for inactivity may change them later)."""
+        db = db or self.db
+        out = []
+        for pid, name, rating, rd, w, l, code, played in db.execute(
+                "SELECT id, name, rating, rd, wins, losses, rank, played FROM players WHERE banned = 0").fetchall():
+            out.append((pid, name, rating, rd, w, l, code, played, code, rating))
+        out.sort(key=lambda r: (-r[8], -r[9], r[1].lower()))
+        return out
+
+    @staticmethod
+    def board_leader(board):
+        """the id at the top of a board among the placed ones when it is Leyenda (shown at least Diamante), else None"""
+        top = next((r for r in board if r[8] >= T_FIRST), None)
+        return bytes(top[0]) if top is not None and top[8] >= VARIETY[1][0] else None
+
     def rank(self, pid):
         """pid's place in the table (1 = first), 0 = not ranked"""
-        row = self.db.execute("SELECT rank, rating FROM players WHERE id = ?", (pid,)).fetchone()
-        if row is None:
-            return 0
-        return 1 + self.db.execute("SELECT COUNT(*) FROM players WHERE banned = 0 AND (rank > ? OR (rank = ? AND rating > ?))",
-                                   (row[0], row[0], row[1])).fetchone()[0]
+        for i, r in enumerate(self.board()):
+            if bytes(r[0]) == bytes(pid):
+                return i + 1
+        return 0
 
     def player(self, pid):
         return self.db.execute("SELECT name, rating, rd, vol, wins, losses FROM players WHERE id = ?", (pid,)).fetchone()
@@ -547,15 +598,13 @@ class Ladder:
 
     def leader(self):
         """the account at the top of the table among the placed ones (Leyenda when it is at least Diamante)"""
-        row = self.db.execute("SELECT id, rank FROM players WHERE banned = 0 AND rank >= ? ORDER BY " + TABLE_ORDER + " LIMIT 1",
-                              (T_FIRST,)).fetchone()
-        return bytes(row[0]) if row is not None and row[1] >= VARIETY[1][0] else None
+        return self.board_leader(self.board())
 
     def standing(self, acc):
         """what the game shows of acc's rank: {"rank" (code, Leyenda included), "rating_rank" (what the rating alone is
         worth), "placed" (counted games this season), "beaten", "beaten_need" (distinct wins the next locked rank needs, 0
         none)}; None: no account"""
-        row = self.db.execute("SELECT rating, rank, banned FROM players WHERE id = ?", (acc,)).fetchone() if acc else None
+        row = self.db.execute("SELECT rating, rank, banned, rd, played FROM players WHERE id = ?", (acc,)).fetchone() if acc else None
         if row is None or row[2]:
             return None
         rating, code = row[0], row[1]
@@ -570,16 +619,17 @@ class Ladder:
 
     def rank_code(self, acc):
         """acc's rank code (Leyenda included), cheap: the stored rank (the lobby asks it for every name it shows)"""
-        row = self.db.execute("SELECT rank, banned FROM players WHERE id = ?", (acc,)).fetchone() if acc else None
+        row = self.db.execute("SELECT rank, banned, rating, rd, played FROM players WHERE id = ?", (acc,)).fetchone() if acc else None
         if row is None or row[1]:
             return T_NONE
-        if row[0] >= VARIETY[1][0]:
+        code = row[0]
+        if code >= VARIETY[1][0]:
             t = self.now()
             if getattr(self, "_lead_at", None) is None or t - self._lead_at > 5.0 or t < self._lead_at:
                 self._lead, self._lead_at = self.leader(), t
             if acc == self._lead:
                 return T_LEYENDA
-        return row[0]
+        return code
 
     # ---- results: one game, one rating period
     def report(self, pid, opp, r, ip=None):
@@ -736,6 +786,8 @@ class Ladder:
             nr, nrd, nv = glicko2(r0, rd0, v0, [(cur[o][0], cur[o][1], s)])
             w = pair_w * (PLACEMENT_OPP_WEIGHT if placed[x] and not placed[o] else 1.0)
             d = w * (nr - r0)
+            if d < 0 and placed[x] and cur[o][0] <= r0 - UPSET_GAP:
+                d = max(d, -UPSET_MAX_LOSS)              # (2026-12-03, rule 3) a loss to one far below costs little
             cap = PAIR_NET_CAP if placed[x] else PAIR_NET_CAP_PLACEMENT
             capped = False
             net = self.pair_history(x, o, gid)[1] if cap else 0.0
@@ -748,7 +800,7 @@ class Ladder:
             deltas[x], weights[x] = d, w
             why[x] = (WHY_OPP_LEFT if s else WHY_YOU_LEFT) if state == "left" else WHY_PAIR_CAP if capped else WHY_REDUCED if pair_w < 1.0 \
                 else WHY_PLACEMENT_OPP if w < 1.0 else WHY_COUNTED
-            self.db.execute("UPDATE players SET rating = ?, rd = ?, vol = ?, played = ?, wins = wins + ?, losses = losses + ? WHERE id = ?",
+            self.db.execute("UPDATE players SET rating = ?, rd = ?, vol = ?, played = ?, wins = wins + ?, losses = losses + ?, decayed = 0 WHERE id = ?",
                             (r0 + d, rd0 + w * (nrd - rd0), v0 + w * (nv - v0), now, int(s == 1.0), int(s == 0.0), x))
         self.db.execute("UPDATE games SET r1 = ?, r2 = ?, d1 = ?, d2 = ?, w1 = ?, w2 = ?, why1 = ?, why2 = ? WHERE id = ?",
                         (cur[a][0], cur[b][0], deltas[a], deltas[b], weights[a], weights[b], why[a], why[b], gid))
@@ -805,9 +857,9 @@ class Ladder:
         1500, the RD up to at least 200, placement again. Returns the new season's id."""
         old = self.season()
         lead = self.leader()
-        rows = self.db.execute("SELECT id, rating, rank FROM players WHERE banned = 0 ORDER BY " + TABLE_ORDER).fetchall()
         place = 0
-        for pid, rating, code in rows:
+        for r in self.board():
+            pid, rating, code = r[0], r[2], r[8]
             if code < T_FIRST:
                 continue
             place += 1
@@ -815,7 +867,7 @@ class Ladder:
                             (old, pid, T_LEYENDA if bytes(pid) == lead else code, rating, place))
         self.db.execute("UPDATE seasons SET ended = ? WHERE id = ?", (self.now(), old))
         cur = self.db.execute("INSERT INTO seasons (name, started) VALUES (?, ?)", (name, self.now()))
-        self.db.execute("UPDATE players SET rating = 1500 + (rating - 1500) / 2, rd = MAX(rd, 200), rank = ?", (T_PLACEMENT,))
+        self.db.execute("UPDATE players SET rating = 1500 + (rating - 1500) / 2, rd = MAX(rd, 200), rank = ?, decayed = 0", (T_PLACEMENT,))
         self.db.commit()
         return cur.lastrowid
 
@@ -899,15 +951,10 @@ class Ladder:
         db = sqlite3.connect(self.path)
         try:
             season = db.execute("SELECT id FROM seasons WHERE ended IS NULL ORDER BY id DESC").fetchone()[0]
-            rows = db.execute("SELECT id, name, rating, rd, wins, losses, rank, played FROM players WHERE banned = 0"
-                              " ORDER BY " + TABLE_ORDER).fetchall()
-            lead = None
-            for pid, _, _, _, _, _, code, _ in rows:
-                if code >= T_FIRST:
-                    lead = pid if code >= VARIETY[1][0] else None
-                    break
+            rows = self.board(db)
+            lead = self.board_leader(rows)
             out = []
-            for pid, name, rating, rd, w, l, code, played in rows:
+            for pid, name, rating, rd, w, l, _, played, code, eff in rows:
                 placed = db.execute("SELECT COUNT(*) FROM games WHERE season = ? AND state IN ('ok', 'left') AND (p1 = ? OR p2 = ?)",
                                     (season, pid, pid)).fetchone()[0]
                 if code < T_FIRST and placed == 0 and w + l == 0:
@@ -915,8 +962,8 @@ class Ladder:
                 mains = db.execute("SELECT c, COUNT(*) n FROM (SELECT chara1 c FROM games WHERE state IN ('ok', 'left') AND p1 = ? AND chara2 != 0"
                                    " UNION ALL SELECT chara2 FROM games WHERE state IN ('ok', 'left') AND p2 = ? AND chara1 != 0)"
                                    " WHERE c IS NOT NULL AND c != 0 GROUP BY c ORDER BY n DESC LIMIT 3", (pid, pid)).fetchall()
-                code = T_LEYENDA if pid == lead else code
-                out.append({"name": name, "rating": round(rating), "rd": round(rd), "wins": w, "losses": l, "rank": code,
+                code = T_LEYENDA if bytes(pid) == lead else code
+                out.append({"name": name, "rating": round(eff), "rd": round(rd), "wins": w, "losses": l, "rank": code,
                             "rank_name": rank_name(code), "placed": placed, "placement": PLACEMENT_GAMES, "played": played,
                             "main": "%016x" % mains[0][0] if mains else None, "mains": [m[0] for m in mains]})
             return out
@@ -950,9 +997,9 @@ class Ladder:
                       if r[0].lower() != row[1].lower()]
             seasons = [{"season": sn, "rank": code, "rank_name": rank_name(code), "place": place} for sn, code, place in db.execute(
                 "SELECT s.name, r.rank, r.place FROM season_results r JOIN seasons s ON s.id = r.season WHERE r.account = ? ORDER BY r.season DESC", (pid,))]
-            top = db.execute("SELECT id, rank FROM players WHERE banned = 0 AND rank >= ? ORDER BY " + TABLE_ORDER + " LIMIT 1",
-                             (T_FIRST,)).fetchone()
-            code = T_LEYENDA if top is not None and top[0] == pid and top[1] >= VARIETY[1][0] else row[3]
+            board = self.board(db)
+            mine = next((r for r in board if bytes(r[0]) == bytes(pid)), None)
+            code = T_LEYENDA if self.board_leader(board) == bytes(pid) else mine[8] if mine else row[3]
             return {"name": row[1], "rating": round(row[2]), "rank": code, "rank_name": rank_name(code), "wins": row[4], "losses": row[5],
                     "games": gout, "sets": sout, "former_names": former, "seasons": seasons}
         finally:
