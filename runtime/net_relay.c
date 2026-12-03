@@ -731,6 +731,17 @@ static struct sockaddr_in g_rbd_at;                     /* (g_rbd_lock) the oppo
 static uint32_t g_rbd_peer;                             /* (g_rbd_lock) its lobby address (10.13.x.x) */
 static volatile LONG64 g_rbd_last_rx;                   /* when a direct message of it last came */
 static volatile LONG64 g_rbd_tx, g_rbd_rx, g_rbl_tx, g_rbl_rx;      /* (2026-11-03) and through the lobby (relayed) */
+/* (2026-12-03, Siyei vs BEBOP) a ONE-WAY direct path: Siyei's messages reached BEBOP straight (BEBOP: "direct path
+ * answering", so it sent only straight and never used the relay), BEBOP's never reached Siyei (a router that gives every
+ * destination its own port). Siyei got 1 message in 30 (the lobby's), both games stalled 4-14 s, the games were disputed.
+ * A game that does not hear the direct path sends EVERY message through the lobby as well (relay_send: nobody at the
+ * relay); one that hears it sends 1 in 30. So: while the direct path answers, RBD_DEAF_RATE or more of the opponent's
+ * messages a second through the lobby for RBD_DEAF_SECS seconds in a row = the opponent does not hear this game's direct
+ * messages; for the rest of this pairing they go through the relay (or the lobby) as well (rb_direct_both). */
+#define RBD_DEAF_RATE 15
+#define RBD_DEAF_SECS 3
+static volatile uint32_t g_rbd_deaf_mp;                 /* the opponent (g_rb_match_peer) that does not hear this game straight; 0 = none */
+static int rb_direct_both(void);
 /* (2026-11-03) for the match report (net_session.c): how many rollback messages went straight to the opponent and how many
  * through the lobby, both ways, and whether the direct path answers now (a second Battle Arena fight ran at ~46 ms against
  * ~10 ms in the first: it looked relayed, and nothing in the log said) */
@@ -1361,7 +1372,7 @@ static void relay_tick(uint64_t t) {                    /* (client thread, joine
     int sending = g_rbd_first_tx != 0;
     if (mp != ping_mp || (was_sending && !sending)) ping_pair_at = t;     /* a new pairing (rbd_set clears the first send) */
     ping_mp = mp; was_sending = sending;
-    int want_ping = mp && !net_rb_direct() && (t - (uint64_t)g_rbd_last_tx < 2000 || (!sending && t - ping_pair_at < 60000));
+    int want_ping = mp && !rb_direct_both() && (t - (uint64_t)g_rbd_last_tx < 2000 || (!sending && t - ping_pair_at < 60000));
     if (want_ping && (!pinging || t - last_ping >= 1000)) { uint8_t p[12]; hdr(p, T_RLY_PING); s64(p + 4, t); last_ping = t; tx(p, sizeof p, &g_relay); }
     pinging = want_ping;
     /* (2026-12-02, Lenzzz vs Hitboy at ~250 ms through Queretaro, the relay never used) the NAT message of the pairing went
@@ -1371,7 +1382,7 @@ static void relay_tick(uint64_t t) {                    /* (client thread, joine
     if (want_ping && relay_rtt() >= 0 && (told_mp != mp || told_rr < 0 || t - told_at >= 5000)) {
         nat_tell(mp); told_mp = mp; told_at = t; told_rr = relay_rtt();
     } else if (told_mp != mp) { told_mp = mp; told_rr = -1; told_at = t; }
-    int use = mp && !net_rb_direct() && relay_better() && t - (uint64_t)g_rbd_last_tx < 2000;
+    int use = mp && !rb_direct_both() && relay_better() && t - (uint64_t)g_rbd_last_tx < 2000;
     if (use != (int)g_relay_used) {
         InterlockedExchange(&g_relay_used, use);
         say(use ? "relay: the match goes through the relay %s (round trips: relay %d + %d ms, lobby %d + %d ms)" : "relay: the match no longer goes through the relay %s (%d + %d / %d + %d ms)",
@@ -1431,6 +1442,25 @@ static void rbd_rx(const uint8_t *b, int n, const struct sockaddr_in *from) {   
     rbn_rx_one(b + 8, n - 8);
 }
 int net_rb_direct(void) { return g_rbd_last_rx && ms_now() - (uint64_t)g_rbd_last_rx < RBD_STALE_MS; }
+/* the direct path works BOTH ways: this game hears it, and the opponent does not show that it does not (g_rbd_deaf_mp) */
+static int rb_direct_both(void) { uint32_t mp = g_rb_match_peer; return net_rb_direct() && !(mp && g_rbd_deaf_mp == mp); }
+static void rbd_deaf_count(uint32_t src) {              /* (client thread) an opponent's rollback message came through the lobby */
+    static uint64_t win; static int n, streak; static uint32_t win_mp;
+    uint64_t t = ms_now();
+    uint32_t mp = g_rb_match_peer;
+    if (!mp || src != mp || g_rbd_deaf_mp == mp) return;
+    if (win_mp != mp) { win_mp = mp; win = t; n = 0; streak = 0; }
+    if (t - win >= 1000) {
+        streak = (n >= RBD_DEAF_RATE && net_rb_direct()) ? streak + 1 : 0;
+        win = t; n = 0;
+        if (streak >= RBD_DEAF_SECS) {
+            InterlockedExchange((volatile LONG *)&g_rbd_deaf_mp, (LONG)mp);
+            say("match: the opponent does not hear this game's direct messages (all of its messages come through the lobby): "
+                "this game's go through the relay too");
+        }
+    }
+    n++;
+}
 int net_rb_direct_gen(void) { return (int)g_rbd_gen; }
 int net_direct_allowed(void) { return g_direct; }      /* online_direct (net_session.c: how long the auto delay waits for the direct path) */    /* 1 = the match goes player to player now */
 int net_rb_send(const void *p, int n) {
@@ -1463,7 +1493,7 @@ int net_rb_send(const void *p, int n) {
                 ReleaseSRWLockShared(&g_rbd_lock);
             }
             static unsigned keep;                       /* (the other way works too: the lobby is not needed; 1 in 30 still goes through it, so the */
-            if (net_rb_direct() && ++keep % 30) return 1;   /* room sees the match being played: net_minilobby.c rb_seen / ml_arena_playing) */
+            if (rb_direct_both() && ++keep % 30) return 1;   /* room sees the match being played: net_minilobby.c rb_seen / ml_arena_playing) */
         }
     }
     if (relay_send(dst, p, n)) {                        /* (2026-11-27) the relay is the shorter way: 1 in 30 still through the lobby */
@@ -3214,7 +3244,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
                 if (mp && src != mp && !nnldn_other_ip()) { InterlockedIncrement64(&g_rb_rx_other); break; }     /* (R3 net3) not our opponent */
                 if (src && src != g_ip && n == 8 + 7 && buf[8] == 0xF5 && buf[9] == 'F' && buf[10] == 'R' && buf[11] == '2') { rbf_peer_port(src, g16(buf + 12), buf[14]); break; }      /* (the opponent's second port) */
                 if (src && src != g_ip && n == 8 + 15 && buf[8] == 0xF5 && buf[9] == 'N' && buf[10] == 'A' && buf[11] == 'T') { nat_peer_rx(src, buf + 12); break; }      /* (2026-11-27: its NAT check) */
-                if (src && src != g_ip) { g_rb_peer = src; InterlockedIncrement64(&g_rbl_rx); rbn_rx_one(buf + 8, n - 8); } }
+                if (src && src != g_ip) { g_rb_peer = src; InterlockedIncrement64(&g_rbl_rx); rbd_deaf_count(src); rbn_rx_one(buf + 8, n - 8); } }
             break;
         }
     }
