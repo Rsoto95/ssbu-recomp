@@ -376,19 +376,22 @@ class LadderTest(unittest.TestCase):
         out = self.play(78, 1)                                                  # (100 below: the normal loss)
         self.assertLess(out[self.a]["delta"], -LD.UPSET_MAX_LOSS)
 
-    def test_leyenda_is_the_top_at_least_diamante(self):
+    def test_leyenda_is_the_top_once_gran_maestro(self):
+        """(2026-12-03, owner: every rank first) the #1 is Leyenda only once Gran Maestro; a Diamante #1 shows Diamante"""
         for acc, r in ((self.a, 1900), (self.b, 1600)):
             self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
             self.set_rating(acc, r)
             self.ld.update_rank(acc)
+        self.assertEqual(LD.rank_name(self.ld.standing(self.a)["rank"]), "Diamante I")       # (the top, but not Gran Maestro)
+        self.assertNotEqual(self.ld.rank_code(self.a), LD.T_LEYENDA)
+        self.assertEqual(self.ld.table()[0]["rank_name"], "Diamante I")
+        self.set_rating(self.a, 2150)
+        self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Gran Maestro")
+        self.ld.db.commit()
         self.assertEqual(self.ld.standing(self.a)["rank"], LD.T_LEYENDA)
         self.assertEqual(self.ld.rank_code(self.a), LD.T_LEYENDA)
+        self.assertEqual(self.ld.table()[0]["rank_name"], "Leyenda")
         self.assertEqual(LD.rank_name(self.ld.standing(self.b)["rank"]), "Oro I")
-        self.set_rating(self.a, 1700)
-        self.ld.update_rank(self.a)
-        self.ld.db.commit()
-        self.assertNotEqual(self.ld.standing(self.a)["rank"], LD.T_LEYENDA)     # (the top, but only Platino)
-        self.assertEqual(self.ld.table()[0]["rank_name"], "Platino II")
 
     def test_new_season(self):
         self.counted(self.a, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])

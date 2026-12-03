@@ -30,7 +30,7 @@ AGAINST BOOSTING (one person feeding another):
 RANKS (the code the game is told, u8): 0 none (no account), 1 placement (fewer than PLACEMENT_GAMES counted games this
 season), 2 .. 19 Hierro III .. Diamante I (each rank RANK_STEP * 3 wide, three divisions), 20 Maestro (MAESTRO_AT), 21 Gran
 Maestro (GRAN_MAESTRO_AT; 2026-12-01: it came in between, Leyenda was 21 before and no season had ended), 22 Leyenda (the
-#1 of the table, at least Diamante). A player drops a division only RANK_HYSTERESIS below its line. Seasons: new_season()
+#1 of the table, at least Gran Maestro: 2026-12-03, owner: every rank first; it was Diamante). A player drops a division only RANK_HYSTERESIS below its line. Seasons: new_season()
 keeps each player's final rank and pulls every rating halfway back to 1500.
 
 Python 3.8+, standard library only (sqlite3). No game content."""
@@ -60,7 +60,9 @@ MAESTRO_AT = 1950.0
 GRAN_MAESTRO_AT = 2100.0
 T_NONE, T_PLACEMENT, T_FIRST, T_LAST_DIV, T_MAESTRO, T_GRAN_MAESTRO, T_LEYENDA = 0, 1, 2, 19, 20, 21, 22
 RANK_NAMES = ("Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante")
-VARIETY = ((14, 3), (17, 5), (20, 8), (21, 10))   # (lowest rank code, distinct opponents beaten this season it needs)
+VARIETY = ((14, 3), (17, 5), (20, 8), (21, 10))
+LEYENDA_FROM = 21                 # (2026-12-03, owner: "para llegar a leyenda tiene que pasar por todos los rangos primero"):
+                                  # the #1 is Leyenda only once Gran Maestro (it was Diamante: a 12-0 newcomer at 1838 got it)   # (lowest rank code, distinct opponents beaten this season it needs)
 PAIR_WINDOW, PAIR_FULL = 24 * 3600.0, 10
 # the net rating one player may take from one opponent in PAIR_WINDOW (0: no limit; 2026-12-01, owner: no limit; it was
 # 60, and 200 in placement: in the arenas sessions of 15-24 games against one person are normal and one game in five hit it)
@@ -555,9 +557,9 @@ class Ladder:
 
     @staticmethod
     def board_leader(board):
-        """the id at the top of a board among the placed ones when it is Leyenda (shown at least Diamante), else None"""
+        """the id at the top of a board among the placed ones when it is Leyenda (shown at least Gran Maestro), else None"""
         top = next((r for r in board if r[8] >= T_FIRST), None)
-        return bytes(top[0]) if top is not None and top[8] >= VARIETY[1][0] else None
+        return bytes(top[0]) if top is not None and top[8] >= LEYENDA_FROM else None
 
     def rank(self, pid):
         """pid's place in the table (1 = first), 0 = not ranked"""
@@ -597,7 +599,7 @@ class Ladder:
         return code
 
     def leader(self):
-        """the account at the top of the table among the placed ones (Leyenda when it is at least Diamante)"""
+        """the account at the top of the table among the placed ones (Leyenda when it is at least Gran Maestro)"""
         return self.board_leader(self.board())
 
     def standing(self, acc):
@@ -623,7 +625,7 @@ class Ladder:
         if row is None or row[1]:
             return T_NONE
         code = row[0]
-        if code >= VARIETY[1][0]:
+        if code >= LEYENDA_FROM:
             t = self.now()
             if getattr(self, "_lead_at", None) is None or t - self._lead_at > 5.0 or t < self._lead_at:
                 self._lead, self._lead_at = self.leader(), t

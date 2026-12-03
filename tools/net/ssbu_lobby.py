@@ -3305,7 +3305,7 @@ def start_status_server(lobby, bind, port, started):
                                    ("menos de %d" % ladder_mod.rank_floor(c + 1)) if c == ladder_mod.T_FIRST else
                                    "%d - %d" % (ladder_mod.rank_floor(c), ladder_mod.rank_floor(c + 1) - 1)}
                          for c in range(ladder_mod.T_FIRST, ladder_mod.T_GRAN_MAESTRO + 1)]
-                tiers.append({"code": ladder_mod.T_LEYENDA, "name": "Leyenda", "range": "el #1 de la temporada (Diamante o más)", "top": True})
+                tiers.append({"code": ladder_mod.T_LEYENDA, "name": "Leyenda", "range": "el #1 de la temporada, ya en Gran Maestro", "top": True})
                 season = ""
                 try:
                     db = sqlite3.connect(ld.path)
