@@ -88,13 +88,13 @@ COUNTED_STATES = ("ok", "left")   # games that moved the ratings
 #     below it, or above it: players.active) for DECAY_GRACE days loses DECAY_PER_DAY points a day, down to DECAY_FLOOR
 #     (the start of Oro I) at most; points really lost (decay(), run by the lobby every hour). Games against players far
 #     below do not keep it away (owner: else a player far up stays there playing only the low ranks).
-#  3. UPSET CAP: against one UPSET_GAP or more points below, a placed player loses UPSET_MAX_LOSS at most and wins
-#     UPSET_MAX_GAIN at most (rate()): playing the lower ranks is not feared, they climb by beating the higher ones (their
-#     own gain is not capped), and beating them is no way to climb or to stay up.
+#  3. UPSET CAP: against one UPSET_GAP or more points below, a placed player wins UPSET_MAX_GAIN at most (rate()):
+#     beating them is no way to climb or to stay up. A loss to them costs what Glicko says (owner 2026-12-03: the 12-point
+#     loss cap is gone, "se pierde lo que se tiene que perder"); the lower player's gain or loss is not capped.
 DAY = 24 * 3600.0
 DECAY_FROM, DECAY_GRACE, DECAY_PER_DAY = 14, 3, 15.0     # (14: Platino III; owner 2026-12-03: 3 days of grace, 15 a day)
 DECAY_FLOOR = RANK_BASE + (DECAY_FROM - 1 - T_FIRST) * RANK_STEP     # 1600: Oro I's line
-UPSET_GAP, UPSET_MAX_LOSS, UPSET_MAX_GAIN = 300.0, 12.0, 5.0
+UPSET_GAP, UPSET_MAX_GAIN = 300.0, 5.0
 
 
 # (2026-12-02, owner) the table's order is what it shows: the rank, then the points (it was rating - 2 * RD, Glicko's
@@ -795,8 +795,8 @@ class Ladder:
             w = pair_w * (PLACEMENT_OPP_WEIGHT if placed[x] and not placed[o] else 1.0)
             d = w * (nr - r0)
             far_below = cur[o][0] <= r0 - UPSET_GAP
-            if placed[x] and far_below:                  # (2026-12-03, rule 3) against one far below: little either way
-                d = max(-UPSET_MAX_LOSS, min(d, UPSET_MAX_GAIN))
+            if placed[x] and far_below:                  # (2026-12-03, rule 3) a win against one far below gives little
+                d = min(d, UPSET_MAX_GAIN)                # (a loss: Glicko's own, not capped)
             cap = PAIR_NET_CAP if placed[x] else PAIR_NET_CAP_PLACEMENT
             capped = False
             net = self.pair_history(x, o, gid)[1] if cap else 0.0

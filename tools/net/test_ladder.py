@@ -382,14 +382,14 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(self.ld.decay(), [])
         self.assertAlmostEqual(self.ld.player(self.a)[1], 1620)
 
-    def test_a_loss_to_one_far_below_is_capped(self):
-        """(2026-12-03, rule 3) a placed player losing to one 300+ points below loses 12 at most; the winner gains as usual"""
+    def test_a_win_against_one_far_below_is_capped(self):
+        """(2026-12-03, rule 3) a placed player beating one 300+ points below wins 5 at most; a loss to it is not capped"""
         for acc in (self.a, self.b):
             self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
         self.set_rating(self.a, 1750)
         self.set_rating(self.b, 1300)
         out = self.play(77, 1)                                                  # (FreDy, 450 below, wins)
-        self.assertGreaterEqual(out[self.a]["delta"], -LD.UPSET_MAX_LOSS - 1e-9)
+        self.assertLess(out[self.a]["delta"], -12)                             # (Glicko's own loss: no 12-point cap)
         self.assertGreater(out[self.b]["delta"], 15)                           # (the one below: not capped)
         self.set_rating(self.a, 1750)
         self.set_rating(self.b, 1300)
@@ -399,7 +399,7 @@ class LadderTest(unittest.TestCase):
         self.set_rating(self.a, 1500)
         self.set_rating(self.b, 1400)
         out = self.play(78, 1)                                                  # (100 below: the normal loss)
-        self.assertLess(out[self.a]["delta"], -LD.UPSET_MAX_LOSS)
+        self.assertLess(out[self.a]["delta"], 0)
 
     def test_leyenda_is_the_top_once_gran_maestro(self):
         """(2026-12-03, owner: every rank first) the #1 is Leyenda only once Gran Maestro; a Diamante #1 shows Diamante"""

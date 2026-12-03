@@ -2555,7 +2555,7 @@ const TX = {
       "<li>Primero juegas <b>10 games de clasificación</b> (\\"Sin rango 4/10\\"); después aparece tu rango.</li>" +
       "<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>" +
       "<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>" +
-      "<li>Contra alguien <b>300 puntos o más por debajo</b> de ti: si pierdes, pierdes como máximo <b>12</b>; si ganas, ganas como máximo <b>5</b>. Jugar con rangos más bajos no da miedo, pero para subir hay que ganarle a gente de tu nivel.</li>" +
+      "<li>Contra alguien <b>300 puntos o más por debajo</b> de ti: si ganas, ganas como máximo <b>5</b>; si pierdes, pierdes lo normal (como se esperaba que ganaras, suele ser bastante). Para subir hay que ganarle a gente de tu nivel.</li>" +
       "<li><b>Platino o más:</b> si en <b>3 días</b> no juegas contra alguien <b>de tu nivel</b> (a menos de 300 puntos por debajo, o más arriba), pierdes <b>15 puntos por día</b>, hasta el inicio de Oro I.</li>",
 
     fairList: "<li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>" +
@@ -2591,7 +2591,7 @@ const TX = {
       "<li>You first play <b>10 placement games</b> (\\"Unranked 4/10\\"); then your rank shows.</li>" +
       "<li>Winning raises your rating and losing lowers it. Beating a stronger player gives more points.</li>" +
       "<li>You drop a division only a little under its line: one bad game does not drop you.</li>" +
-      "<li>Against someone <b>300 points or more below</b> you: a loss costs at most <b>12</b>, a win gives at most <b>5</b>. Playing lower ranks is safe, but you climb by beating people at your level.</li>" +
+      "<li>Against someone <b>300 points or more below</b> you: a win gives at most <b>5</b>; a loss costs the normal amount (you were expected to win, so usually a lot). You climb by beating people at your level.</li>" +
       "<li><b>Platinum and above:</b> if in <b>3 days</b> you play nobody <b>at your level</b> (less than 300 points below you, or above), you lose <b>15 points a day</b>, down to the start of Gold I.</li>",
 
     fairList: "<li>After <b>10 games in a row against the same person</b> in a day, each game is worth a little less. Play several people to climb faster.</li>" +
