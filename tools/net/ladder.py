@@ -84,14 +84,17 @@ COUNTED_STATES = ("ok", "left")   # games that moved the ratings
 # (2026-12-03, owner: "que los altos no holdeen puntos": a Platino who stops playing so a Bronce cannot take its points,
 # and the Bronces stay in Bronce because only Bronces play them) two rules (a third, an idle penalty shown in the table,
 # waits: the owner wants it easier to understand first):
-#  1. DECAY: a player of Platino or above that played no counted game for DECAY_GRACE days loses DECAY_PER_DAY points a
-#     day, down to DECAY_FLOOR (the start of Oro I) at most; points really lost (decay(), run by the lobby every hour).
-#  3. UPSET CAP: a placed player who loses to one UPSET_GAP or more points below loses UPSET_MAX_LOSS at most (rate()):
-#     playing the lower ranks is not feared any more, and they climb by beating the higher ones.
+#  1. DECAY: a player of Platino or above that played no counted game against its level (an opponent less than UPSET_GAP
+#     below it, or above it: players.active) for DECAY_GRACE days loses DECAY_PER_DAY points a day, down to DECAY_FLOOR
+#     (the start of Oro I) at most; points really lost (decay(), run by the lobby every hour). Games against players far
+#     below do not keep it away (owner: else a player far up stays there playing only the low ranks).
+#  3. UPSET CAP: against one UPSET_GAP or more points below, a placed player loses UPSET_MAX_LOSS at most and wins
+#     UPSET_MAX_GAIN at most (rate()): playing the lower ranks is not feared, they climb by beating the higher ones (their
+#     own gain is not capped), and beating them is no way to climb or to stay up.
 DAY = 24 * 3600.0
 DECAY_FROM, DECAY_GRACE, DECAY_PER_DAY = 14, 3, 15.0     # (14: Platino III; owner 2026-12-03: 3 days of grace, 15 a day)
 DECAY_FLOOR = RANK_BASE + (DECAY_FROM - 1 - T_FIRST) * RANK_STEP     # 1600: Oro I's line
-UPSET_GAP, UPSET_MAX_LOSS = 300.0, 12.0
+UPSET_GAP, UPSET_MAX_LOSS, UPSET_MAX_GAIN = 300.0, 12.0, 5.0
 
 
 # (2026-12-02, owner) the table's order is what it shows: the rank, then the points (it was rating - 2 * RD, Glicko's
@@ -243,7 +246,8 @@ ADD_COLUMNS = (
     ("games", "r1", "REAL"), ("games", "r2", "REAL"), ("games", "d1", "REAL"), ("games", "d2", "REAL"),
     ("games", "w1", "REAL"), ("games", "w2", "REAL"), ("games", "why1", "INTEGER"), ("games", "why2", "INTEGER"),
     ("games", "flags", "INTEGER"), ("games", "stock", "INTEGER"),
-    ("players", "decayed", "INTEGER NOT NULL DEFAULT 0"),      # (2026-12-03) days of decay applied since the last game (rule 1)
+    ("players", "decayed", "INTEGER NOT NULL DEFAULT 0"),      # (2026-12-03) days of decay applied since `active` (rule 1)
+    ("players", "active", "REAL"),          # (2026-12-03) the last counted game against its level (rule 1; NULL: `played`)
 )
 
 
@@ -524,13 +528,15 @@ class Ladder:
         return None
 
     def decay(self):
-        """(2026-12-03, rule 1) a placed player of Platino or above (stored rank) idle more than DECAY_GRACE days loses
+        """(2026-12-03, rule 1) a placed player of Platino or above (stored rank) with no game against its level (`active`,
+        else `played` for a database from before the column) for more than DECAY_GRACE days loses
         DECAY_PER_DAY points for each further day, down to DECAY_FLOOR at most; its rank follows. Idempotent (the days
         already applied are kept in `decayed`); the lobby runs it every hour. Returns [(name, points lost, rank before,
         rank after)]."""
         now, out = self.now(), []
         for pid, name, rating, code, played, done in self.db.execute(
-                "SELECT id, name, rating, rank, played, decayed FROM players WHERE banned = 0 AND rank >= ? AND rank <= ? AND played IS NOT NULL",
+                "SELECT id, name, rating, rank, COALESCE(active, played), decayed FROM players WHERE banned = 0 AND rank >= ? AND rank <= ?"
+                " AND COALESCE(active, played) IS NOT NULL",
                 (DECAY_FROM, T_GRAN_MAESTRO)).fetchall():
             due = int((now - played) // DAY) - DECAY_GRACE
             if due <= done:
@@ -788,8 +794,9 @@ class Ladder:
             nr, nrd, nv = glicko2(r0, rd0, v0, [(cur[o][0], cur[o][1], s)])
             w = pair_w * (PLACEMENT_OPP_WEIGHT if placed[x] and not placed[o] else 1.0)
             d = w * (nr - r0)
-            if d < 0 and placed[x] and cur[o][0] <= r0 - UPSET_GAP:
-                d = max(d, -UPSET_MAX_LOSS)              # (2026-12-03, rule 3) a loss to one far below costs little
+            far_below = cur[o][0] <= r0 - UPSET_GAP
+            if placed[x] and far_below:                  # (2026-12-03, rule 3) against one far below: little either way
+                d = max(-UPSET_MAX_LOSS, min(d, UPSET_MAX_GAIN))
             cap = PAIR_NET_CAP if placed[x] else PAIR_NET_CAP_PLACEMENT
             capped = False
             net = self.pair_history(x, o, gid)[1] if cap else 0.0
@@ -802,8 +809,10 @@ class Ladder:
             deltas[x], weights[x] = d, w
             why[x] = (WHY_OPP_LEFT if s else WHY_YOU_LEFT) if state == "left" else WHY_PAIR_CAP if capped else WHY_REDUCED if pair_w < 1.0 \
                 else WHY_PLACEMENT_OPP if w < 1.0 else WHY_COUNTED
-            self.db.execute("UPDATE players SET rating = ?, rd = ?, vol = ?, played = ?, wins = wins + ?, losses = losses + ?, decayed = 0 WHERE id = ?",
+            self.db.execute("UPDATE players SET rating = ?, rd = ?, vol = ?, played = ?, wins = wins + ?, losses = losses + ? WHERE id = ?",
                             (r0 + d, rd0 + w * (nrd - rd0), v0 + w * (nv - v0), now, int(s == 1.0), int(s == 0.0), x))
+            if not far_below:                            # (rule 1) a game against its level keeps the decay away
+                self.db.execute("UPDATE players SET active = ?, decayed = 0 WHERE id = ?", (now, x))
         self.db.execute("UPDATE games SET r1 = ?, r2 = ?, d1 = ?, d2 = ?, w1 = ?, w2 = ?, why1 = ?, why2 = ? WHERE id = ?",
                         (cur[a][0], cur[b][0], deltas[a], deltas[b], weights[a], weights[b], why[a], why[b], gid))
         for x in (a, b):
@@ -869,7 +878,7 @@ class Ladder:
                             (old, pid, T_LEYENDA if bytes(pid) == lead else code, rating, place))
         self.db.execute("UPDATE seasons SET ended = ? WHERE id = ?", (self.now(), old))
         cur = self.db.execute("INSERT INTO seasons (name, started) VALUES (?, ?)", (name, self.now()))
-        self.db.execute("UPDATE players SET rating = 1500 + (rating - 1500) / 2, rd = MAX(rd, 200), rank = ?, decayed = 0", (T_PLACEMENT,))
+        self.db.execute("UPDATE players SET rating = 1500 + (rating - 1500) / 2, rd = MAX(rd, 200), rank = ?, decayed = 0, active = NULL", (T_PLACEMENT,))
         self.db.commit()
         return cur.lastrowid
 

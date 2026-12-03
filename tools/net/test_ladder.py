@@ -352,6 +352,26 @@ class LadderTest(unittest.TestCase):
         self.clock.t += 5 * LD.DAY
         self.assertEqual(self.ld.decay(), [])                                   # (Oro: no decay)
 
+    def test_only_games_against_its_level_keep_the_decay_away(self):
+        """(2026-12-03, rule 1) games against one 300+ below do not count as activity; one against its level does"""
+        for acc in (self.a, self.b):
+            self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
+        self.set_rating(self.a, 1750)
+        self.set_rating(self.b, 1300)
+        self.ld.update_rank(self.a)
+        self.ld.db.execute("UPDATE players SET played = ?, active = ? WHERE id = ?", (self.clock.t, self.clock.t, self.a))
+        self.ld.db.commit()
+        self.clock.t += 3 * LD.DAY + 60
+        self.play(90, 0)                                                        # (a game against one far below)
+        self.clock.t += LD.DAY
+        self.assertEqual([(n, l) for n, l, _, _ in self.ld.decay()], [("Roberto", 15.0)])
+        self.set_rating(self.b, 1700)                                           # (now FreDy is at its level)
+        self.play(91, 1)
+        r = self.ld.player(self.a)[1]
+        self.clock.t += 3 * LD.DAY + 60
+        self.assertEqual(self.ld.decay(), [])
+        self.assertAlmostEqual(self.ld.player(self.a)[1], r)
+
     def test_oro_does_not_decay(self):
         self.counted(self.a, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
         self.set_rating(self.a, 1620)
@@ -370,7 +390,12 @@ class LadderTest(unittest.TestCase):
         self.set_rating(self.b, 1300)
         out = self.play(77, 1)                                                  # (FreDy, 450 below, wins)
         self.assertGreaterEqual(out[self.a]["delta"], -LD.UPSET_MAX_LOSS - 1e-9)
-        self.assertGreater(out[self.b]["delta"], 15)
+        self.assertGreater(out[self.b]["delta"], 15)                           # (the one below: not capped)
+        self.set_rating(self.a, 1750)
+        self.set_rating(self.b, 1300)
+        out = self.play(79, 0)                                                  # (Roberto beats one 450 below)
+        self.assertLessEqual(out[self.a]["delta"], LD.UPSET_MAX_GAIN + 1e-9)
+        self.assertGreater(out[self.a]["delta"], 0)
         self.set_rating(self.a, 1500)
         self.set_rating(self.b, 1400)
         out = self.play(78, 1)                                                  # (100 below: the normal loss)
