@@ -329,6 +329,53 @@ class LadderTest(unittest.TestCase):
         self.set_rating(self.a, 2000)
         self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Platino I")
 
+    def test_platino_decays_after_three_idle_days(self):
+        """(2026-12-03, rule 1) Platino or above: 15 points a day after 3 idle days, down to Oro I's line; a game resets it"""
+        self.counted(self.a, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
+        self.set_rating(self.a, 1700)
+        self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Platino II")
+        self.ld.db.execute("UPDATE players SET played = ? WHERE id = ?", (self.clock.t, self.a))
+        self.ld.db.commit()
+        self.clock.t += 3 * LD.DAY + 60
+        self.assertEqual(self.ld.decay(), [])                                   # (3 days: still the grace)
+        self.clock.t += LD.DAY
+        out = self.ld.decay()
+        self.assertEqual([(n, l) for n, l, _, _ in out], [("Roberto", 15.0)])
+        self.assertEqual(self.ld.decay(), [])                                   # (the same day: once)
+        self.clock.t += 2 * LD.DAY
+        self.ld.decay()
+        self.assertAlmostEqual(self.ld.player(self.a)[1], 1700 - 45)
+        self.clock.t += 30 * LD.DAY
+        out = self.ld.decay()
+        self.assertAlmostEqual(self.ld.player(self.a)[1], LD.DECAY_FLOOR)       # (never under Oro I's line)
+        self.assertEqual(LD.rank_name(out[0][3]), "Oro I")
+        self.clock.t += 5 * LD.DAY
+        self.assertEqual(self.ld.decay(), [])                                   # (Oro: no decay)
+
+    def test_oro_does_not_decay(self):
+        self.counted(self.a, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
+        self.set_rating(self.a, 1620)
+        self.ld.update_rank(self.a)
+        self.ld.db.execute("UPDATE players SET played = ? WHERE id = ?", (self.clock.t, self.a))
+        self.ld.db.commit()
+        self.clock.t += 20 * LD.DAY
+        self.assertEqual(self.ld.decay(), [])
+        self.assertAlmostEqual(self.ld.player(self.a)[1], 1620)
+
+    def test_a_loss_to_one_far_below_is_capped(self):
+        """(2026-12-03, rule 3) a placed player losing to one 300+ points below loses 12 at most; the winner gains as usual"""
+        for acc in (self.a, self.b):
+            self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
+        self.set_rating(self.a, 1750)
+        self.set_rating(self.b, 1300)
+        out = self.play(77, 1)                                                  # (FreDy, 450 below, wins)
+        self.assertGreaterEqual(out[self.a]["delta"], -LD.UPSET_MAX_LOSS - 1e-9)
+        self.assertGreater(out[self.b]["delta"], 15)
+        self.set_rating(self.a, 1500)
+        self.set_rating(self.b, 1400)
+        out = self.play(78, 1)                                                  # (100 below: the normal loss)
+        self.assertLess(out[self.a]["delta"], -LD.UPSET_MAX_LOSS)
+
     def test_leyenda_is_the_top_at_least_diamante(self):
         for acc, r in ((self.a, 1900), (self.b, 1600)):
             self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])

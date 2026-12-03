@@ -425,7 +425,12 @@ $script:cbRuntime = New-Check 'Use the prebuilt runtime (recommended)' $true
 $script:tips = New-Object System.Windows.Forms.ToolTip
 $script:tips.AutoPopDelay = 20000
 $script:tips.SetToolTip($script:cbRuntime, 'No Visual Studio needed (about 3 GB less disk), some minutes shorter. The game you get is the same.')
-$script:cbFast = New-Check 'Shorter build, slower game (no inlining)' $false
+# (2026-12-02) ticked when the game was compiled that way (work\obj_eh_o1\_inline.txt = 0), so Resume keeps it; unticked
+# passes --inline (install.py otherwise keeps how the game was compiled: Play SSBU.bat's update compiled it all again)
+$inlineStamp = Join-Path $(if ($storedBuild) { $storedBuild } else { $defaultBuild }) 'work\obj_eh_o1\_inline.txt'
+$wasShort = $false
+try { if ((Test-Path -LiteralPath $inlineStamp) -and ([IO.File]::ReadAllText($inlineStamp).Trim() -eq '0')) { $wasShort = $true } } catch { }
+$script:cbFast = New-Check 'Shorter build, slower game (no inlining)' $wasShort
 $script:tips.SetToolTip($script:cbFast, 'The game compiles in about half the time, but runs slower on the CPU (up to 25-30 % on the main thread). Leave it off unless the build takes too long on your PC.')
 $script:cbDry = New-Check 'Dry run (show what would happen, change nothing)' $false
 $fJobs = New-Object System.Windows.Forms.FlowLayoutPanel
@@ -1003,7 +1008,7 @@ function Build-InstallArgs([bool]$forceDry) {
     if ($forceDry -or $script:cbDry.Checked) { [void]$a.Add('--dry-run') }
     if (-not $script:cbRuntime.Checked) { [void]$a.Add('--no-runtime') }
     if (-not $script:cbShort.Checked) { [void]$a.Add('--no-shortcuts') }
-    if ($script:cbFast.Checked) { [void]$a.Add('--no-inline') }
+    if ($script:cbFast.Checked) { [void]$a.Add('--no-inline') } else { [void]$a.Add('--inline') }
     if (-not $script:cbUpd.Checked) { [void]$a.Add('--no-self-update') }
     return ($a -join ' ')
 }
