@@ -1601,6 +1601,21 @@ static void sec_online(void) {
     else ImGui::TextColored(col, "%s%s%s", ns.state >= 0 && ns.state <= 3 ? st[ns.state] : "?", O0.mode ? " - " : "", O0.mode ? k_online_name[O0.mode] : "");
     if (ns.state == NET_CONNECTED && ns.ping_ms >= 0) { ImGui::SameLine(); ImGui::Text("  ping %d ms", ns.ping_ms); }
     sec_rank();
+    {   /* (2026-12-04) the account code: logs in on the lobby's web pages (/live: streams; /tournaments) */
+        static char code[128], said[96];
+        static bool show;
+        if (!code[0]) net_account_code(code, sizeof code);
+        if (code[0] && ImGui::TreeNode("Account code (log in on the web page: /live)##acc")) {
+            help("Paste it on the web page (http://<server>:8080/live, \"Stream your games\") to set up your stream. "
+                 "The page never sends it: it only signs a proof with it. Whoever has it is you: never post it or give it to anyone.");
+            if (show) ImGui::TextUnformatted(code); else ImGui::TextDisabled("SSBU-********-********-...  (hidden)");
+            if (ImGui::SmallButton(show ? "Hide##acc" : "Show##acc")) show = !show;
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Copy##acc")) { ImGui::SetClipboardText(code); snprintf(said, sizeof said, "Copied: paste it on the web page."); printf("menu: account code copied\n"); fflush(stdout); }
+            if (said[0]) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", said); }
+            ImGui::TreePop();
+        }
+    }
     {   /* (2026-12-01) who waits for a rival now: the Battle Arenas where a host is alone (the lobby's "OA" block) */
         NetOpenArenas oa; net_open_arenas_get(&oa);
         ImGui::Separator();
