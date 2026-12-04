@@ -17,6 +17,10 @@ void rb_park_let_go(Ctx *c);        /* release one thread, the others stay held 
 void rb_park_hold_forever(Ctx *c);  /* a thread born inside a rolled-back window: keep it at the gate */
 int  rb_park_parked(Ctx *c);
 int  rb_park_owner(void);
+/* Linux: the NEX threads' cooperative hold (runahead.c ra_nex_hold / ra_nex_cap_hold) */
+void rb_nex_request(void);
+void rb_nex_release(void);
+int  rb_nex_stopped(Ctx *c);
 /* what the thread was doing when it stopped at the gate */
 uintptr_t rb_park_host_sp(Ctx *c);
 void *rb_park_fiber(Ctx *c);
