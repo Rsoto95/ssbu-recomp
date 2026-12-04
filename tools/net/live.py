@@ -335,15 +335,24 @@ LIVE_PAGE = r"""<!doctype html>
 .nav { position: absolute; top: 12px; left: 16px; display: flex; gap: 6px; }
 .nav a { color: #fff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 3px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); opacity: .8; }
 .nav a.on, .nav a:hover { background: rgba(255,255,255,.25); opacity: 1; }
-.streams { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 14px; }
-.st { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); }
-.st .vid { position: relative; aspect-ratio: 16 / 9; background: #000; }
-.st .vid iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
-.st .vid button.play { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 0; color: #fff; font-size: 17px; font-weight: 700;
-     background: radial-gradient(circle at 50% 45%, rgba(255,255,255,.08), rgba(0,0,0,.6)), #111; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
-.st .vid button.play b { font-size: 46px; line-height: 1; }
-.st .bar2 { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; flex-wrap: wrap; }
-.st .bar2 .p { display: flex; align-items: center; gap: 8px; min-width: 0; } .st .bar2 .p b { font-size: 15.5px; }
+.hero { padding: 18px 16px 16px; margin-bottom: 8px; } .hero h1 { font-size: clamp(24px, 5vw, 32px); } .hero .stats { margin-top: 10px; }
+.feat { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow); }
+.feat .vid { position: relative; aspect-ratio: 16 / 9; background: #000; }
+.feat .vid iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.feat .vid .tags { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; pointer-events: none; z-index: 1; }
+.fbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 12px; padding: 12px 18px; }
+.fbar .p { display: flex; align-items: center; gap: 9px; min-width: 0; } .fbar .p.r { flex-direction: row-reverse; text-align: right; }
+.fbar .p b { font-size: 16.5px; }
+.fbar .sc { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: center; line-height: 1.1; }
+.fbar .sc small { display: block; font-size: 11px; color: var(--muted); font-weight: 600; }
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin-top: 12px; }
+.th { display: flex; flex-direction: column; gap: 7px; text-align: left; background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 12px;
+      padding: 10px 12px; font: inherit; cursor: pointer; box-shadow: var(--shadow); }
+.th:hover { border-color: color-mix(in srgb, var(--loss) 55%, var(--line)); }
+.th.on { border-color: var(--loss); box-shadow: 0 0 0 1px var(--loss), var(--shadow); }
+.th .top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.th .who { display: flex; align-items: center; gap: 8px; min-width: 0; } .th .who b { font-size: 14px; }
+.th .vs { font-size: 12.5px; color: var(--muted); }
 .pn { min-width: 0; } .pn b { display: block; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pn small { display: block; color: var(--muted); font-size: 12.5px; }
 .tag { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; color: #fff; }
@@ -369,7 +378,7 @@ LIVE_PAGE = r"""<!doctype html>
 <div class="lang" role="group" aria-label="Idioma / Language"><button data-lang="es">ES</button><button data-lang="en">EN</button></div>
 <h1>&#128308; <span data-i="title"></span></h1><p data-i="sub"></p><div class="stats" id="hstats"></div></header>
 <h2 data-i="liveNow"></h2>
-<div class="streams" id="streams"></div>
+<div id="streams"></div>
 <h2 data-i="fighting"></h2>
 <div class="fights" id="fights"></div>
 <h2 data-i="latest"></h2>
@@ -388,8 +397,10 @@ const TX = {
     play: "Ver la transmisión", session: "esta sesión", vs: "vs", on: "EN VIVO", yt: "YouTube", own: "Servidor SSBU", fightingVs: "peleando contra",
     notFighting: "en línea", offGame: "no está en el juego",
     streamIntro: "Puedes transmitir en <b>YouTube</b> (como siempre, y aquí aparece tu directo solo) o <b>en nuestro servidor</b> (casi sin retraso, sin cuenta en ninguna plataforma; aguanta pocos espectadores a la vez). Para cualquiera de los dos, primero entra con tu código de cuenta.",
-    loginH: "Entrar con tu código de cuenta", loginP: "En el juego: <b>F1 &gt; Online &gt; Account code &gt; Copy</b>, y pégalo aquí. El código no se envía: el navegador solo firma una prueba con él.",
-    enter: "Entrar", badCode: "Ese no es un código de cuenta (F1 > Online > Account code > Copy).", logout: "salir", hello: "Conectado como",
+    loginH: "Entrar con tu código de cuenta", loginP: "En el juego: <b>F1 &gt; Online &gt; Account code &gt; Copy</b> (actualiza el juego si no lo ves), y pégalo aquí. " +
+      "¿No puedes actualizar? Abre con el Bloc de notas <b>C:\\ssbu\\build\\config\\graphics.ini</b> y pega aquí las líneas <b>ladder_id = ...</b> y <b>ladder_key = ...</b>. " +
+      "<b>Nada de esto se envía:</b> el navegador solo firma una prueba con tu clave. No se lo pases a nadie: es tu cuenta.",
+    enter: "Entrar", badCode: "No encontré tu cuenta en lo que pegaste: tienen que estar las dos líneas, ladder_id = ... y ladder_key = ... (o un código SSBU-...).", logout: "salir", hello: "Conectado como",
     tabYt: "YouTube", tabOwn: "Nuestro servidor (OBS)", tabOverlay: "Overlay para OBS",
     ytNow: "Tu canal:", ytNone: "Todavía no tienes un canal de YouTube puesto.",
     ytSteps: "<li>Pega el enlace de tu canal de YouTube (por ejemplo <code>https://www.youtube.com/@TuCanal</code>) y dale a <b>Guardar</b>.</li>" +
@@ -423,8 +434,10 @@ const TX = {
     play: "Watch the stream", session: "this session", vs: "vs", on: "LIVE", yt: "YouTube", own: "SSBU server", fightingVs: "fighting",
     notFighting: "online", offGame: "not in the game",
     streamIntro: "You can stream on <b>YouTube</b> (as usual: your stream shows up here by itself) or <b>on our server</b> (almost no delay, no account anywhere; only a few viewers at a time). For either one, first log in with your account code.",
-    loginH: "Log in with your account code", loginP: "In the game: <b>F1 &gt; Online &gt; Account code &gt; Copy</b>, and paste it here. The code is not sent: the browser only signs a proof with it.",
-    enter: "Log in", badCode: "That is not an account code (F1 > Online > Account code > Copy).", logout: "log out", hello: "Logged in as",
+    loginH: "Log in with your account code", loginP: "In the game: <b>F1 &gt; Online &gt; Account code &gt; Copy</b> (update the game if it is not there), and paste it here. " +
+      "Cannot update? Open <b>C:\\ssbu\\build\\config\\graphics.ini</b> with Notepad and paste here the lines <b>ladder_id = ...</b> and <b>ladder_key = ...</b>. " +
+      "<b>None of it is sent:</b> the browser only signs a proof with your key. Never give it to anyone: it is your account.",
+    enter: "Log in", badCode: "I could not find your account in what you pasted: both lines must be there, ladder_id = ... and ladder_key = ... (or an SSBU-... code).", logout: "log out", hello: "Logged in as",
     tabYt: "YouTube", tabOwn: "Our server (OBS)", tabOverlay: "OBS overlay",
     ytNow: "Your channel:", ytNone: "You have no YouTube channel set yet.",
     ytSteps: "<li>Paste the link of your YouTube channel (for example <code>https://www.youtube.com/@YourChannel</code>) and press <b>Save</b>.</li>" +
@@ -471,36 +484,40 @@ function src(s) {
 }
 const frame = s => "<iframe src='" + esc(src(s)) + "' allow='autoplay; encrypted-media; picture-in-picture; fullscreen' referrerpolicy='strict-origin-when-cross-origin' scrolling=no></iframe>";
 const pl = (name, rank, rating) => emblem(rank >= 2 ? rank : 1, 30) + "<span class=pn><b>" + esc(name) + "</b><small>" + esc(rank >= 2 ? rankName(rank) : T.unranked) + (rating ? " · " + rating : "") + "</small></span>";
-let firstPlay = true;
-function streamBar(s) {
-  const fight = s.vs ? "<span class=rd>" + T.fightingVs + " <b>" + esc(s.vs) + "</b>" + (s.score ? " · " + s.score.join("–") : "") + "</span>" : "<span class=rd>" + (s.online ? T.notFighting : T.offGame) + "</span>";
-  return "<span class=p>" + pl(s.name, s.rank, s.rating) + "</span>" + fight + "<span><span class='tag " + (s.kind === "youtube" ? "yt" : "own") + "'>" +
-    (s.kind === "youtube" ? T.yt : T.own) + "</span> <span class='tag on'>" + T.on + "</span></span>";
+let featKey = "", featSrc = "";
+const tags = s => "<span class='tag " + (s.kind === "youtube" ? "yt" : "own") + "'>" + (s.kind === "youtube" ? T.yt : T.own) + "</span><span class='tag on'>" + T.on + "</span>";
+function featBar(s) {
+  const me = "<span class=p>" + pl(s.name, s.rank, s.rating) + "</span>";
+  if (!s.vs) return me + "<span class=sc><small>" + (s.online ? T.notFighting : T.offGame) + "</small></span><span></span>";
+  return me + "<span class=sc>" + (s.score ? s.score.join(" – ") : "vs") + "<small>" + (s.score ? T.session : "") + "</small></span>" +
+    "<span class='p r'><span class=pn><b>" + esc(s.vs) + "</b></span></span>";
 }
 function showStreams(list) {
   const box = document.getElementById("streams");
-  const keys = new Set(list.map(s => s.key));
-  box.querySelectorAll(".st").forEach(el => { if (!keys.has(el.dataset.k)) el.remove(); });
-  const empty = box.querySelector(".empty"); if (empty) empty.remove();
-  list.forEach(s => {
-    let el = box.querySelector(".st[data-k='" + CSS.escape(s.key) + "']");
-    if (!el) {
-      el = document.createElement("div"); el.className = "st"; el.dataset.k = s.key;
-      // the first stream plays by itself (muted); the others on a click (each viewer of our server's video costs it upload)
-      el.innerHTML = "<div class=vid>" + (firstPlay ? frame(s) : "<button class=play><b>&#9654;</b>" + T.play + "</button>") + "</div><div class=bar2></div>";
-      firstPlay = false;
-      const b = el.querySelector("button.play"); if (b) b.onclick = () => { el.querySelector(".vid").innerHTML = frame(s); };
-      box.appendChild(el);
-    }
-    el.querySelector(".bar2").innerHTML = streamBar(s);
-  });
-  if (!list.length) box.innerHTML = "<div class=empty>" + T.noStreams + "</div>";
+  if (!list.length) { box.innerHTML = "<div class=empty>" + T.noStreams + "</div>"; featKey = featSrc = ""; return; }
+  if (!list.some(s => s.key === featKey)) featKey = list[0].key;
+  const f = list.find(s => s.key === featKey);
+  if (!box.querySelector(".feat")) box.innerHTML = "<div class=feat><div class=vid><div class=tags></div></div><div class=fbar></div></div><div class=thumbs></div>";
+  const vid = box.querySelector(".feat .vid");
+  if (featSrc !== src(f)) {               // (only when another stream comes here: the playing one is never reloaded)
+    featSrc = src(f);
+    const old = vid.querySelector("iframe"); if (old) old.remove();
+    vid.insertAdjacentHTML("beforeend", frame(f));
+  }
+  vid.querySelector(".tags").innerHTML = tags(f);
+  box.querySelector(".fbar").innerHTML = featBar(f);
+  const th = box.querySelector(".thumbs");
+  th.innerHTML = list.length < 2 ? "" : list.map(s => "<button class='th" + (s.key === featKey ? " on" : "") + "' data-k='" + esc(s.key) + "'>" +
+    "<span class=top>" + "<span class=who>" + emblem(s.rank >= 2 ? s.rank : 1, 24) + "<b>" + esc(s.name) + "</b></span><span class='tag " + (s.kind === "youtube" ? "yt" : "own") + "'>" + (s.kind === "youtube" ? "YT" : "SSBU") + "</span></span>" +
+    "<span class=vs>" + (s.vs ? T.fightingVs + " <b>" + esc(s.vs) + "</b>" + (s.score ? " · " + s.score.join("–") : "") : (s.online ? T.notFighting : T.offGame)) + "</span></button>").join("");
+  th.querySelectorAll(".th").forEach(b => b.onclick = () => { featKey = b.dataset.k; showStreams(lastStreams); box.scrollIntoView({behavior: "smooth", block: "start"}); });
 }
+let lastStreams = [];
 async function refresh() {
   try {
     const o = await (await fetch("live.json")).json();
     document.getElementById("hstats").innerHTML = T.stats(o.fights.length * 2, o.streams.length, o.games_today);
-    showStreams(o.streams);
+    lastStreams = o.streams; showStreams(o.streams);
     document.getElementById("fights").innerHTML = o.fights.map(f =>
       "<div class=fight><div class=side>" + pl(f.a.name, f.a.rank, f.a.rating) + (f.a.live ? " <span class='tag on'>" + T.on + "</span>" : "") + "</div>" +
       "<div class=sc>" + f.a.wins + " – " + f.b.wins + "<small>" + T.session + "</small></div>" +
@@ -522,8 +539,16 @@ async function api(path, args) {
   const r = await fetch("api/" + path, {method: "POST", headers: {"Content-Type": "application/json", "Authorization": "Bearer " + tok}, body: JSON.stringify(args || {})});
   return r.json();
 }
+// the account: an account code (SSBU-..., F1 > Online > Account code on games that have it) or graphics.ini's two lines
+// (ladder_id = 32 hex digits, ladder_key = 64): id (16 bytes) + key (32 bytes), or null. Read here only: never sent.
+function account(text) {
+  const b = codeBytes(text.trim()); if (b) return b;
+  const i = /ladder_id\s*=\s*([0-9a-fA-F]{32})\b/.exec(text), k = /ladder_key\s*=\s*([0-9a-fA-F]{64})\b/.exec(text);
+  if (!i || !k) return null;
+  return (i[1] + k[1]).match(/../g).map(x => parseInt(x, 16));
+}
 async function login() {
-  const b = codeBytes(document.getElementById("code").value), m = document.getElementById("lmsg");
+  const b = account(document.getElementById("code").value), m = document.getElementById("lmsg");
   if (!b) { m.textContent = T.badCode; return; }
   const n = await api("nonce", {}); if (n.error) { m.textContent = n.error; return; }
   const r = await api("login", {id: hex(b.slice(0, 16)), nonce: n.nonce, proof: hex(hmac256(b.slice(16, 48), Array.from(new TextEncoder().encode(n.nonce))))});
@@ -539,7 +564,7 @@ function copyBtn(id) { return "<button data-copy=" + id + ">" + T.copy + "</butt
 function draw() {
   const el = document.getElementById("me");
   if (!info) {
-    el.innerHTML = "<b>" + T.loginH + "</b><p class=note>" + T.loginP + "</p><input id=code style='width:100%' placeholder='SSBU-XXXXXXXX-...'>" +
+    el.innerHTML = "<b>" + T.loginH + "</b><p class=note>" + T.loginP + "</p><textarea id=code rows=3 style='width:100%;font:13px ui-monospace,Consolas,monospace' placeholder='ladder_id = ...&#10;ladder_key = ...'></textarea>" +
       "<p><button id=lb>" + T.enter + "</button></p><p class='msg err' id=lmsg></p>";
     document.getElementById("lb").onclick = login; return;
   }
