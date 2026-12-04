@@ -235,6 +235,28 @@ uint64_t net_copy_id(void) {
     if (ini_value("ladder_id", v, sizeof v) && hex_bytes(v, id, LD_ID)) memcpy(&r, id, sizeof r);
     return r;
 }
+/* (2026-12-04) the account code: id[16] + key[32] + the first 2 bytes of their SHA-256 (a typo check), "SSBU" + Crockford
+ * base32 in groups of 8 (80 characters). F1 > Online shows it to log in on the lobby's web pages (/live, /tournaments: the
+ * browser signs the lobby's nonce with it; ssbu_lobby.py web_login). Whoever has it is this account: never sent anywhere. */
+#define ACC_BYTES (LD_ID + LD_KEY + 2)
+int net_account_code(char *out, int n) {
+    static const char b32[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    if (n > 0) out[0] = 0;
+    if (!g_ld_on || n < 96) return 0;
+    uint8_t b[ACC_BYTES], h[32];
+    Sha256 s;
+    memcpy(b, g_ld_id, LD_ID); memcpy(b + LD_ID, g_ld_key, LD_KEY);
+    sha256_init(&s); sha256_add(&s, b, LD_ID + LD_KEY); sha256_end(&s, h);
+    b[LD_ID + LD_KEY] = h[0]; b[LD_ID + LD_KEY + 1] = h[1];
+    int o = snprintf(out, (size_t)n, "SSBU"), bits = 0, k = 0;
+    uint32_t acc = 0;
+    for (int i = 0; i < ACC_BYTES; i++) {
+        acc = (acc << 8) | b[i]; bits += 8;
+        while (bits >= 5) { if (k++ % 8 == 0) out[o++] = '-'; out[o++] = b32[(acc >> (bits - 5)) & 31]; bits -= 5; }
+    }
+    out[o] = 0;                                         /* (400 bits: 80 characters, nothing left over) */
+    return 1;
+}
 static int ladder_new_identity(void) {                  /* a new random id and key, written to graphics.ini; 1 = written */
     char t[2 * LD_KEY + 1];
     for (int i = 0; i < LD_ID; i += 8) { uint64_t r = rnd64(); memcpy(g_ld_id + i, &r, 8); }

@@ -2555,8 +2555,8 @@ const TX = {
       "<li>Primero juegas <b>10 games de clasificación</b> (\\"Sin rango 4/10\\"); después aparece tu rango.</li>" +
       "<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>" +
       "<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>" +
-      "<li>Si pierdes contra alguien <b>300 puntos o más por debajo</b> de ti, pierdes como máximo <b>12 puntos</b>: jugar con rangos más bajos no da miedo.</li>" +
-      "<li><b>Platino o más:</b> después de <b>3 días sin jugar</b> pierdes <b>15 puntos por día</b>, hasta el inicio de Oro I.</li>",
+      "<li>Contra alguien <b>300 puntos o más por debajo</b> de ti: si ganas, ganas como máximo <b>5</b>; si pierdes, pierdes lo normal (como se esperaba que ganaras, suele ser bastante). Para subir hay que ganarle a gente de tu nivel.</li>" +
+      "<li><b>Platino o más:</b> si en <b>3 días</b> no juegas contra alguien <b>de tu nivel</b> (a menos de 300 puntos por debajo, o más arriba), pierdes <b>15 puntos por día</b>, hasta el inicio de Oro I.</li>",
 
     fairList: "<li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>" +
       "<li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>" +
@@ -2591,8 +2591,8 @@ const TX = {
       "<li>You first play <b>10 placement games</b> (\\"Unranked 4/10\\"); then your rank shows.</li>" +
       "<li>Winning raises your rating and losing lowers it. Beating a stronger player gives more points.</li>" +
       "<li>You drop a division only a little under its line: one bad game does not drop you.</li>" +
-      "<li>Losing to someone <b>300 points or more below</b> you costs at most <b>12 points</b>: playing lower ranks is safe.</li>" +
-      "<li><b>Platinum and above:</b> after <b>3 days without playing</b> you lose <b>15 points a day</b>, down to the start of Gold I.</li>",
+      "<li>Against someone <b>300 points or more below</b> you: a win gives at most <b>5</b>; a loss costs the normal amount (you were expected to win, so usually a lot). You climb by beating people at your level.</li>" +
+      "<li><b>Platinum and above:</b> if in <b>3 days</b> you play nobody <b>at your level</b> (less than 300 points below you, or above), you lose <b>15 points a day</b>, down to the start of Gold I.</li>",
 
     fairList: "<li>After <b>10 games in a row against the same person</b> in a day, each game is worth a little less. Play several people to climb faster.</li>" +
       "<li>Two players in <b>the same house / the same network</b> earn nothing from each other.</li>" +
@@ -3305,7 +3305,7 @@ def start_status_server(lobby, bind, port, started):
                                    ("menos de %d" % ladder_mod.rank_floor(c + 1)) if c == ladder_mod.T_FIRST else
                                    "%d - %d" % (ladder_mod.rank_floor(c), ladder_mod.rank_floor(c + 1) - 1)}
                          for c in range(ladder_mod.T_FIRST, ladder_mod.T_GRAN_MAESTRO + 1)]
-                tiers.append({"code": ladder_mod.T_LEYENDA, "name": "Leyenda", "range": "el #1 de la temporada (Diamante o más)", "top": True})
+                tiers.append({"code": ladder_mod.T_LEYENDA, "name": "Leyenda", "range": "el #1 de la temporada, ya en Gran Maestro", "top": True})
                 season = ""
                 try:
                     db = sqlite3.connect(ld.path)

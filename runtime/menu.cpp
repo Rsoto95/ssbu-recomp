@@ -1534,6 +1534,23 @@ static void sec_experimental(void) {
 static float rank_floor(int code) {
     return code >= NET_RANK_GRAN_MAESTRO ? 2100.0f : code >= NET_RANK_MAESTRO ? 1950.0f : 1050.0f + (code - NET_RANK_FIRST) * 50.0f;
 }
+/* (2026-12-04) the account code: logs in on the lobby's web pages (/live: streams; /tournaments). In F1 > Online (the rooms
+ * tab, where the guides send the players) and under the rank in Experimental > Online play. */
+static void sec_account_code(void) {
+    static char code[128], said[96];
+    static bool show;
+    if (!code[0]) net_account_code(code, sizeof code);
+    if (code[0] && ImGui::TreeNode("Account code (log in on the web page: /live)##acc")) {
+        help("Paste it on the web page (http://<server>:8080/live, \"Stream your games\") to set up your stream. "
+             "The page never sends it: it only signs a proof with it. Whoever has it is you: never post it or give it to anyone.");
+        if (show) ImGui::TextUnformatted(code); else ImGui::TextDisabled("SSBU-********-********-...  (hidden)");
+        if (ImGui::SmallButton(show ? "Hide##acc" : "Show##acc")) show = !show;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Copy##acc")) { ImGui::SetClipboardText(code); snprintf(said, sizeof said, "Copied: paste it on the web page."); printf("menu: account code copied\n"); fflush(stdout); }
+        if (said[0]) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", said); }
+        ImGui::TreePop();
+    }
+}
 static void sec_rank(void) {
     NetLadder ld; net_ladder_get(&ld);
     if (ld.state == NET_LADDER_UNRANKED) { ImGui::TextDisabled("Rank: not ranked (%s)", ld.text); return; }
@@ -1601,6 +1618,7 @@ static void sec_online(void) {
     else ImGui::TextColored(col, "%s%s%s", ns.state >= 0 && ns.state <= 3 ? st[ns.state] : "?", O0.mode ? " - " : "", O0.mode ? k_online_name[O0.mode] : "");
     if (ns.state == NET_CONNECTED && ns.ping_ms >= 0) { ImGui::SameLine(); ImGui::Text("  ping %d ms", ns.ping_ms); }
     sec_rank();
+    sec_account_code();
     {   /* (2026-12-01) who waits for a rival now: the Battle Arenas where a host is alone (the lobby's "OA" block) */
         NetOpenArenas oa; net_open_arenas_get(&oa);
         ImGui::Separator();
@@ -2787,6 +2805,7 @@ static void sec_rooms(void) {
     static int sel = -1;
     static char pop_title[96], pop_text[512];
     int state = 0, n = net_rooms_get(rooms, 32, &state);
+    {   char c[128]; if (net_account_code(c, sizeof c)) { sec_account_code(); ImGui::Separator(); } }
     if (!state) {
         help("Online play is off: Experimental > Online play.");
         return;
