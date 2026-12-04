@@ -248,6 +248,9 @@ ADD_COLUMNS = (
     ("games", "flags", "INTEGER"), ("games", "stock", "INTEGER"),
     ("players", "decayed", "INTEGER NOT NULL DEFAULT 0"),      # (2026-12-03) days of decay applied since `active` (rule 1)
     ("players", "active", "REAL"),          # (2026-12-03) the last counted game against its level (rule 1; NULL: `played`)
+    # (2026-12-04) live streams (live.py): the account's stream on this server (its path, public, and its key, secret) and
+    # its YouTube channel (the id UC..., and the channel's title as YouTube shows it)
+    ("players", "stream_id", "TEXT"), ("players", "stream_key", "TEXT"), ("players", "yt_channel", "TEXT"), ("players", "yt_title", "TEXT"),
 )
 
 
@@ -576,6 +579,32 @@ class Ladder:
 
     def player(self, pid):
         return self.db.execute("SELECT name, rating, rd, vol, wins, losses FROM players WHERE id = ?", (pid,)).fetchone()
+
+    # ---- (2026-12-04) live streams (live.py, /live)
+    def stream_info(self, pid, new_key=False):
+        """an account's stream settings, made the first time: {"stream_id": its path on this server's video server
+        (s + 8 hex digits, public), "stream_key": the secret OBS sends, "youtube": its channel id or None, "yt_title"}.
+        new_key: a new secret (the old one stops working)."""
+        row = self.db.execute("SELECT stream_id, stream_key, yt_channel, yt_title FROM players WHERE id = ?", (pid,)).fetchone()
+        if row is None:
+            return None
+        sid, key, yt, title = row
+        if not sid:
+            while True:
+                sid = "s" + secrets.token_hex(4)
+                if self.db.execute("SELECT 1 FROM players WHERE stream_id = ?", (sid,)).fetchone() is None:
+                    break
+        if not key or new_key:
+            key = secrets.token_hex(12)
+        if (sid, key) != row[:2]:
+            self.db.execute("UPDATE players SET stream_id = ?, stream_key = ? WHERE id = ?", (sid, key, pid))
+            self.db.commit()
+        return {"stream_id": sid, "stream_key": key, "youtube": yt, "yt_title": title}
+
+    def set_youtube(self, pid, channel, title):
+        """an account's YouTube channel (None: none)"""
+        self.db.execute("UPDATE players SET yt_channel = ?, yt_title = ? WHERE id = ?", (channel or None, (title or "")[:80] or None, pid))
+        self.db.commit()
 
     # ---- ranks
     def beaten(self, acc, season=None):

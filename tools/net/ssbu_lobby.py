@@ -152,6 +152,12 @@ try:                         # tournament.py, the same way (1.7)
     _spec.loader.exec_module(tournament_mod)
 except (ImportError, OSError):
     tournament_mod = None
+try:                         # (2026-12-04) live.py, the same way: the players' streams on /live
+    _spec = importlib.util.spec_from_file_location("live", os.path.join(os.path.dirname(os.path.abspath(__file__)), "live.py"))
+    live_mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(live_mod)
+except (ImportError, OSError):
+    live_mod = None
 
 PROTO = 1
 LOBBY_VERSION = "2.0"
@@ -1128,6 +1134,24 @@ class TourneyMixin:
             raise tournament_mod.Error("log in again (paste your account code)")
         return v
 
+    def web_stream(self, token, action, a, now):
+        """(2026-12-04) a player's stream settings on /live (logged in with its account code): me (the settings, made the
+        first time), key (a new secret), youtube {"channel", "title"} (already checked by the HTTP thread; "" removes it)"""
+        if self.ladder is None:
+            raise tournament_mod.Error("this lobby has no accounts")
+        pid_hex, name, _ = self.web_who(token, now)
+        pid = bytes.fromhex(pid_hex)
+        if action == "youtube":
+            self.ladder.set_youtube(pid, a.get("channel") or None, a.get("title") or "")
+            self.say("live: %s %s" % (name, "links YouTube channel %s" % a["channel"] if a.get("channel") else "removes its YouTube channel"))
+        info = self.ladder.stream_info(pid, new_key=action == "key")
+        if info is None:
+            raise tournament_mod.Error("log in again (paste your account code)")
+        if action == "key":
+            self.say("live: %s takes a new stream key" % name)
+        info["name"] = name
+        return info
+
     def web_action(self, token, tid, action, a, now):
         """an organizer's action from the web page; returns {"ok": True} or raises Error (its text is shown)"""
         if self.tourneys is None:
@@ -1207,6 +1231,7 @@ class Lobby(TourneyMixin):
         self.lq_gone = {}         # (ladder match id, entrant) -> since when its game is gone (lq_guard)
         self.web_q = queue.Queue()   # (2026-11-02) the web page's organizer actions, done on the lobby's own thread
         self.web_tokens = {}      # token -> (account id hex, name, until): an organizer logged in on the web page
+        self.live = None          # (2026-12-04) live.Watcher: who streams now (main starts it with the ladder)
         self.arenas = {}          # 1.6: part (build, code) -> Arena
         self.halls = {}           # 1.9: (part, code) -> Hall
         self.halls_on = True      # (--no-halls: HALL is not answered, as an older lobby)
@@ -2411,6 +2436,77 @@ def online_json(lobby, now):
                        "arenas": arenas, "who": who})
 
 
+def live_json(lobby, now):
+    """(2026-12-04) /live.json: the streams live now (this server's video or YouTube; the account's name, rank, rating,
+    whom it fights and the score), the fights being played now (pairs, ranks, ratings, the session's score), the
+    latest games and how many were played today. Names only, never addresses or keys."""
+    ld = lobby.ladder
+    clients = list(lobby.by_at.values())
+    own, yt, since = lobby.live.snapshot() if lobby.live is not None else ({}, {}, {})
+    acc = live_mod.accounts_live(ld.path, own, yt) if live_mod is not None else {}
+
+    def score(c):
+        r = lobby.score.get(lobby.score_key(c))
+        return r[0] if r is not None and now - r[2] <= SCORE_IDLE else 0
+
+    by_acc = {bytes(c.ladder_id): c for c in clients if c.ladder_id is not None}
+    fights, seen = [], set()
+    for c in clients:
+        if not (c.rb_to and now - c.rb_at <= FIGHT_SEEN) or id(c) in seen:
+            continue
+        o = lobby.by_ip.get(c.rb_to)
+        if o is None or o is c:
+            continue
+        seen.update((id(c), id(o)))
+        side = [{"name": shown_name(x), "rank": lobby.rank_of(x), "rating": lobby.rating_of(x), "wins": score(x),
+                 "live": x.ladder_id is not None and bytes(x.ladder_id) in acc} for x in (c, o)]
+        fights.append({"a": side[0], "b": side[1]})
+    streams = []
+    for pid, a in acc.items():
+        c = by_acc.get(pid)
+        vs = None
+        if c is not None and c.rb_to and now - c.rb_at <= FIGHT_SEEN:
+            vs = lobby.by_ip.get(c.rb_to)
+        row = ld.player(pid)
+        rank = ld.rank_code(pid) if row else 0
+        base = {"name": a["name"], "rank": rank, "rating": int(round(row[1])) if row and rank >= 2 else 0, "online": c is not None,
+                "vs": shown_name(vs) if vs is not None else "", "score": [score(c), score(vs)] if vs is not None else None}
+        if a["stream_id"]:
+            streams.append(dict(base, key="own:" + a["stream_id"], kind="own", stream_id=a["stream_id"], proto=own[a["stream_id"]],
+                                since=since.get("own:" + a["stream_id"], now)))
+        if a["yt"] and c is not None:          # (YouTube: only while the player is online in the game)
+            streams.append(dict(base, key="yt:" + yt[a["yt"]], kind="youtube", video=yt[a["yt"]], since=since.get("yt:" + a["yt"], now)))
+    streams.sort(key=lambda s: (not s["vs"], -s["rank"], s["since"]))
+    recent = ld.recent(12)
+    for g in recent:
+        g.pop("chara", None)
+    return json.dumps({"streams": streams, "fights": fights, "recent": recent,
+                       "games_today": live_mod.games_today(ld.path, time.time()) if live_mod is not None else 0})
+
+
+def overlay_json(lobby, name, now):
+    """(2026-12-04) /overlay/<name>.json, the OBS overlay: the account's rank, rating, today's record, its last 5
+    counted games and, while it fights, the opponent and the session's score. None: no such account."""
+    ld = lobby.ladder
+    h = ld.history(name)
+    if h is None:
+        return None
+    games = [g for g in h["games"] if g["state"] in ("ok", "left") and g["won"] is not None][:5]
+    vs = None
+    for c in list(lobby.by_at.values()):
+        if shown_name(c).lower() == h["name"].lower() and c.rb_to and now - c.rb_at <= FIGHT_SEEN:
+            o = lobby.by_ip.get(c.rb_to)
+            if o is not None and o is not c:
+                def sc(x):
+                    r = lobby.score.get(lobby.score_key(x))
+                    return r[0] if r is not None and now - r[2] <= SCORE_IDLE else 0
+                vs = {"name": shown_name(o), "rank": lobby.rank_of(o), "rating": lobby.rating_of(o), "score": [sc(c), sc(o)]}
+            break
+    return json.dumps({"name": h["name"], "rank": h["rank"], "rating": h["rating"], "vs": vs,
+                       "today": list(live_mod.today_record(ld.path, h["name"], time.time())),
+                       "recent": [{"won": g["won"], "opponent": g["opponent"], "delta": g["delta"]} for g in games]})
+
+
 def status_json(lobby, started, now):
     """The /status document: counts only. Never addresses, names, lobby codes or builds."""
     return json.dumps({"up": True, "players": len(lobby.by_at), "rooms": len(lobby.rooms),
@@ -2514,8 +2610,12 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .lang { position: absolute; top: 12px; right: 16px; display: flex; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; overflow: hidden; }
 .lang button { border: 0; border-radius: 0; background: transparent; color: #fff; padding: 3px 11px; font-size: 13px; font-weight: 700; opacity: .75; }
 .lang button.on { background: rgba(255,255,255,.25); opacity: 1; }
+.nav { position: absolute; top: 12px; left: 16px; display: flex; gap: 6px; }
+.nav a { color: #fff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 3px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); opacity: .8; }
+.nav a.on, .nav a:hover { background: rgba(255,255,255,.25); opacity: 1; }
 </style></head><body><main>
-<header class="hero"><div class="lang" role="group" aria-label="Idioma / Language"><button data-lang="es">ES</button><button data-lang="en">EN</button></div>
+<header class="hero"><nav class="nav"><a href="ladder" class="on" data-i="navLadder"></a><a href="live" data-i="navLive"></a></nav>
+<div class="lang" role="group" aria-label="Idioma / Language"><button data-lang="es">ES</button><button data-lang="en">EN</button></div>
 <h1>&#127942; <span data-i="title"></span></h1><p id="season">&nbsp;</p><div class="stats" id="hstats"></div></header>
 <h2 data-i="live"></h2>
 <p class="rd" id="livec"></p>
@@ -2542,7 +2642,7 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp
 // ---- (2026-12-01) the page's language: Spanish or English (the ES | EN switch; kept in the browser; else the browser's own)
 const TX = {
   es: {
-    live: "Ahora en línea", rivalHow: "Para jugar con quien espera: en el juego <b>Online &gt; Battle Arenas &gt; buscar por Arena ID</b> y escribe",
+    navLadder: "Ranking", navLive: "&#128308; En vivo", live: "Ahora en línea", rivalHow: "Para jugar con quien espera: en el juego <b>Online &gt; Battle Arenas &gt; buscar por Arena ID</b> y escribe",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " en línea · " + w + " esperando rival · " + g + " arena" + (g === 1 ? "" : "s") + " jugando",
     waiting: "esperando", noWait: "Nadie espera ahora. Crea una arena en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
     noArena: "No hay arenas abiertas ahora. Crea una en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
@@ -2578,7 +2678,7 @@ const TX = {
     voidT: "Anular un game ya contado", gameNo: "# del game", voidB: "Anular", account: "Cuenta", ban: "Banear", unban: "Quitar ban", logout: "salir"
   },
   en: {
-    live: "Online now", rivalHow: "To play whoever is waiting: in the game <b>Online &gt; Battle Arenas &gt; search by Arena ID</b> and type",
+    navLadder: "Ranking", navLive: "&#128308; Live", live: "Online now", rivalHow: "To play whoever is waiting: in the game <b>Online &gt; Battle Arenas &gt; search by Arena ID</b> and type",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " online · " + w + " waiting for a rival · " + g + " arena" + (g === 1 ? "" : "s") + " being played",
     waiting: "waiting", noWait: "Nobody is waiting now. Create an arena in the game: everyone online sees your name and rank.",
     noArena: "No arenas open now. Create one in the game: everyone online sees your name and rank.",
@@ -3227,6 +3327,12 @@ function autoLoad() {                                 // (not while the organize
 
 # (2026-12-01) the ladder page signs the admin login with the tournament page's SHA-256 / HMAC-SHA256 (one copy of them)
 LADDER_PAGE = LADDER_PAGE.replace("/*SHA_JS*/", TOURNEY_PAGE[TOURNEY_PAGE.index("function sha256"):TOURNEY_PAGE.index("const hex = b =>")])
+# (2026-12-04) /live: the ladder page's style and rank pictures, the tournament page's account-code login (one copy of each)
+LIVE_PAGE = "" if live_mod is None else live_mod.LIVE_PAGE.replace(
+    "/*CSS*/", LADDER_PAGE[LADDER_PAGE.index("<style>") + len("<style>"):LADDER_PAGE.index("</style>")]).replace(
+    "/*RANK_JS*/", LADDER_PAGE[LADDER_PAGE.index("const METAL"):LADDER_PAGE.index("let ICONS")] +
+    LADDER_PAGE[LADDER_PAGE.index("function rankColor"):LADDER_PAGE.index("async function show")]).replace(
+    "/*LOGIN_JS*/", TOURNEY_PAGE[TOURNEY_PAGE.index("const B32"):TOURNEY_PAGE.index("const hex = b =>")])
 
 
 # (2026-12-01) the rank emblems of /ladder: media/ranks/<name>.png of the repository (deploy_lobby.sh installs them in
@@ -3353,6 +3459,18 @@ def start_status_server(lobby, bind, port, started):
                 doc = tourney_json(ld.path, int(tid)) if tid.isdigit() else None
                 if doc is not None:
                     return 200, json.dumps(doc).encode(), "application/json"
+            if ld is not None and live_mod is not None and path == "/live":        # (2026-12-04) the players' streams
+                return 200, LIVE_PAGE.encode(), "text/html; charset=utf-8"
+            if ld is not None and live_mod is not None and path == "/live.json":
+                return 200, live_json(lobby, time.monotonic()).encode(), "application/json"
+            if ld is not None and live_mod is not None and path.startswith("/overlay/"):
+                rest = urllib.parse.unquote(path[len("/overlay/"):])
+                if rest.endswith(".json"):
+                    doc = overlay_json(lobby, rest[:-len(".json")], time.monotonic())
+                    if doc is not None:
+                        return 200, doc.encode(), "application/json"
+                elif rest:
+                    return 200, live_mod.OVERLAY_PAGE.encode(), "text/html; charset=utf-8"
             if ld is not None and path.startswith("/player/") and path.endswith(".json"):
                 h = ld.history(urllib.parse.unquote(path[len("/player/"):-len(".json")]))
                 if h is not None:
@@ -3388,6 +3506,18 @@ def start_status_server(lobby, bind, port, started):
                 return
             tok = (self.headers.get("Authorization") or "").replace("Bearer", "").strip()
             code, out = 404, {"error": "not found"}
+            if path == "/api/stream_auth":                  # (2026-12-04) MediaMTX on this machine: may it publish / read?
+                ok = False
+                if self.client_address[0] in ("127.0.0.1", "::1") and lobby.ladder is not None and live_mod is not None:
+                    try:
+                        ok, who = live_mod.stream_auth(lobby.ladder.path, a)
+                    except sqlite3.Error:
+                        ok, who = False, ""
+                    if a.get("action") == "publish":
+                        lobby.say("live: %s on the video server (%s)" % ("%s publishes" % who if ok else "a wrong key / path was refused", a.get("protocol", "?")))
+                self.head(200 if ok else 401, b"{}", "application/json")
+                self.wfile.write(b"{}")
+                return
             if lobby.tourneys is not None and tournament_mod is not None:
                 try:
                     if path == "/api/nonce":
@@ -3401,6 +3531,19 @@ def start_status_server(lobby, bind, port, started):
                         code = 200
                     elif path == "/api/ladder_login":           # (2026-12-01) the ladder's admin panel
                         out = lobby.web_call(lambda now: lobby.web_ladder_login(a, now))
+                        code = 200
+                    elif path in ("/api/stream/me", "/api/stream/key") and live_mod is not None:     # (2026-12-04) /live
+                        act = path[len("/api/stream/"):]
+                        out = lobby.web_call(lambda now: lobby.web_stream(tok, act, {}, now))
+                        code = 200
+                    elif path == "/api/stream/youtube" and live_mod is not None:
+                        lobby.web_call(lambda now: lobby.web_who(tok, now))      # (logged in first: the check below fetches YouTube)
+                        ch = " ".join(str(a.get("channel", "")).split())[:300]
+                        try:
+                            cid, title = live_mod.yt_resolve(ch) if ch else ("", "")
+                            out = lobby.web_call(lambda now: lobby.web_stream(tok, "youtube", {"channel": cid, "title": title}, now))
+                        except live_mod.LiveError as e:
+                            out = {"error": str(e)}
                         code = 200
                     elif path.startswith("/api/ladder/"):
                         act = path[len("/api/ladder/"):]
@@ -3467,6 +3610,8 @@ def main():
     ap.add_argument("--relay-secret", default="", help="a file with the key of the relay near the players (ssbu_relay.py); empty: no relay")
     ap.add_argument("--arena-streak", type=int, default=3, help="arena: wins in a row after which the winner goes to the back of the queue too (default 3, 0: no limit)")
     ap.add_argument("--ladder-stages", default="", help="ladder: the legal stages, comma-separated stage ids (match block + 0x420, hex or decimal; empty: any)")
+    ap.add_argument("--live-api", default=live_mod.MTX_API if live_mod is not None else "off",
+                    help="live streams (/live): MediaMTX's control API (deploy_live.sh); off: no /live watcher")
     ap.add_argument("--no-halls", action="store_true", help="halls (1.9: several pairs playing at once) off: HALL is not answered, as an older lobby")
     o = ap.parse_args()
     ladder = None
@@ -3534,6 +3679,10 @@ def main():
             lobby.say("ladder: admin panel on /ladder (key from %s)" % o.ladder_admin_key)
         lobby.say("tournaments: %s" % ("off (tournament.py is not next to ssbu_lobby.py)" if lobby.tourneys is None else
                                        "made by %s" % (", ".join(admins) if admins else "any account")))
+        if live_mod is not None and o.status_port and o.live_api != "off":       # (2026-12-04) the players' streams on /live
+            lobby.live = live_mod.Watcher(o.ladder_db, lambda: [x.ladder_id for x in list(lobby.by_at.values()) if x.ladder_id is not None],
+                                          api=o.live_api, log=lobby.say).start()
+            lobby.say("live: /live (YouTube; this server's video through MediaMTX at %s)" % o.live_api)
     if o.status_port:
         srv = start_status_server(lobby, o.status_bind, o.status_port, started)
         lobby.say("status endpoint on http://%s:%d/status%s" % (srv.server_address[:2] + (" (ladder: /ladder)" if ladder is not None else "",)))

@@ -27,6 +27,8 @@
 #       sudo ssbu-account merge <keep> <other> | merge-machines | season-new <name> | reviews | approve <id> | void <id>
 #                                                     (2026-12-01) ranks: accounts, seasons and the games waiting for review
 #   Ranks admin panel on /ladder: its key is made once in /etc/ssbu-ladder-admin.key (sudo cat it, paste it in the page).
+# Live streams (live.py, next to ssbu_lobby.py; with the ladder): /live shows the fights being played and the players'
+#   streams (their YouTube channel, or this server's video: run deploy_live.sh too, for MediaMTX).
 # Tournaments (tournament.py, next to ssbu_lobby.py; with the ladder): made and played in the game (F1 > Tournament), the
 #   brackets on https://<domain>/tournaments. By default any account may make one; to allow only some:
 #       sudo LADDER_OPEN=1 TOURNAMENT_ADMINS="Rober,napky" bash deploy_lobby.sh
@@ -64,6 +66,8 @@ if [ "$LADDER" != off ] && [ "$LADDER" != 0 ]; then
     install -m 644 "$HERE/ladder.py" /opt/ssbu-lobby/ladder.py
     if [ -f "$HERE/tournament.py" ]; then install -m 644 "$HERE/tournament.py" /opt/ssbu-lobby/tournament.py   # (tournaments: with the ladder)
     else echo "note: tournament.py is not next to this script: no tournaments"; fi
+    if [ -f "$HERE/live.py" ]; then install -m 644 "$HERE/live.py" /opt/ssbu-lobby/live.py   # (2026-12-04) /live: the players' streams
+    else echo "note: live.py is not next to this script: no /live page"; fi
     # (2026-12-01) the rank emblems of /ladder: a ranks/ folder next to this script, else the repository's media/ranks
     RANKS_SRC=""
     for d in "$HERE/ranks" "$HERE/../../media/ranks"; do [ -f "$d/master.png" ] && { RANKS_SRC="$d"; break; }; done
