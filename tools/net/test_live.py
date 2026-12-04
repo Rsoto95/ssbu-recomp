@@ -83,6 +83,26 @@ class YouTubeTest(unittest.TestCase):
             raise OSError("no network")
         self.assertIsNone(LV.yt_live_video(CH, down))
 
+    def test_viewers(self):
+        """(2026-12-04) how many watch: YouTube's count on the live page, MediaMTX's readers less the HLS muxer"""
+        real = ('"videoViewCountRenderer":{"viewCount":{"runs":[{"text":"5,917"},{"text":" watching now"}]},"isLive":true,'
+                '"extraShortViewCount":{"simpleText":"5.9K"},"entityKey":"x","originalViewCount":"5917"}}')
+        self.assertEqual(LV.yt_viewers_in(real), 5917)
+        self.assertEqual(LV.yt_viewers_in(LIVE_PAGE), 12)                    # (no originalViewCount: the text's digits)
+        self.assertIsNone(LV.yt_viewers_in(CHANNEL_PAGE))
+        self.assertEqual(LV.yt_live(CH, lambda u: LIVE_PAGE), ("Abc_def-123", 12))
+        self.assertEqual(LV.yt_live(CH, lambda u: CHANNEL_PAGE), (None, None))
+        mtx = FakeMediaMTX()
+        try:
+            mtx.paths = [{"name": "s0000000a", "ready": True, "source": {"type": "webRTCSession"},
+                          "readers": [{"type": "webRTCSession"}, {"type": "webRTCSession"}, {"type": "hlsMuxer"}]},
+                         {"name": "s0000000b", "ready": True, "source": {"type": "rtmpConn"}, "readers": [{"type": "hlsMuxer"}]}]
+            seen = {}
+            self.assertEqual(LV.mtx_paths(mtx.url, viewers=seen), {"s0000000a": "webrtc", "s0000000b": "hls"})
+            self.assertEqual(seen, {"s0000000a": 2, "s0000000b": None})
+        finally:
+            mtx.srv.shutdown()
+
     def test_day_start(self):
         t = 1764800000.0                                         # (2025-12-03 22:13 UTC: 16:13 in Mexico)
         self.assertEqual(LV.day_start(t), 1764741600.0)          # (06:00 UTC: Mexico's midnight)

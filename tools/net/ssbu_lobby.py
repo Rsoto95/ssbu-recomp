@@ -2443,6 +2443,7 @@ def live_json(lobby, now):
     ld = lobby.ladder
     clients = list(lobby.by_at.values())
     own, yt, since = lobby.live.snapshot() if lobby.live is not None else ({}, {}, {})
+    watching = lobby.live.viewers() if lobby.live is not None and hasattr(lobby.live, "viewers") else {}
     acc = live_mod.accounts_live(ld.path, own, yt) if live_mod is not None else {}
 
     def score(c):
@@ -2473,9 +2474,10 @@ def live_json(lobby, now):
                 "vs": shown_name(vs) if vs is not None else "", "score": [score(c), score(vs)] if vs is not None else None}
         if a["stream_id"]:
             streams.append(dict(base, key="own:" + a["stream_id"], kind="own", stream_id=a["stream_id"], proto=own[a["stream_id"]],
-                                since=since.get("own:" + a["stream_id"], now)))
+                                since=since.get("own:" + a["stream_id"], now), viewers=watching.get("own:" + a["stream_id"])))
         if a["yt"] and c is not None:          # (YouTube: only while the player is online in the game)
-            streams.append(dict(base, key="yt:" + yt[a["yt"]], kind="youtube", video=yt[a["yt"]], since=since.get("yt:" + a["yt"], now)))
+            streams.append(dict(base, key="yt:" + yt[a["yt"]], kind="youtube", video=yt[a["yt"]], since=since.get("yt:" + a["yt"], now),
+                                viewers=watching.get("yt:" + yt[a["yt"]])))
     streams.sort(key=lambda s: (not s["vs"], -s["rank"], s["since"]))
     recent = ld.recent(12)
     for g in recent:

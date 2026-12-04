@@ -115,11 +115,29 @@ def yt_resolve(text, get=yt_get):
 def yt_live_video(channel, get=yt_get):
     """the id of the channel's live video now, or None (the channel's /live page: a watch page of a video being
     streamed now; else YouTube shows the channel's page). An error of the network: None."""
+    return yt_live(channel, get)[0]
+
+
+def yt_live(channel, get=yt_get):
+    """(the channel's live video id or None, how many watch it now or None): yt_live_video's look, with the count"""
     try:
         page = get("https://www.youtube.com/channel/%s/live" % channel)
     except (OSError, ValueError):
+        return None, None
+    vid = yt_live_in(page, channel)
+    return vid, (yt_viewers_in(page) if vid else None)
+
+
+def yt_viewers_in(page):
+    """(2026-12-04) how many watch the live video now: its view count renderer's "originalViewCount" (a live one counts
+    the viewers now, "5,917 watching now"), else the digits of its first text. None: not found."""
+    m = re.search(r'"videoViewCountRenderer":\{.{0,800}?"originalViewCount":"(\d+)"', page)
+    if not m:
+        m = re.search(r'"videoViewCountRenderer":\{"viewCount":\{"runs":\[\{"text":"([\d,.\s\u00a0]+)"', page)
+    if not m:
         return None
-    return yt_live_in(page, channel)
+    digits = re.sub(r"\D", "", m.group(1))
+    return int(digits) if digits else None
 
 
 def yt_live_in(page, channel):
@@ -158,9 +176,11 @@ def stream_auth(db_path, a):
     return ok, row[2] if ok else ""
 
 
-def mtx_paths(api, timeout=2.0):
+def mtx_paths(api, timeout=2.0, viewers=None):
     """{path: "webrtc" | "hls"} of the paths MediaMTX has a stream on now (the protocol the page shows it with: WebRTC
-    for a WHIP stream, HLS for RTMP: OBS's RTMP sends AAC sound and B-frames, which browsers' WebRTC does not play)"""
+    for a WHIP stream, HLS for RTMP: OBS's RTMP sends AAC sound and B-frames, which browsers' WebRTC does not play).
+    viewers (a dict): filled with {path: how many watch it now}: its readers, but not the HLS muxer (one reader for
+    all of HLS's viewers, who are not counted: an HLS stream gets None)"""
     out = {}
     for page in range(20):
         with urllib.request.urlopen("%s/v3/paths/list?itemsPerPage=100&page=%d" % (api, page), timeout=timeout) as r:
@@ -172,6 +192,9 @@ def mtx_paths(api, timeout=2.0):
                 continue
             src = str((it.get("source") or {}).get("type", ""))
             out[name] = "webrtc" if src.lower().startswith("webrtc") else "hls"
+            if viewers is not None:
+                readers = [str((x or {}).get("type", "")) for x in it.get("readers") or []]
+                viewers[name] = None if out[name] == "hls" else sum(1 for t in readers if not t.lower().startswith("hls"))
         if page + 1 >= int(doc.get("pageCount") or 1):
             break
     return out
@@ -186,6 +209,7 @@ class Watcher:
         self.db_path, self.online, self.api, self.log, self.now = db_path, online, api, log, now
         self.lock = threading.Lock()
         self.own, self.yt = {}, {}
+        self.watching = {}               # (2026-12-04) "own:<id>" / "yt:<video>" -> how many watch it now (None: not known)
         self.since = {}                  # "own:<id>" / "yt:<channel>" -> when it was first seen live
         self.yt_next = {}                # channel -> when to look again
         self.mtx_ok = None               # (the log says it once when MediaMTX answers or stops answering)
@@ -199,6 +223,11 @@ class Watcher:
         with self.lock:
             return dict(self.own), dict(self.yt), dict(self.since)
 
+    def viewers(self):
+        """{"own:<stream id>" / "yt:<video id>": how many watch it now, or None}"""
+        with self.lock:
+            return dict(self.watching)
+
     def run(self):
         while not self.stop:
             try:
@@ -209,8 +238,9 @@ class Watcher:
 
     def tick(self):
         now = self.now()
+        seen = {}
         try:
-            own = mtx_paths(self.api)
+            own = mtx_paths(self.api, viewers=seen)
             if self.mtx_ok is not True:
                 self.log("live: the video server (MediaMTX) answers")
             self.mtx_ok = True
@@ -223,16 +253,19 @@ class Watcher:
         done = 0
         yt = {}
         with self.lock:
-            old_yt = dict(self.yt)
+            old_yt, old_watching = dict(self.yt), dict(self.watching)
+        watching = {"own:" + k: v for k, v in seen.items() if k in own}
         for ch in channels:
             if self.yt_next.get(ch, 0) <= now and done < YT_PER_TICK:
-                vid = yt_live_video(ch)
+                vid, n = yt_live(ch)
                 self.yt_next[ch] = now + YT_EVERY
                 done += 1
             else:
                 vid = old_yt.get(ch)
+                n = old_watching.get("yt:" + vid) if vid else None
             if vid:
                 yt[ch] = vid
+                watching["yt:" + vid] = n
         for ch in list(self.yt_next):
             if ch not in channels:
                 del self.yt_next[ch]
@@ -245,7 +278,7 @@ class Watcher:
                     del self.since[k]
             started = [s for s in own if s not in self.own] + [c for c in yt if c not in self.yt]
             ended = [s for s in self.own if s not in own] + [c for c in self.yt if c not in yt]
-            self.own, self.yt = own, yt
+            self.own, self.yt, self.watching = own, yt, watching
         for s in started:
             self.log("live: %s is live (%s)" % (self.who(s), "this server" if s in own else "YouTube"))
         for s in ended:
@@ -360,6 +393,7 @@ body.fsOn { overflow: hidden; }
 .pn small { display: block; color: var(--muted); font-size: 12.5px; }
 .tag { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; color: #fff; }
 .tag.yt { background: #e62117; } .tag.own { background: var(--accent); } .tag.on { background: var(--loss); }
+.tag.eye { background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.35); }
 .tag.on::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #fff; animation: blink 1.4s infinite; }
 @keyframes blink { 50% { opacity: .25; } }
 .fights { display: flex; flex-direction: column; gap: 8px; }
@@ -417,7 +451,7 @@ const TX = {
       "<li>Copia el <b>Servidor</b> y el <b>Bearer Token</b> de abajo en esos dos campos y dale a <b>Aceptar</b>.</li>" +
       "<li>En <b>Ajustes &gt; Salida</b> (modo Sencillo): <b>Tasa de bits de video 3000–4500 Kbps</b>. En <b>Ajustes &gt; Video</b>: resolución de salida <b>1280x720</b>, <b>60</b> (o 30) FPS.</li>" +
       "<li>Dale a <b>Iniciar transmisión</b>. Tu partida aparece arriba en esta página en unos segundos.</li>",
-    full: "Pantalla completa", exitFull: "Salir", server: "Servidor", token: "Bearer Token", copy: "Copiar", copied: "Copiado",
+    watching: n => n === 1 ? "1 viendo" : n + " viendo", full: "Pantalla completa", exitFull: "Salir", server: "Servidor", token: "Bearer Token", copy: "Copiar", copied: "Copiado",
     keyWarn: "El Bearer Token es secreto: con él cualquiera podría transmitir con tu nombre. Si se lo pasaste a alguien, dale a <b>Nueva clave</b> y pon la nueva en OBS.",
     newKey: "Nueva clave", newKeyOk: "Clave nueva lista. Cámbiala en OBS (Ajustes > Emisión > Bearer Token).",
     rtmpT: "¿Tu OBS es viejo y no tiene WHIP?", rtmpP: "Usa <b>Servicio: Personalizado</b>, este <b>Servidor</b> y deja la <b>Clave de retransmisión</b> vacía. Se ve con unos 5–10 segundos de retraso.",
@@ -454,7 +488,7 @@ const TX = {
       "<li>Copy the <b>Server</b> and the <b>Bearer Token</b> below into those two fields and press <b>OK</b>.</li>" +
       "<li>In <b>Settings &gt; Output</b> (Simple mode): <b>Video Bitrate 3000–4500 Kbps</b>. In <b>Settings &gt; Video</b>: output resolution <b>1280x720</b>, <b>60</b> (or 30) FPS.</li>" +
       "<li>Press <b>Start Streaming</b>. Your game shows up at the top of this page within seconds.</li>",
-    full: "Full screen", exitFull: "Close", server: "Server", token: "Bearer Token", copy: "Copy", copied: "Copied",
+    watching: n => n === 1 ? "1 watching" : n + " watching", full: "Full screen", exitFull: "Close", server: "Server", token: "Bearer Token", copy: "Copy", copied: "Copied",
     keyWarn: "The Bearer Token is secret: with it anyone could stream under your name. If you gave it to someone, press <b>New key</b> and put the new one in OBS.",
     newKey: "New key", newKeyOk: "New key ready. Change it in OBS (Settings > Stream > Bearer Token).",
     rtmpT: "Is your OBS old, without WHIP?", rtmpP: "Use <b>Service: Custom</b>, this <b>Server</b> and leave the <b>Stream Key</b> empty. It shows with about 5–10 seconds of delay.",
@@ -488,7 +522,8 @@ function src(s) {
 const frame = s => "<iframe src='" + esc(src(s)) + "' allow='autoplay; encrypted-media; picture-in-picture; fullscreen' referrerpolicy='strict-origin-when-cross-origin' allowfullscreen webkitallowfullscreen scrolling=no></iframe>";
 const pl = (name, rank, rating) => emblem(rank >= 2 ? rank : 1, 30) + "<span class=pn><b>" + esc(name) + "</b><small>" + esc(rank >= 2 ? rankName(rank) : T.unranked) + (rating ? " · " + rating : "") + "</small></span>";
 let featKey = "", featSrc = "";
-const tags = s => "<span class='tag " + (s.kind === "youtube" ? "yt" : "own") + "'>" + (s.kind === "youtube" ? T.yt : T.own) + "</span><span class='tag on'>" + T.on + "</span>";
+const watch = s => s.viewers == null ? "" : "<span class='tag eye' title='" + esc(T.watching(s.viewers)) + "'>&#128065; " + s.viewers + "</span>";
+const tags = s => "<span class='tag " + (s.kind === "youtube" ? "yt" : "own") + "'>" + (s.kind === "youtube" ? T.yt : T.own) + "</span><span class='tag on'>" + T.on + "</span>" + watch(s);
 function featBar(s) {
   const me = "<span class=p>" + pl(s.name, s.rank, s.rating) + "</span>";
   if (!s.vs) return me + "<span class=sc><small>" + (s.online ? T.notFighting : T.offGame) + "</small></span><span></span>";
@@ -513,6 +548,7 @@ function showStreams(list) {
   const th = box.querySelector(".thumbs");
   th.innerHTML = list.length < 2 ? "" : list.map(s => "<button class='th" + (s.key === featKey ? " on" : "") + "' data-k='" + esc(s.key) + "'>" +
     "<span class=top>" + "<span class=who>" + emblem(s.rank >= 2 ? s.rank : 1, 24) + "<b>" + esc(s.name) + "</b></span><span class='tag " + (s.kind === "youtube" ? "yt" : "own") + "'>" + (s.kind === "youtube" ? "YT" : "SSBU") + "</span></span>" +
+    (s.viewers == null ? "" : "<span class=vs>&#128065; " + esc(T.watching(s.viewers)) + "</span>") +
     "<span class=vs>" + (s.vs ? T.fightingVs + " <b>" + esc(s.vs) + "</b>" + (s.score ? " · " + s.score.join("–") : "") : (s.online ? T.notFighting : T.offGame)) + "</span></button>").join("");
   th.querySelectorAll(".th").forEach(b => b.onclick = () => { featKey = b.dataset.k; showStreams(lastStreams); box.scrollIntoView({behavior: "smooth", block: "start"}); });
 }
