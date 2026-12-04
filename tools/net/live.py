@@ -339,6 +339,9 @@ LIVE_PAGE = r"""<!doctype html>
 .feat { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow); }
 .feat .vid { position: relative; aspect-ratio: 16 / 9; background: #000; }
 .feat .vid iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.feat .vid .fsb { position: absolute; top: 8px; right: 8px; z-index: 2; border: 0; border-radius: 8px; background: rgba(0,0,0,.55); color: #fff; font-size: 13px; font-weight: 700; padding: 6px 10px; cursor: pointer; }
+.feat .vid.fs { position: fixed; inset: 0; z-index: 1000; aspect-ratio: auto; width: 100vw; height: 100vh; height: 100dvh; }
+body.fsOn { overflow: hidden; }
 .feat .vid .tags { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; pointer-events: none; z-index: 1; }
 .fbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 12px; padding: 12px 18px; }
 .fbar .p { display: flex; align-items: center; gap: 9px; min-width: 0; } .fbar .p.r { flex-direction: row-reverse; text-align: right; }
@@ -414,7 +417,7 @@ const TX = {
       "<li>Copia el <b>Servidor</b> y el <b>Bearer Token</b> de abajo en esos dos campos y dale a <b>Aceptar</b>.</li>" +
       "<li>En <b>Ajustes &gt; Salida</b> (modo Sencillo): <b>Tasa de bits de video 3000–4500 Kbps</b>. En <b>Ajustes &gt; Video</b>: resolución de salida <b>1280x720</b>, <b>60</b> (o 30) FPS.</li>" +
       "<li>Dale a <b>Iniciar transmisión</b>. Tu partida aparece arriba en esta página en unos segundos.</li>",
-    server: "Servidor", token: "Bearer Token", copy: "Copiar", copied: "Copiado",
+    full: "Pantalla completa", exitFull: "Salir", server: "Servidor", token: "Bearer Token", copy: "Copiar", copied: "Copiado",
     keyWarn: "El Bearer Token es secreto: con él cualquiera podría transmitir con tu nombre. Si se lo pasaste a alguien, dale a <b>Nueva clave</b> y pon la nueva en OBS.",
     newKey: "Nueva clave", newKeyOk: "Clave nueva lista. Cámbiala en OBS (Ajustes > Emisión > Bearer Token).",
     rtmpT: "¿Tu OBS es viejo y no tiene WHIP?", rtmpP: "Usa <b>Servicio: Personalizado</b>, este <b>Servidor</b> y deja la <b>Clave de retransmisión</b> vacía. Se ve con unos 5–10 segundos de retraso.",
@@ -451,7 +454,7 @@ const TX = {
       "<li>Copy the <b>Server</b> and the <b>Bearer Token</b> below into those two fields and press <b>OK</b>.</li>" +
       "<li>In <b>Settings &gt; Output</b> (Simple mode): <b>Video Bitrate 3000–4500 Kbps</b>. In <b>Settings &gt; Video</b>: output resolution <b>1280x720</b>, <b>60</b> (or 30) FPS.</li>" +
       "<li>Press <b>Start Streaming</b>. Your game shows up at the top of this page within seconds.</li>",
-    server: "Server", token: "Bearer Token", copy: "Copy", copied: "Copied",
+    full: "Full screen", exitFull: "Close", server: "Server", token: "Bearer Token", copy: "Copy", copied: "Copied",
     keyWarn: "The Bearer Token is secret: with it anyone could stream under your name. If you gave it to someone, press <b>New key</b> and put the new one in OBS.",
     newKey: "New key", newKeyOk: "New key ready. Change it in OBS (Settings > Stream > Bearer Token).",
     rtmpT: "Is your OBS old, without WHIP?", rtmpP: "Use <b>Service: Custom</b>, this <b>Server</b> and leave the <b>Stream Key</b> empty. It shows with about 5–10 seconds of delay.",
@@ -482,7 +485,7 @@ function src(s) {
   if (s.kind === "youtube") return "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(s.video) + "?autoplay=1&mute=1&playsinline=1";
   return "http://" + HOST + (s.proto === "webrtc" ? ":8889/" : ":8888/") + encodeURIComponent(s.stream_id) + "/?muted=true&autoplay=true&controls=true";
 }
-const frame = s => "<iframe src='" + esc(src(s)) + "' allow='autoplay; encrypted-media; picture-in-picture; fullscreen' referrerpolicy='strict-origin-when-cross-origin' scrolling=no></iframe>";
+const frame = s => "<iframe src='" + esc(src(s)) + "' allow='autoplay; encrypted-media; picture-in-picture; fullscreen' referrerpolicy='strict-origin-when-cross-origin' allowfullscreen webkitallowfullscreen scrolling=no></iframe>";
 const pl = (name, rank, rating) => emblem(rank >= 2 ? rank : 1, 30) + "<span class=pn><b>" + esc(name) + "</b><small>" + esc(rank >= 2 ? rankName(rank) : T.unranked) + (rating ? " · " + rating : "") + "</small></span>";
 let featKey = "", featSrc = "";
 const tags = s => "<span class='tag " + (s.kind === "youtube" ? "yt" : "own") + "'>" + (s.kind === "youtube" ? T.yt : T.own) + "</span><span class='tag on'>" + T.on + "</span>";
@@ -497,7 +500,8 @@ function showStreams(list) {
   if (!list.length) { box.innerHTML = "<div class=empty>" + T.noStreams + "</div>"; featKey = featSrc = ""; return; }
   if (!list.some(s => s.key === featKey)) featKey = list[0].key;
   const f = list.find(s => s.key === featKey);
-  if (!box.querySelector(".feat")) box.innerHTML = "<div class=feat><div class=vid><div class=tags></div></div><div class=fbar></div></div><div class=thumbs></div>";
+  if (!box.querySelector(".feat")) box.innerHTML = "<div class=feat><div class=vid><div class=tags></div><button class=fsb>&#x26F6; " + T.full + "</button></div><div class=fbar></div></div><div class=thumbs></div>";
+  if (!box.dataset.fs) { box.dataset.fs = 1; box.addEventListener("click", e => { if (e.target.closest(".fsb")) fullScreen(box.querySelector(".feat .vid")); }); }
   const vid = box.querySelector(".feat .vid");
   if (featSrc !== src(f)) {               // (only when another stream comes here: the playing one is never reloaded)
     featSrc = src(f);
@@ -513,6 +517,17 @@ function showStreams(list) {
   th.querySelectorAll(".th").forEach(b => b.onclick = () => { featKey = b.dataset.k; showStreams(lastStreams); box.scrollIntoView({behavior: "smooth", block: "start"}); });
 }
 let lastStreams = [];
+// full screen: the browser's own where it has it (computers, Android: then turned sideways), else (iPhone) the player over the whole page
+function fullScreen(v) {
+  const b = v.querySelector(".fsb");
+  if (document.fullscreenElement || document.webkitFullscreenElement) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+  if (v.classList.contains("fs")) { v.classList.remove("fs"); document.body.classList.remove("fsOn"); b.innerHTML = "&#x26F6; " + T.full; return; }
+  const go = v.requestFullscreen || v.webkitRequestFullscreen;
+  if (go) {
+    Promise.resolve(go.call(v)).then(() => { try { screen.orientation.lock("landscape").catch(() => {}); } catch (e) {} })
+      .catch(() => { v.classList.add("fs"); document.body.classList.add("fsOn"); b.innerHTML = "&#x2715; " + T.exitFull; });
+  } else { v.classList.add("fs"); document.body.classList.add("fsOn"); b.innerHTML = "&#x2715; " + T.exitFull; }
+}
 async function refresh() {
   try {
     const o = await (await fetch("live.json")).json();
