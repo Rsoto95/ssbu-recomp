@@ -1501,7 +1501,10 @@ def log_upload(client, hdr, body):
         length = int(hdr.get("content-length", "0"))
     except ValueError:
         length = 0
-    if not LOG_UPLOADS.allow(client.who.rsplit(":", 1)[0]):       # (2026-12-05, security: per address)
+    ip = client.who.rsplit(":", 1)[0]
+    if ip == "127.0.0.1" and hdr.get("x-forwarded-for"):         # (through this server's own https proxy)
+        ip = hdr["x-forwarded-for"].split(",")[-1].strip()
+    if not LOG_UPLOADS.allow(ip):                                 # (2026-12-05, security: per address)
         client.s.sendall(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
         return
     if not LOG_DIR[0] or hdr.get("x-ssbu-key") != "ssbu-logs-1" or not 0 < length <= LOG_MAX_BYTES:

@@ -1632,7 +1632,7 @@ static void sec_account_code(void) {
     static bool show;
     if (!code[0]) net_account_code(code, sizeof code);
     if (code[0] && ImGui::TreeNode("Account code (log in on the web page: /live)##acc")) {
-        help("Paste it on the web page (http://<server>:8080/live, \"Stream your games\") to set up your stream. "
+        help("Paste it on the web page (https://160-34-219-118.sslip.io:8443/live, \"Stream your games\") to set up your stream. "
              "The page never sends it: it only signs a proof with it. Whoever has it is you: never post it or give it to anyone.");
         if (show) ImGui::TextUnformatted(code); else ImGui::TextDisabled("SSBU-********-********-...  (hidden)");
         if (ImGui::SmallButton(show ? "Hide##acc" : "Show##acc")) show = !show;
@@ -1691,7 +1691,8 @@ static void sec_rank(void) {
         char host[256];
         snprintf(host, sizeof host, "%s", O.server);
         char *colon = strrchr(host, ':'); if (colon) *colon = 0;
-        snprintf(line, sizeof line, "http://%s:8080/ladder", host);
+        if (!strcmp(host, "160.34.219.118")) snprintf(line, sizeof line, "https://160-34-219-118.sslip.io:8443/ladder");   /* (2026-12-05: https) */
+        else snprintf(line, sizeof line, "http://%s:8080/ladder", host);
         ImGui::Text("The full table: %s", line);
         ImGui::SameLine();
         if (ImGui::SmallButton("Copy##rankweb")) { ImGui::SetClipboardText(line); printf("menu: ranking page link copied\n"); fflush(stdout); }
