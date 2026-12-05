@@ -2354,7 +2354,16 @@ static int sec_hall(void) {
     ImGui::SameLine();
     if (ImGui::Button("Copy##hall")) { ImGui::SetClipboardText(h.code); printf("menu: hall code copied\n"); fflush(stdout); }
     ImGui::SameLine();
-    if (ImGui::Button("Leave the hall")) { net_hall_op(NET_HALL_LEAVE, 0, ""); printf("menu: hall %s left\n", h.code); fflush(stdout); }
+    {   static int sure;                                /* (2026-12-05, owner) asked first: nobody leaves by mistake */
+        if (!sure) { if (ImGui::Button("Leave the Custom Room")) sure = 1; }
+        else {
+            ImGui::TextColored(gold, "Are you sure you want to leave?");
+            ImGui::SameLine();
+            if (ImGui::Button("Yes, leave")) { sure = 0; net_hall_op(NET_HALL_LEAVE, 0, ""); printf("menu: hall %s left (confirmed)\n", h.code); fflush(stdout); }
+            ImGui::SameLine();
+            if (ImGui::Button("No, stay")) sure = 0;
+        }
+    }
     /* this player */
     if (h.state == NET_HP_PLAYING) ImGui::TextColored(green, "Station %d: playing against %s", h.station, h.opp_name);
     else if (h.state == NET_HP_MATCHED) { ImGui::TextColored(amber, "Station %d: your rival is %s", h.station, h.opp_name);
@@ -2439,6 +2448,7 @@ static int sec_hall(void) {
  *   A challenge waiting: A accepts, B declines. */
 static int g_hs_col, g_hs_row[2];
 static ULONGLONG g_hs_leave_t;
+static int g_hs_ask_leave;                             /* (2026-12-05, owner) "are you sure you want to leave the Custom Room?" shown */
 /* the fighters one can choose in the hall's screen: internal name (ui_chara_<name>), shown name. Not here: the Mii
  * fighters and Random (how the match's set-up takes them is not known) and the Pokemon Trainer's three alone. The last
  * twelve are add-on fighters: only with that content installed. */
@@ -2714,14 +2724,26 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
     if (toggle) { if (g_hall_open) hall_screen_show(0, "asked"); else if (in && !g_open && !fight) { hall_screen_show(1, "asked"); down = 0; } }
     if (g_hall_open && (!in || g_open || fight)) hall_screen_show(0, !in ? "not in a hall any more" : fight ? "an online fight began" : "F1 opened");
     if (g_hall_open && in && h.state == NET_HP_MATCHED && h.ready_me == 1 && h.ready_opp == 1 && (!h.sp_known || h.sp_both)) hall_screen_show(0, "both players ready: off to the match");      /* (2026-12-04, owner) */
+    {   /* (2026-12-05, a friend's test: "the controller did not work and the room screen did not go away") the screen took the
+         * pads while the match loaded (it closed only at the match start, after the countdown): it closes once this game's
+         * handshake has agreed and the match is loading */
+        static int was_wait_hs;
+        if (g_hall_open && in && was_wait_hs && !wait && h.state == NET_HP_PLAYING) hall_screen_show(0, "the match is loading");
+        was_wait_hs = wait;
+    }
     {   static uint32_t closed_for;                     /* (lobby 2.2) in a station's line: its match starts: off to watch it (once per match) */
         if (g_hall_open && in && h.state == NET_HP_QUEUED && h.sp_watch && closed_for != h.sp_gid) { closed_for = h.sp_gid; hall_screen_show(0, "the station's match starts: off to watch it"); } }
-    if (!g_hall_open) { g_hs_pick_open = 0; g_hs_stage_open = 0; g_hs_ctl_open = 0; g_hs_ask_watch = 0; g_hs_ask_unqueue = 0; return; }
+    if (!g_hall_open) { g_hs_pick_open = 0; g_hs_stage_open = 0; g_hs_ctl_open = 0; g_hs_ask_watch = 0; g_hs_ask_unqueue = 0; g_hs_ask_leave = 0; return; }
     int can = h.state == NET_HP_FREE || h.state == NET_HP_SEATED;
     if (g_hs_ask_unqueue && !h.from) {                   /* (2026-12-04) the line: A = yes, out of it; B = stay */
         if (h.state != NET_HP_QUEUED) g_hs_ask_unqueue = 0;
         else if (down & BIT(B_A)) { net_hall_op(NET_HALL_UNQUEUE, 0, ""); printf("menu: hall screen: out of the line of station %d (confirmed)\n", g_hs_ask_unqueue); fflush(stdout); g_hs_ask_unqueue = 0; }
         else if (down & (BIT(B_B) | BIT(B_Y))) g_hs_ask_unqueue = 0;
+        return;
+    }
+    if (g_hs_ask_leave && !h.from) {                     /* (2026-12-05, owner: "a warning people accept, so nobody leaves by mistake") A = leave, B = stay */
+        if (down & BIT(B_A)) { g_hs_ask_leave = 0; net_hall_op(NET_HALL_LEAVE, 0, ""); printf("menu: hall screen: hall %s left (confirmed)\n", h.code); fflush(stdout); }
+        else if (down & (BIT(B_B) | BIT(B_MINUS) | BIT(B_ZR))) g_hs_ask_leave = 0;
         return;
     }
     if (g_hs_ask_watch && !h.from) {                     /* (2026-12-04) the question: A watch the match on now, X the next one, B neither */
@@ -2817,11 +2839,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         g_hs_pick_open = 1;
         for (int i = 0; id[0] && i < HALL_FIGHTERS; i++) if (!strcmp(k_hall_fighters[i].id, id)) g_hs_pick_at = i;
     }
-    if (down & (BIT(B_MINUS) | BIT(B_ZR))) {            /* (2026-12-04, owner: a GameCube controller has no -: its Z (= ZR) too) */
-        ULONGLONG now = GetTickCount64();
-        if (g_hs_leave_t && now - g_hs_leave_t < 2500) { g_hs_leave_t = 0; net_hall_op(NET_HALL_LEAVE, 0, ""); printf("menu: hall screen: hall %s left\n", h.code); fflush(stdout); }
-        else g_hs_leave_t = now;
-    }
+    if (down & (BIT(B_MINUS) | BIT(B_ZR))) g_hs_ask_leave = 1;      /* (2026-12-04, owner: a GameCube controller has no -: its Z (= ZR) too; 2026-12-05: asked first) */
     if (down & BIT(B_B)) hall_screen_show(0, "B");
 }
 static float hs_w(ImFont *f, float size, const char *t) { return f->CalcTextSizeA(size, FLT_MAX, 0.0f, t).x; }
@@ -3206,10 +3224,10 @@ static void draw_hall_screen(void) {
                 snprintf(cd2, sizeof cd2, "You are ready. %s has %d s to press +.", h.opp_name, ms->left); l2 = cd2; l3 = "If not, the next one in line plays you.";
             }
         }
-        if (g_hs_leave_t && GetTickCount64() - g_hs_leave_t < 2500) { l1 = "Leave the hall?"; l2 = "Press - (or Z) again to leave."; l3 = ""; }
+
         {   int waiting_ = ready || pilot || (h.ready_me == 1 && h.state != NET_HP_PLAYING) || (h.state == NET_HP_QUEUED);
             float lx_ = ix;
-            if (waiting_ && !(g_hs_leave_t && GetTickCount64() - g_hs_leave_t < 2500)) { hs_spinner(dl, ImVec2(ix + ls * 0.45f, iy + ls * 0.5f), ls * 0.36f, gold); lx_ += ls * 1.15f; }
+            if (waiting_) { hs_spinner(dl, ImVec2(ix + ls * 0.45f, iy + ls * 0.5f), ls * 0.36f, gold); lx_ += ls * 1.15f; }
             hs_fit(cut, sizeof cut, f, ls, cw * 0.92f - (lx_ - ix), l1); dl->AddText(f, ls, ImVec2(lx_, iy), h.state == NET_HP_FREE ? white : gold, cut); }
         hs_fit(cut, sizeof cut, f, ss, cw * 0.92f, l2); dl->AddText(f, ss, ImVec2(ix, iy + H * 0.062f), white, cut);
         hs_fit(cut, sizeof cut, f, ss, cw * 0.92f, l3); dl->AddText(f, ss, ImVec2(ix, iy + H * 0.1f), white, cut);
@@ -3276,6 +3294,19 @@ static void draw_hall_screen(void) {
         }
         float bx = p0.x, by = p1.y + H * 0.012f, bs = H * 0.024f;
         hs_button(dl, f, bs, &bx, by, "A", "Choose"); hs_button(dl, f, bs, &bx, by, "B", "Back");
+    }
+    if (g_hs_ask_leave && !h.from) {                     /* ---- leave the Custom Room? over everything (2026-12-05) */
+        ImVec2 p0(W * 0.25f, H * 0.36f), p1(W * 0.75f, H * 0.62f);
+        dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(0, 0, 0, 150));
+        hs_slant(dl, p0, p1, H * 0.035f, IM_COL32(70, 20, 28, 252), IM_COL32(30, 8, 12, 252));
+        hs_slant(dl, p0, ImVec2(p1.x, p0.y + H * 0.008f), H * 0.001f, accent[0], accent[0]);
+        hs_slant_edge(dl, p0, p1, H * 0.035f, hs_alpha(accent[0], 0.7f + 0.3f * hs_pulse(4)), H * 0.005f);
+        const char *q = "Are you sure you want to leave the Custom Room?";
+        float qs = H * 0.032f; hs_fit(cut, sizeof cut, f, qs, (p1.x - p0.x) * 0.9f, q);
+        hs_text(dl, f, qs, ImVec2((W - hs_w(f, qs, cut)) * 0.5f, p0.y + H * 0.035f), gold, cut);
+        const char *t2 = h.state == NET_HP_QUEUED ? "You lose your place in line, and your station." : h.state != NET_HP_FREE ? "You leave your station too." : "You can come back with the room's code.";
+        float ts2 = H * 0.024f; dl->AddText(f, ts2, ImVec2((W - hs_w(f, ts2, t2)) * 0.5f, p0.y + H * 0.095f), white, t2);
+        float bx2 = W * 0.36f, by2 = p1.y - H * 0.055f; hs_button(dl, f, H * 0.026f, &bx2, by2, "A", "Yes, leave"); hs_button(dl, f, H * 0.026f, &bx2, by2, "B", "No, stay");
     }
     if (g_hs_ask_unqueue && !h.from) {                   /* ---- leave the line? over everything */
         ImVec2 p0(W * 0.25f, H * 0.36f), p1(W * 0.75f, H * 0.62f);
@@ -3382,7 +3413,7 @@ static void draw_hall_screen(void) {
         hs_button(dl, f, bs, &bx, by, "X", "Fighter");
         hs_button(dl, f, bs, &bx, by, "R", "Stage");
         hs_button(dl, f, bs, &bx, by, "L", "Controls");
-        hs_button(dl, f, bs, &bx, by, "- / Z", "Leave the hall");
+        hs_button(dl, f, bs, &bx, by, "- / Z", "Leave the room");
     }
 }
 /* the hall over the game while F1 is closed and no online fight is shown: who is where, and a challenge waiting */
