@@ -780,7 +780,7 @@ class TourneyMixin:
                 t.stage_step(sid, e, args[3:3 + n].decode("ascii", "replace"))
             elif op == T_PROBLEM:
                 t.problem(sid, t.view[sid]["p"].index(e), args[0] if args else 3)
-                self.say("tournament %d: set %d: %s reported a problem" % (t.id, sid, c.ladder_why))
+                self.say("tournament %d: set %d: %s reported a problem" % (t.id, sid, t.entrants[e]["name"]))
             elif op == T_READY:
                 chara, confirm = struct.unpack_from(">QB", args, 0)
                 t.seen_at_setup(sid, e)
@@ -936,6 +936,8 @@ class TourneyMixin:
             elif own.state == "done":
                 place = next((pl for pl, x in own.standings() if x == e), 0)
                 out.append("me %d -1 done %d" % (e, place))
+            elif own.state in ("signup", "checkin"):         # (2.6) signed up: the game knows its own row before the start
+                out.append("me %d -1 %s 0" % (e, own.state))
         return "\n".join(out)
 
     def t_next_line(self, t, e):
@@ -1290,9 +1292,9 @@ class TourneyMixin:
             game = next((x for x in self.by_at.values() if x.ladder_id is not None and x.ladder_id.hex() == pid), None)
             if game is None:
                 raise tournament_mod.Error("open your game (connected to this server) first: the tournament is made for its version")
-            rules = {"bo": int(a.get("bo", 3)), "bo_top8": int(a.get("bo_top8", 3)), "bo_finals": int(a.get("bo_finals", 5)),
+            rules = {"bo": int(a.get("bo", 3)), "bo_top8": int(a.get("bo_top8", 5)), "bo_finals": int(a.get("bo_finals", 5)),      # (2.6: the owner's rules by default)
                      "bans": int(a.get("bans", 2)), "stocks": int(a.get("stocks", 3)), "checkin": bool(a.get("checkin", True)),
-                     "rated": bool(a.get("rated", False)), "noshow": max(0, int(a.get("noshow", 600))),
+                     "rated": bool(a.get("rated", True)), "noshow": max(0, int(a.get("noshow", 600))),
                      "turn_for": max(0, int(a.get("turn_for", 60))),
                      "part": [game.part[0].decode("ascii", "replace"), game.part[1]], "organizer_name": name}
             if any(rules[k] not in (1, 3, 5, 7) for k in ("bo", "bo_top8", "bo_finals")):
@@ -1332,6 +1334,10 @@ class TourneyMixin:
             t.override(int(a["set"]), None if w < 0 else w)
         elif action == "noshow":
             t.set_noshow(int(a.get("minutes", 10)))
+        elif action == "decide":                  # 2.6: a set's current game: side 0 / 1 wins it, -1 played again
+            t.decide(int(a["set"]), int(a["side"]))
+        elif action == "hold":
+            t.hold(int(a["set"]))
         elif action == "feature":
             t.feature(int(a["set"]), str(a.get("code", "")))
         else:
@@ -3255,6 +3261,10 @@ def tourney_json(path, tid):
         r = t.results.get(str(i)) or {}
         sets.append({"id": i, "bracket": st["br"], "round": st["round"], "state": v["state"], "bo": v["bo"], "score": t.score(i),
                      "by": r.get("by", ""), "featured": t.featured(i),
+                     # 2.6: waits for the organizer (a dispute, a problem, held); the set's history
+                     "flag": bool(r.get("flag")) or (t.procs.get(str(i)) or {}).get("phase") == "review",
+                     "review": ((t.procs.get(str(i)) or {}).get("review") or {}).get("why", "") if (t.procs.get(str(i)) or {}).get("phase") == "review" else "",
+                     "log": [x[1] for x in (r.get("log") or [])[-6:]],
                      "players": [None if x is None else "(bye)" if x == tournament_mod.BYE else names[x] for x in v["p"]],
                      "winner": None if v["winner"] in (None, tournament_mod.BYE) else names[v["winner"]],
                      # (2026-11-03) game by game: the stage and the two fighters (by side), for the set's window on the page
@@ -3446,6 +3456,12 @@ function card(s, t, org) {
             " data-w=1>Ganó " + esc(s.players[1]) + "</button>" + (s.state === "done" ? "<button class=small data-set=" + s.id + " data-w=-1>Jugar de nuevo</button>" : "") +
             (s.state !== "done" && s.state !== "forfeit" ? "<button class=small data-feat=" + s.id + ">" + (s.featured ? "Quitar del stream" : "En stream") + "</button>" : "") + "</div>";
   }
+  if (org && t.state === "running" && s.flag) {          // 2.6: a dispute / a problem / held: the organizer decides the game
+    tools += "<div class=org style='background:#4a3410'><b>Necesita tu decisión</b>" + (s.review ? ": " + esc(s.review) : "") +
+             "<br>" + (s.log || []).slice(-3).map(esc).join("<br>") +
+             "<br><button class=small data-dec=" + s.id + " data-side=0>Game para " + esc(s.players[0]) + "</button><button class=small data-dec=" + s.id +
+             " data-side=1>Game para " + esc(s.players[1]) + "</button><button class=small data-dec=" + s.id + " data-side=-1>Repetir el game</button></div>";
+  } else if (org && t.state === "running" && (s.state === "ready" || s.state === "playing")) tools += "<div class=org><button class=small data-hold=" + s.id + ">Pausar el set</button></div>";
   const by = (s.by === "noshow" ? " (no se presentó)" : s.by === "organizer" ? " (organizador)" : "") + (s.featured ? " - en stream, arena " + s.featured : "");
   const n = (s.games || []).length;
   const more = n ? "<div class=more>" + n + (n === 1 ? " game" : " games") + " &middot; ver escenarios y personajes</div>" : "";
@@ -3570,6 +3586,8 @@ function wire(t) {
     act("dq", {i: +b.dataset.dq});
   });
   document.querySelectorAll("[data-set]").forEach(b => b.onclick = () => act("result", {set: +b.dataset.set, winner: +b.dataset.w}));
+  document.querySelectorAll("[data-dec]").forEach(b => b.onclick = () => act("decide", {set: +b.dataset.dec, side: +b.dataset.side}));
+  document.querySelectorAll("[data-hold]").forEach(b => b.onclick = () => act("hold", {set: +b.dataset.hold}));
   document.querySelectorAll("[data-feat]").forEach(b => b.onclick = () => {
     const s = t.sets.find(x => x.id === +b.dataset.feat);
     if (s.featured) { act("feature", {set: s.id, code: ""}); return; }

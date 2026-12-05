@@ -427,8 +427,20 @@ int rbn_hs_waiting(void) { return g_hs_waiting != 0; }     /* (menu.cpp: the hal
  * control") a hall's match not agreed yet is never given up for B: both games go back to waiting in the hall (its screen
  * opens), not ready; the other game is told (REFUSE) and does the same; the lobby frees the station (NOT_READY with 1).
  * Only leaving the room ends the wait the old way (a match on this PC only, player 1 walks off). */
+static int g_hs_tq;                                     /* (2026-12-05) this handshake is a tournament set's game */
+/* (2026-12-05) a tournament set's game: the set's stage (normal form, hazards off, its music), 3 stocks, a stock rule, no
+ * items, whatever the two players' set-ups say (the host's proposal; tools/net/tournament.py rules) */
+static void hs_tourney_rules(RbhMatch *m) {
+    char stage[32]; int stocks = 3;
+    if (!g_hs_tq || !net_tourney_match(stage, sizeof stage, &stocks)) return;
+    uint64_t net_hall_stage_id(void), net_hall_stage_music(uint64_t); uint64_t id = net_hall_stage_id(), bgm = id ? net_hall_stage_music(id) : 0;
+    if (id) { memcpy(m->stage, &id, 8); memset(m->stage + 8, 0, 4); if (bgm) memcpy(m->stage + 16, &bgm, 8); }
+    m->rule_kind = 1; m->stock = (uint8_t)(stocks > 0 ? stocks : 3); m->items = 0; m->hazards = 0;
+    printf("[rbnet] handshake: tournament set: stage %s (%016llx), %d stocks, no items, no hazards%c", stage, (unsigned long long)id, m->stock, 10);
+    fflush(stdout);
+}
 static void hs_hall_unpair(long round, const char *why, int tell) {
-    void menu_hall_screen_open_now(void);
+    void menu_hall_screen_open_now(void), menu_tourney_open_now(void);
     NetMatch mm; net_match_get(&mm);
     if (mm.kind == 2 && (mm.state == MM_ASKING || mm.state == MM_SEARCHING || mm.state == MM_MATCHED)) net_match_cancel();
     AcquireSRWLockExclusive(&g_hs_lock);
@@ -440,9 +452,12 @@ static void hs_hall_unpair(long round, const char *why, int tell) {
     if (g_rbs_gid) rbs_native("hall: the fighters cancelled the start", -1);      /* (the line's games stop waiting to watch: back to the hall) */
     AcquireSRWLockExclusive(&g_rbs_lock); g_rbs_gid = 0; g_rbs_seats = 0; g_rbs_bad = 0; ReleaseSRWLockExclusive(&g_rbs_lock);
     InterlockedExchange(&g_rbs_need, 0); InterlockedExchange(&g_rbs_loose, 0);
+    if (g_hs_tq) { net_tourney_unready(); menu_notice(NULL); menu_tourney_open_now(); }      /* (a tournament set: not ready; its screen) */
+    else {
     net_hall_op(NET_HALL_NOT_READY, 1, "");
     menu_notice(NULL);
     menu_hall_screen_open_now();
+    }
     printf("[rbnet] handshake %ld: hall: %s: no match now; this game waits in the hall again (both press + again)\n", round, why); fflush(stdout);
 }
 int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
@@ -580,7 +595,10 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
     g_hs_peer_nonce = 0; g_hs_have_peer = g_hs_have_prop = 0; g_hs_accepted = g_hs_refused = 0; g_hs_why[0] = 0; g_hs_cancelled = 0; g_hs_delay = 0;
     int hall = 0;                                       /* (2026-11-22) a hall member's match: the game stays here from match to match */
     {   int net_hall_member(void), nnhid_pilot_on(void); void net_hall_parked(uint64_t chara, int by_pilot);
-        if (find && !arena && net_hall_member()) { hall = 1; net_hall_parked(mine->chara[0], nnhid_pilot_on()); } }
+        g_hs_tq = 0;
+        if (find && !arena && net_hall_member()) { hall = 1; net_hall_parked(mine->chara[0], nnhid_pilot_on()); }
+        else if (find && !arena && net_tourney_queued()) { hall = 1; g_hs_tq = 1; }      /* (2026-12-05) a tournament set: the hall's way (B cancels for both, no CPU match) */
+    }
     g_hs_waiting = 1;
     ReleaseSRWLockExclusive(&g_hs_lock);
     if (find) printf("[rbnet] handshake %ld: no room code and no Local Wireless room: asking the lobby for an opponent who starts a rollback match too; own choice ui_chara %016llx colour %d (at most %.0f s; nonce %08x)\n", (long)round,
@@ -621,9 +639,9 @@ hs_loop:
                 if (hall && !leave && !g_hs_have_prop) {
                     b_quiet = now + 1500;
                     if (phase == 1) { hs_hall_unpair(round, "B: this player cancelled the start", 1); phase = 0; ar_wait = 1; t0 = now; continue; }
-                    { void menu_hall_screen_open_now(void); menu_hall_screen_open_now(); }      /* (waiting in the hall: B shows its screen) */
+                    { void menu_hall_screen_open_now(void), menu_tourney_open_now(void); if (g_hs_tq) menu_tourney_open_now(); else menu_hall_screen_open_now(); }      /* (waiting in the hall: B shows its screen) */
                 } else {
-                    if (leave) snprintf(g_hs_why, sizeof g_hs_why, "you left the Ranked Room");
+                    if (leave) snprintf(g_hs_why, sizeof g_hs_why, g_hs_tq ? "you left the tournament" : "you left the Ranked Room");
                     else snprintf(g_hs_why, sizeof g_hs_why, "stopped waiting (Esc / B) after %.0f s", (now - t0) / 1000.0);
                     stopped = 1; break;
                 }
@@ -708,6 +726,7 @@ hs_loop:
                 m.seed = hs_new_seed();
                 m.pad0 = (uint8_t)hs_auto_delay(my_delay(), g_hs_peer.m.pad0, now - t0);
                 hs_stage_rule(&m, &g_hs_peer.m);
+                hs_tourney_rules(&m);
                 hs_head(&g_hs_prop, RBH_PROPOSE); g_hs_prop.echo = g_hs_peer.nonce; g_hs_prop.m = m; g_hs_have_prop = 1;
             }
             if (g_hs_accepted && g_hs_have_prop) { *out = g_hs_prop.m; ok = 1; }
@@ -727,7 +746,11 @@ hs_loop:
             char line[200];
             NetArena ra; if (find) net_arena_get(&ra); else memset(&ra, 0, sizeof ra);
             NetHall rh; if (find) net_hall_get(&rh); else memset(&rh, 0, sizeof rh);
-            if (ar_wait && rh.known && rh.status == NET_HALL_IN) {      /* (2026-11-21) in a hall with no rival yet */
+            if (ar_wait && g_hs_tq) {                    /* (2026-12-05) a tournament set: both players not ready yet */
+                static NetTourney tn; net_tourney_peek(&tn);
+                snprintf(t, sizeof t, "Tournament: game %d against %s.\nPick your fighter and press + in the Tournament screen (Capture / F3).\nYour game starts when both players are ready.", tn.game, tn.opp);
+                menu_notice(t);
+            } else if (ar_wait && rh.known && rh.status == NET_HALL_IN) {      /* (2026-11-21) in a hall with no rival yet */
                 if (rh.station) snprintf(t, sizeof t, "Hall %s, station %d: waiting for a rival to sit down.\nYour match starts by itself.\nHold B to stop waiting.", rh.code, rh.station);
                 else snprintf(t, sizeof t, "Hall %s: sit at a station or challenge a player (Capture / F3 opens the hall).\nYour match starts by itself.\nHold B to stop waiting.", rh.code);
                 menu_notice(t);
@@ -738,12 +761,14 @@ hs_loop:
                          ra.host[0] ? ra.host : "The", ra.place, now_on);
                 menu_notice(t);
             } else {
-            if (phase == 0 && rh.known && rh.status == NET_HALL_IN && rh.station && rh.opp) snprintf(line, sizeof line, "Hall %s, station %d: starting your match against %s (waiting for their game)...", rh.code, rh.station, rh.opp_name);
+            if (phase == 0 && g_hs_tq) { static NetTourney tn; net_tourney_peek(&tn); snprintf(line, sizeof line, "Tournament: starting game %d against %s (waiting for their game)...", tn.game, tn.opp); }
+            else if (phase == 0 && rh.known && rh.status == NET_HALL_IN && rh.station && rh.opp) snprintf(line, sizeof line, "Hall %s, station %d: starting your match against %s (waiting for their game)...", rh.code, rh.station, rh.opp_name);
             else if (phase == 0 && ra.known && ra.status != NET_ARENA_OUT) snprintf(line, sizeof line, "Your turn in the room: starting your match against %s...", ra.opponent);
             else if (phase == 0) snprintf(line, sizeof line, !net_rb_ready() ? "Online match: connecting to the lobby..." : mm.searching > 0 ? "Online match: finding an opponent (%d of %d players of your version searching)..." : "Online match: finding an opponent...", mm.searching, mm.players);
             else if (hall && phase == 1 && g_hs_have_peer && !g_hs_have_prop) {
                 uint32_t wg; int ws, wn = 0, wgo; net_hall_watch(&wg, &ws, &wn, &wgo);
                 if (wn > 0) snprintf(line, sizeof line, "Hall: waiting for the %d player(s) in this station's line to get here, so they can watch (%ld of %d here)...", wn, g_local == 0 ? (long)rbs_popc(g_rbs_seats) : 0L, wn);
+                else if (g_hs_tq) { static NetTourney tn2; net_tourney_peek(&tn2); snprintf(line, sizeof line, "Tournament: agreeing on game %d with %s...", tn2.game, tn2.opp); }
                 else snprintf(line, sizeof line, "Hall: agreeing on the match with %s...", rh.opp_name);
             }
             else if (lwr && g_rbs_need) snprintf(line, sizeof line, "Battle Arena: agreeing on a rollback match with the other fighter and the spectators (%d of %d ready)...", rbs_popc(g_rbs_seats), (int)g_rbs_need);

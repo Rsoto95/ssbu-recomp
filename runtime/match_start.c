@@ -153,7 +153,22 @@ static int custom_room_button(Ctx *c) {
     printf("[match start] the Spirits button: the Custom Room page instead (Spirits not started)\n"); fflush(stdout);
     return 1;
 }
-static void ask_next_hook(Ctx *c, void *user) { (void)user; trace_request(c, "next"); on_request(c); if (!custom_room_button(c)) g_orig_ask_next(c); }
+/* (2026-12-05, owner: "below Ranked Match there is Local Wireless: it should say Tournament") the side panel's Local
+ * Wireless item asks for "MenuSequenceScene" and then "LocalSequenceScene" (run pl, SSBU_SCENE_TRACE): the second is not
+ * queued, the main menu comes back and the Tournament screen opens over it (menu.cpp). SSBU_TOURNEY_BUTTON=0: Local
+ * Wireless as before. */
+static int tourney_button(Ctx *c) {
+    char to[64], from[64];
+    const char *e = getenv("SSBU_TOURNEY_BUTTON");
+    if (e && e[0] == '0') return 0;
+    name_read(c->x[1], to, sizeof to); name_read(c->x[2], from, sizeof from);
+    if (strcmp(to, "LocalSequenceScene") || strcmp(from, "MenuSequenceScene")) return 0;
+    int menu_tourney_open(void);                        /* menu.cpp (menu_stub.c: 0, no menu: Local Wireless stays) */
+    if (!menu_tourney_open()) return 0;
+    printf("[match start] the Local Wireless item: the Tournament screen instead (Local Wireless not started)%c", 10); fflush(stdout);
+    return 1;
+}
+static void ask_next_hook(Ctx *c, void *user) { (void)user; trace_request(c, "next"); on_request(c); if (!custom_room_button(c) && !tourney_button(c)) g_orig_ask_next(c); }
 static void ask_last_hook(Ctx *c, void *user) { (void)user; trace_request(c, "last"); on_request(c); g_orig_ask_last(c); }
 
 /* a request of ours on the root list, made on a stack area below the game's live frames */
@@ -283,6 +298,7 @@ void match_start_home(void) {
  * play a fight to get out): the hall's screen is over it, and the next fight starts from there when both are ready
  * (match_start_now). SSBU_HALL_HOME=0: as before (the rematch skips the Stage screen, the game waits in the next fight). */
 int match_start_home_pending(void) { return g_home || g_home_now; }
+int match_start_on_main_menu(void) { return g_root_owner && !strcmp(g_last_scene, "MainMenuScene") && !g_home && !g_home_now && g_state != MS_COUNTING && g_state != MS_ASKED; }      /* (2026-12-05) the Tournament screen opens here by itself */
 int match_start_back(void) {
     int match_start_again(void);
     const char *e = getenv("SSBU_HALL_HOME");

@@ -277,6 +277,16 @@ static int g_ld_have_machine = -1;
 static int ladder_machine(void) {
     if (g_ld_have_machine >= 0) return g_ld_have_machine;
     g_ld_have_machine = 0;
+    {   /* (tests) two games on one PC: each its own "PC" for the ladder, so each is its own account */
+        const char *tm = getenv("SSBU_LADDER_MACHINE");
+        if (tm && *tm) {
+            Sha256 s;
+            uint8_t h[32];
+            sha256_init(&s); sha256_add(&s, (const uint8_t *)"ssbu-machine:", 13); sha256_add(&s, (const uint8_t *)tm, strlen(tm)); sha256_end(&s, h);
+            memcpy(g_ld_machine, h, sizeof g_ld_machine);
+            return g_ld_have_machine = 1;
+        }
+    }
 #ifdef _WIN32
     char guid[64] = "";
     DWORD gl = sizeof guid;
@@ -2249,18 +2259,18 @@ void net_arena_get(NetArena *o) {
     o->making = (int)g_ar_making;
     if (!g_joined) o->known = 0;
 }
-static int hall_seat(void);                             /* (lobby 1.9) 0 at no station, 1 alone at one, 2 with a rival */
+static int hall_seat(void), hall_raw(void);                             /* (lobby 1.9) 0 at no station, 1 alone at one, 2 with a rival */
 int net_arena_turn(void) {
     AcquireSRWLockShared(&g_ar_lock);
     int t = g_ar_in && g_ar.known && (g_ar.status == NET_ARENA_TURN || g_ar.status == NET_ARENA_PLAYING);
     ReleaseSRWLockShared(&g_ar_lock);
-    return t || hall_seat() == 2;                       /* (a hall's full station: the match is searched now) */
+    return t || hall_seat() == 2 || (!hall_raw() && net_tourney_turn());     /* (a hall's full station / a tournament set both ready: the match is searched now) */
 }
 int net_arena_queued(void) {
     AcquireSRWLockShared(&g_ar_lock);
     int q = g_ar_in && g_ar.known && g_ar.status != NET_ARENA_OUT;
     ReleaseSRWLockShared(&g_ar_lock);
-    return q || hall_seat() > 0;                        /* (seated in a hall: a Smash match waits for the rival) */
+    return q || hall_seat() > 0 || (!hall_raw() && net_tourney_queued());     /* (seated in a hall / a tournament set: a Smash match waits for the rival) */
 }
 void net_arena_create(void) {
     if (!net_online()) return;
@@ -2373,15 +2383,17 @@ void net_hall_stage_set(const char *internal) {
 }
 const char *net_hall_stage(void) { static char out[24]; AcquireSRWLockShared(&g_hall_lock); memcpy(out, g_hall_stage, sizeof out); ReleaseSRWLockShared(&g_hall_lock); return out; }
 const char *net_hall_pick(void) { static char out[24]; AcquireSRWLockShared(&g_hall_lock); memcpy(out, g_hall_pick, sizeof out); ReleaseSRWLockShared(&g_hall_lock); return out; }
-static int hall_seat(void);
+static int hall_seat(void), hall_raw(void);
 static volatile LONG g_hall_ready = 1, g_hall_parked, g_hall_by_pilot;      /* (2026-11-22) rematch said; the game has waited for a hall match; the pilot took it there */
 static volatile LONG g_hall_played;                     /* the rival of the station's last match (its address): the same one again needs the word, another does not */
 static volatile LONG g_hall_playing_opp;                /* (2026-12-04) the rival while the station plays (the lobby may seat the next one before the game's match is over) */
 static volatile LONG64 g_hall_own_chara;                /* the fighter of the game's own character select when the player went there himself */
 static int hall_raw(void);
+static int tourney_pick(uint64_t *chara, char *stage, int n);     /* (2026-12-05) a tournament set being played: its fighter and stage */
 int net_hall_stage_random(void) { return hall_raw() && (uint64_t)g_hall_stage_v == 1; }      /* (2026-12-05) this player chose Random in the hall's screen */
 uint64_t net_hall_stage_id(void) {
     uint64_t v = hall_raw() ? (uint64_t)g_hall_stage_v : 0;
+    if (!hall_raw()) { char st[24]; uint64_t c; return tourney_pick(&c, st, sizeof st) && st[0] ? stage_value(st) : 0; }   /* (tournament: the set's stage) */
     if (v == 1) {                                       /* Random: this game's pick for this match (the handshake then draws one of the two players' picks) */
         const char *nm = k_legal_stages[(GetTickCount64() ^ (uint64_t)rand() * 2654435761u) % (sizeof k_legal_stages / sizeof k_legal_stages[0])];
         say("hall: random stage for this match: %s", nm);
@@ -2390,7 +2402,7 @@ uint64_t net_hall_stage_id(void) {
     return v;
 }
 uint64_t net_hall_chara(void) {                         /* the hall's screen's fighter; with none, and the pilot at the select screen, the player's own last one */
-    if (!hall_raw()) return 0;
+    if (!hall_raw()) { uint64_t c = 0; return tourney_pick(&c, NULL, 0) ? c : 0; }     /* (tournament: the fighter it is ready with) */
     uint64_t v = (uint64_t)g_hall_pick_chara;
     return v ? v : g_hall_by_pilot ? (uint64_t)g_hall_own_chara : 0;
 }
@@ -2431,7 +2443,9 @@ void net_hall_parked(uint64_t chara, int by_pilot) {
     if (!by_pilot) InterlockedExchange64(&g_hall_own_chara, (LONG64)chara);
 }
 
+static int tourney_match_over(void);
 void net_hall_match_over(void) {                        /* a rollback match ended: in a hall the game goes back to waiting by itself */
+    if (!hall_raw() && tourney_match_over()) return;    /* (2026-12-05) a tournament game: back to the main menu (its Tournament screen) */
     {   int rbn_spectating(void); int r = hall_raw();
         AcquireSRWLockShared(&g_hall_lock); int queued = g_hall.state == NET_HP_QUEUED; ReleaseSRWLockShared(&g_hall_lock);
         if (rbn_spectating() && r == 2) {                /* (2026-12-04, owner: froze after the 2nd match) watched from the line, and seated at the station meanwhile:
@@ -2545,6 +2559,7 @@ static void hall_list(const uint8_t *p, int n) {        /* (client thread) a HAL
 }
 void net_hall_op(int op, uint32_t arg, const char *code) {
     if (!net_online() || (!gfx_hall() && op != NET_HALL_LEAVE)) return;
+    if (op == NET_HALL_BACK && !hall_raw()) return;    /* (2026-12-05) a tournament game's results pilot: not in a hall, nothing to tell it */
     if (op == NET_HALL_ENTER || op == NET_HALL_MAKE) {
         AcquireSRWLockExclusive(&g_hall_lock);
         memset(g_hall_want, 0, sizeof g_hall_want);
@@ -2849,6 +2864,326 @@ static void arena_state(const uint8_t *p, int n) {      /* (client thread) an AR
     }
 }
 
+/* ---------------------------------------------------------------- tournaments (lobby 2.6, tools/net/ssbu_lobby.py TOURNEY; ported 2026-12-05 from feature/torneos-ladder)
+ * TOURNEY 29 = cookie u64 + seq u16 + op u8 + tournament id u32 + bracket version held u32 + the op's arguments: a request
+ * (a new seq) is sent every 400 ms until a TOURNEY_STATE 30 acknowledges its seq; between requests op 0 (look) goes every
+ * second while the Tournament screen is shown or this player is in a tournament that is not over. TOURNEY_STATE is text lines (this
+ * player's view, ssbu_lobby.py t_state); TOURNEY_DOC 31 (tournament id u32, version u32, chunk u8, chunks u8, text) carries
+ * the bracket (t_doc) when ours is older. */
+#define T_TOURNEY 29
+#ifndef _WIN32
+#define strtok_s strtok_r                              /* (Linux / Mac: the same, by another name) */
+#endif
+#define T_TOURNEY_STATE 30
+#define T_TOURNEY_DOC 31
+#define TD_CHUNKS 64
+#define TD_CHUNK 1000
+static SRWLOCK g_t_lock = SRWLOCK_INIT;
+static NetTourney g_t;                                  /* (g_t_lock) */
+static volatile LONG64 g_t_watch;                       /* when the Tournament screen last asked */
+static uint8_t g_t_req[96]; static int g_t_req_n;      /* (g_t_lock) the request waiting for its acknowledgement: op + its arguments */
+static uint16_t g_t_seq; static int g_t_req_tid;        /* (g_t_lock) */
+static volatile LONG g_t_focus_want;
+static uint64_t g_t_tx;                                 /* (client thread) */
+static uint64_t g_t_ready_chara; static int g_t_ready_confirm = -1;   /* the last ready asked (net_tourney_ready is called in a loop) */
+static uint32_t g_td_id, g_td_ver; static int g_td_n, g_td_got;       /* (client thread) the bracket being put together */
+static int g_td_len[TD_CHUNKS]; static uint8_t g_td_buf[TD_CHUNKS][TD_CHUNK];
+static const char *const k_t_stage[][2] = {          /* (the game's 8 legal stages: k_legal_stages) */
+    {"battle_field", "Battlefield"}, {"battle_field_s", "Small Battlefield"}, {"end", "Final Destination"}, {"poke_stadium2", "Pokemon Stadium 2"},
+    {"animal_village", "Smashville"}, {"animal_city", "Town and City"}, {"poke_kalos", "Kalos Pokemon League"}, {"trail_castle", "Hollow Bastion"}};
+const char *net_tourney_stage_name(const char *stage) {
+    for (size_t i = 0; i < sizeof k_t_stage / sizeof k_t_stage[0]; i++) if (!strcmp(stage, k_t_stage[i][0])) return k_t_stage[i][1];
+    return stage;
+}
+static void t_request(int tid, const uint8_t *op_args, int n) {      /* (any thread) a new request: op u8 + its arguments */
+    if (!net_online() || n > (int)sizeof g_t_req) return;
+    AcquireSRWLockExclusive(&g_t_lock);
+    memcpy(g_t_req, op_args, (size_t)n); g_t_req_n = n; g_t_req_tid = tid ? tid : g_t.focus;
+    g_t_seq = (uint16_t)(g_t_seq + 1 ? g_t_seq + 1 : 1);
+    g_t.pending = 1;
+    ReleaseSRWLockExclusive(&g_t_lock);
+    g_t_tx = 0;
+}
+static void tourney_send(uint64_t t) {                  /* (client thread) */
+    uint8_t p[4 + 8 + 2 + 1 + 4 + 4 + sizeof g_t_req];
+    AcquireSRWLockShared(&g_t_lock);
+    int req = g_t.pending, n = 23, tid = req ? g_t_req_tid : (g_t_focus_want ? (int)g_t_focus_want : g_t.focus);
+    hdr(p, T_TOURNEY); s64(p + 4, g_cookie); s16(p + 12, g_t_seq);
+    s32(p + 15, (uint32_t)tid); s32(p + 19, (uint32_t)(tid && tid == g_t.focus ? g_t.version : 0));
+    if (req) { p[14] = g_t_req[0]; memcpy(p + 23, g_t_req + 1, (size_t)(g_t_req_n - 1)); n += g_t_req_n - 1; }
+    else p[14] = 0;
+    ReleaseSRWLockShared(&g_t_lock);
+    tx(p, n, &g_lobby);
+    g_t_tx = t;
+}
+static void tourney_tick(uint64_t t) {                  /* (client thread, joined) */
+    AcquireSRWLockShared(&g_t_lock);
+    int req = g_t.pending, in = 0;
+    if (g_t.me >= 0 && strcmp(g_t.tstate, "done") && strcmp(g_t.tstate, "cancelled")) in = 1;
+    for (int i = 0; i < g_t.n; i++) if (g_t.list[i].signed_up && strcmp(g_t.list[i].state, "done") && strcmp(g_t.list[i].state, "cancelled")) in = 1;
+    if (g_t.own_id && strcmp(g_t.own_state, "done")) in = 1;
+    int off = g_t.known && g_t.off;
+    ReleaseSRWLockShared(&g_t_lock);
+    if (req) { if (t - g_t_tx >= 400) tourney_send(t); return; }
+    if ((in || t - (uint64_t)g_t_watch < 2500) && t - g_t_tx >= 1000) tourney_send(t);
+    else if (!off && t - g_t_tx >= 5000) tourney_send(t);      /* idle: a new tournament is seen */
+}
+static int t_words(char *s, char out[][24], int max) {  /* the space-separated words of s into out */
+    int n = 0; char *ctx = NULL;
+    for (char *w = strtok_s(s, " ", &ctx); w && n < max; w = strtok_s(NULL, " ", &ctx)) snprintf(out[n++], 24, "%s", w);
+    return n;
+}
+static void t_rest(const char *line, int skip, char *out, int n) {   /* the text after `skip` words */
+    const char *p = line;
+    for (int k = 0; k < skip && p; k++) { p = strchr(p, ' '); if (p) p++; }
+    snprintf(out, (size_t)n, "%s", p ? p : "");
+}
+static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOURNEY_STATE body */
+    if (n < 2) return;
+    uint16_t ack = g16(p);
+    static char text[6000]; int len = n - 2 < (int)sizeof text - 1 ? n - 2 : (int)sizeof text - 1;
+    memcpy(text, p + 2, (size_t)len); text[len] = 0;
+    AcquireSRWLockExclusive(&g_t_lock);
+    NetTourney old = g_t;
+    NetTourney *a = &g_t;
+    a->known = 1; a->off = 0; a->err[0] = 0; a->n = 0; a->me = a->set = -1; a->status[0] = 0; a->place = 0;
+    a->phase[0] = 0; a->my_turn = a->left = 0; a->stage[0] = 0; a->npool = a->nstruck = 0; a->first = 0;
+    a->ready_me = a->ready_them = 0; a->their_chara = 0; a->their_chara_name[0] = 0; a->go = 0; a->opp[0] = 0;
+    a->own_id = a->own_in = 0; a->own_state[0] = a->own_name[0] = 0; a->br = 0; a->round = a->set_bo = 0; a->turn_secs = -1;
+    a->next_br = 0; a->next_round = 0; a->next_who[0] = 0;
+    a->dcw_who = -1; a->dcw_secs = 0; a->review[0] = 0; a->nlog = 0; a->nflags = 0;
+    int focus = 0; char *ctx = NULL;
+    for (char *line = strtok_s(text, "\n", &ctx); line; line = strtok_s(NULL, "\n", &ctx)) {
+        char *rest = strchr(line, ' '); if (rest) *rest++ = 0; else rest = line + strlen(line);
+        char cp[300]; snprintf(cp, sizeof cp, "%s", rest);
+        if (!strcmp(line, "acct")) sscanf(rest, "%d %d", &a->account, &a->can_create);
+        else if (!strcmp(line, "off")) a->off = 1;
+        else if (!strcmp(line, "err")) snprintf(a->err, sizeof a->err, "%s", rest);
+        else if (!strcmp(line, "t") && a->n < NET_T_LIST) {
+            NetTourneyItem *it = &a->list[a->n];
+            if (sscanf(rest, "%d %11s %d %d %d", &it->id, it->state, &it->players, &it->signed_up, &it->organizer) == 5) { t_rest(rest, 5, it->name, sizeof it->name); a->n++; }
+        } else if (!strcmp(line, "f")) { int ver = 0, chunks = 0; sscanf(rest, "%d %d %d", &focus, &ver, &chunks); }
+        else if (!strcmp(line, "me")) {
+            char w[6][24]; int k = t_words(cp, w, 6);
+            if (k >= 3) {
+                a->me = atoi(w[0]); a->set = atoi(w[1]);
+                if (a->set >= 0 && k >= 5) { a->side = atoi(w[3]); a->host = atoi(w[4]); }
+                else if (a->set < 0) { snprintf(a->status, sizeof a->status, "%s", w[2]); if (k >= 4) a->place = atoi(w[3]); }
+            }
+        } else if (!strcmp(line, "opp")) snprintf(a->opp, sizeof a->opp, "%s", rest);
+        else if (!strcmp(line, "score")) sscanf(rest, "%d %d %d %d", &a->mine, &a->theirs, &a->need, &a->game);
+        else if (!strcmp(line, "rules")) sscanf(rest, "%d", &a->rule_stocks);
+        else if (!strcmp(line, "phase")) { if (sscanf(rest, "%7s %d %d %d", a->phase, &a->my_turn, &a->left, &a->turn_secs) < 4) a->turn_secs = -1; }
+        else if (!strcmp(line, "mt")) {                  /* (2026-11-02) the player's own tournament: id, state, checked in, name */
+            if (sscanf(rest, "%d %11s %d", &a->own_id, a->own_state, &a->own_in) == 3) t_rest(rest, 3, a->own_name, sizeof a->own_name);
+        }
+        else if (!strcmp(line, "dcw")) { if (sscanf(rest, "%d %d", &a->dcw_who, &a->dcw_secs) != 2) a->dcw_who = -1; }   /* (2.6) */
+        else if (!strcmp(line, "review")) snprintf(a->review, sizeof a->review, "%s", rest);
+        else if (!strcmp(line, "log") && a->nlog < 3) snprintf(a->log[a->nlog++], sizeof a->log[0], "%s", rest);
+        else if (!strcmp(line, "rv") && a->nflags < NET_T_FLAGS) {     /* (2.6) the organizer: tournament, set, in review, text */
+            NetTourneyFlag *f = &a->flags[a->nflags];
+            if (sscanf(rest, "%d %d %d", &f->tid, &f->set, &f->review) == 3) { t_rest(rest, 3, f->text, sizeof f->text); a->nflags++; }
+        }
+        else if (!strcmp(line, "round")) { char br[4] = ""; if (sscanf(rest, "%3s %d %d", br, &a->round, &a->set_bo) == 3) a->br = br[0]; }
+        else if (!strcmp(line, "next")) {
+            char br[4] = ""; if (sscanf(rest, "%3s %d", br, &a->next_round) == 2 && br[0] != '-') { a->next_br = br[0]; t_rest(rest, 2, a->next_who, sizeof a->next_who); }
+        }
+        else if (!strcmp(line, "stage")) { snprintf(a->stage, sizeof a->stage, "%s", strcmp(rest, "-") ? rest : ""); }
+        else if (!strcmp(line, "pool")) a->npool = t_words(cp, a->pool, NET_T_STAGES);
+        else if (!strcmp(line, "struck")) a->nstruck = t_words(cp, a->struck, NET_T_STAGES);
+        else if (!strcmp(line, "first")) sscanf(rest, "%d", &a->first);
+        else if (!strcmp(line, "ready")) {
+            char hex[24] = ""; sscanf(rest, "%d %d %23s", &a->ready_me, &a->ready_them, hex);
+            if (strcmp(hex, "-")) { a->their_chara = strtoull(hex, NULL, 16); t_rest(rest, 3, a->their_chara_name, sizeof a->their_chara_name); }
+        } else if (!strcmp(line, "go")) sscanf(rest, "%d", &a->go);
+    }
+    if (focus != a->focus) { a->focus = focus; a->version = 0; a->nent = a->nsets = a->nplaces = 0; a->tstate[0] = 0; }
+    if (a->own_id != focus) a->me = a->set = -1;          /* ("me" is about the player's own tournament: not another one the list looks at) */
+    if (ack == g_t_seq) a->pending = 0;
+    NetTourney now = *a;
+    ReleaseSRWLockExclusive(&g_t_lock);
+    /* the player's steps, as popups at each change (owner: every feature for the friends comes with on-screen steps) */
+    char m[400];
+    if (now.err[0] && strcmp(now.err, old.err)) {
+        say("tournament: %s", now.err);
+        if (strstr(now.err, "not counted") || strstr(now.err, "connection") || strstr(now.err, "review")) menu_popup("Tournament", now.err);
+    }
+    if (now.set >= 0 && (old.set != now.set || old.game != now.game)) say("tournament: set %d, game %d against %s", now.set, now.game, now.opp);
+    if (now.review[0] && !old.review[0]) say("tournament: in review by the organizer: %s", now.review);
+    if (now.nflags > old.nflags && old.known) {          /* the organizer: a set waits for a decision */
+        snprintf(m, sizeof m, "A set needs you: %s\nOpen the Tournament screen > Organizer to decide.", now.flags[now.nflags - 1].text);
+        menu_popup("Tournament", m);
+    }
+    if (now.set < 0 && now.me >= 0 && strcmp(now.status, old.status) && old.known) {
+        if (!strcmp(now.status, "wait") && old.set >= 0) { snprintf(m, sizeof m, "Set over (%d - %d). Stay in the Tournament screen: your next set appears there when it is ready.", old.mine, old.theirs); menu_popup("Tournament", m); }
+        else if (!strcmp(now.status, "out") && old.set >= 0) { snprintf(m, sizeof m, "Set over (%d - %d). You are out of the tournament: thanks for playing!", old.mine, old.theirs); menu_popup("Tournament", m); }
+        else if (!strcmp(now.status, "dq")) menu_popup("Tournament", "You were disqualified by the organizer.");
+        else if (!strcmp(now.status, "done")) { snprintf(m, sizeof m, "The tournament is over: you placed %d.", now.place); menu_popup("Tournament", m); }
+    }
+}
+static void tourney_doc_parse(int tid, uint32_t ver, char *text) {   /* (client thread) the whole bracket */
+    static NetTourney d;                                /* (only its bracket fields are used) */
+    memset(&d, 0, sizeof d);
+    char *ctx = NULL;
+    for (char *line = strtok_s(text, "\n", &ctx); line; line = strtok_s(NULL, "\n", &ctx)) {
+        char cp[400]; snprintf(cp, sizeof cp, "%s", line + (line[0] && line[1] ? 2 : 1));
+        const char *rest = line[0] && line[1] ? line + 2 : "";
+        switch (line[0]) {
+        case 'T': { int id; if (sscanf(rest, "%d %11s %9s %d %d %d %d %d", &id, d.tstate, d.seed_mode, &d.bo, &d.bo_top8, &d.bo_finals, &d.bans, &d.stocks) == 8) t_rest(rest, 8, d.organizer, sizeof d.organizer); break; }
+        case 'N': snprintf(d.name, sizeof d.name, "%s", rest); break;
+        case 'P': if (rest[0] == 's') d.nstarters = t_words(cp + 2, d.starters, NET_T_STAGES); else d.ncps = t_words(cp + 2, d.cps, NET_T_STAGES); break;
+        case 'E': if (d.nent < NET_T_MAX) { NetTourneyEntrant *e = &d.ent[d.nent]; int idx; char r[16];
+                      if (sscanf(rest, "%d %d %15s", &idx, &e->dq, r) == 3) { e->rating = strcmp(r, "-") ? atoi(r) : -1; t_rest(rest, 3, e->name, sizeof e->name); d.nent++; } } break;
+        case 'S': if (d.nsets < NET_T_SETS) { NetTourneySet *s = &d.sets[d.nsets]; char br[4];
+                      if (sscanf(rest, "%d %3s %d %d %d %9s %d %d %d %d", &s->id, br, &s->round, &s->p[0], &s->p[1], s->state, &s->winner, &s->score[0], &s->score[1], &s->bo) == 10) { s->br = br[0]; d.nsets++; } } break;
+        case 'G': if (d.ngames < NET_T_GAMES) { NetTourneyGame *g = &d.games[d.ngames]; char c0[24], c1[24];       /* (2.6) a game played */
+                      if (sscanf(rest, "%d %d %d %23s %23s %23s", &g->set, &g->game, &g->winner, g->stage, c0, c1) == 6) {
+                          if (!strcmp(g->stage, "-")) g->stage[0] = 0;
+                          g->chara[0] = strcmp(c0, "-") ? strtoull(c0, NULL, 16) : 0; g->chara[1] = strcmp(c1, "-") ? strtoull(c1, NULL, 16) : 0;
+                          d.ngames++; } } break;
+        case 'L': { int sid, game; char ph[8], st[24];                                         /* (2.6) a set being played now */
+                    if (sscanf(rest, "%d %d %7s %23s", &sid, &game, ph, st) == 4)
+                        for (int k = 0; k < d.nsets; k++) if (d.sets[k].id == sid) { d.sets[k].live = 1; d.sets[k].live_game = game;
+                            snprintf(d.sets[k].live_phase, sizeof d.sets[k].live_phase, "%s", ph); snprintf(d.sets[k].live_stage, sizeof d.sets[k].live_stage, "%s", strcmp(st, "-") ? st : ""); }
+                    break; }
+        case 'X': { int sid; if (sscanf(rest, "%d", &sid) == 1) for (int k = 0; k < d.nsets; k++) if (d.sets[k].id == sid) d.sets[k].flag = 1; break; }   /* (2.6) waits for the organizer */
+        case 'R': if (d.nplaces < NET_T_MAX && sscanf(rest, "%d %d", &d.places[d.nplaces][0], &d.places[d.nplaces][1]) == 2) d.nplaces++; break;
+        }
+    }
+    AcquireSRWLockExclusive(&g_t_lock);
+    if (g_t.focus == tid) {
+        g_t.version = (int)ver;
+        memcpy(g_t.tstate, d.tstate, sizeof d.tstate); memcpy(g_t.seed_mode, d.seed_mode, sizeof d.seed_mode);
+        memcpy(g_t.organizer, d.organizer, sizeof d.organizer); memcpy(g_t.name, d.name, sizeof d.name);
+        g_t.bo = d.bo; g_t.bo_top8 = d.bo_top8; g_t.bo_finals = d.bo_finals; g_t.bans = d.bans; g_t.stocks = d.stocks;
+        g_t.nstarters = d.nstarters; g_t.ncps = d.ncps; memcpy(g_t.starters, d.starters, sizeof d.starters); memcpy(g_t.cps, d.cps, sizeof d.cps);
+        g_t.nent = d.nent; memcpy(g_t.ent, d.ent, sizeof d.ent);
+        g_t.nsets = d.nsets; memcpy(g_t.sets, d.sets, sizeof d.sets);
+        g_t.ngames = d.ngames; memcpy(g_t.games, d.games, sizeof d.games);
+        g_t.nplaces = d.nplaces; memcpy(g_t.places, d.places, sizeof d.places);
+    }
+    ReleaseSRWLockExclusive(&g_t_lock);
+}
+static void tourney_doc(const uint8_t *p, int n) {      /* (client thread) a TOURNEY_DOC body: a chunk of the bracket */
+    if (n < 10) return;
+    uint32_t tid = g32(p), ver = g32(p + 4); int i = p[8], cnt = p[9], len = n - 10;
+    if (cnt < 1 || cnt > TD_CHUNKS || i >= cnt || len > TD_CHUNK) return;
+    if (tid != g_td_id || ver != g_td_ver || cnt != g_td_n) { g_td_id = tid; g_td_ver = ver; g_td_n = cnt; g_td_got = 0; for (int k = 0; k < TD_CHUNKS; k++) g_td_len[k] = -1; }
+    if (g_td_len[i] < 0) { memcpy(g_td_buf[i], p + 10, (size_t)len); g_td_len[i] = len; g_td_got++; }
+    if (g_td_got != g_td_n) return;
+    static char text[TD_CHUNKS * TD_CHUNK + 1];
+    int o = 0;
+    for (int k = 0; k < g_td_n; k++) { memcpy(text + o, g_td_buf[k], (size_t)g_td_len[k]); o += g_td_len[k]; }
+    text[o] = 0;
+    g_td_got = -1;                                      /* (done: the same version again is ignored) */
+    tourney_doc_parse((int)tid, ver, text);
+}
+void net_tourney_get(NetTourney *o) {
+    InterlockedExchange64(&g_t_watch, (LONG64)ms_now());
+    AcquireSRWLockShared(&g_t_lock);
+    *o = g_t;
+    ReleaseSRWLockShared(&g_t_lock);
+    if (!g_joined) o->known = 0;
+}
+void net_tourney_peek(NetTourney *o) {
+    AcquireSRWLockShared(&g_t_lock);
+    *o = g_t;
+    ReleaseSRWLockShared(&g_t_lock);
+    if (!g_joined) o->known = 0;
+}
+void net_tourney_look(int tid) { InterlockedExchange(&g_t_focus_want, tid); g_t_tx = 0; }
+void net_tourney_create(const char *name, int bo, int bo_top8, int bo_finals, int bans, int stocks, int noshow_min) {
+    uint8_t a[1 + 32 + 6]; memset(a, 0, sizeof a);   /* (2026-11-03) + the no-show minutes (0: never); an older lobby ignores it */
+    a[0] = 3; memcpy(a + 1, name, strlen(name) < 32 ? strlen(name) : 32);
+    a[33] = (uint8_t)bo; a[34] = (uint8_t)bo_top8; a[35] = (uint8_t)bo_finals; a[36] = (uint8_t)bans; a[37] = (uint8_t)stocks;
+    a[38] = (uint8_t)(noshow_min < 0 ? 0 : noshow_min > 120 ? 120 : noshow_min);
+    say("tournament: making \"%s\"", name);
+    t_request(0, a, sizeof a);
+}
+void net_tourney_simple(int op, int tid) { uint8_t a[1] = {(uint8_t)op}; t_request(tid, a, 1); }
+void net_tourney_seed_mode(int tid, int mode) { uint8_t a[2] = {6, (uint8_t)mode}; t_request(tid, a, 2); }
+void net_tourney_move(int tid, int from, int to) { uint8_t a[3] = {7, (uint8_t)from, (uint8_t)to}; t_request(tid, a, 3); }
+void net_tourney_dq(int tid, int entrant) { uint8_t a[2] = {8, (uint8_t)entrant}; t_request(tid, a, 2); }
+void net_tourney_result(int tid, int set, int winner) { uint8_t a[4] = {9, 0, 0, (uint8_t)(int8_t)winner}; s16(a + 1, (uint16_t)set); t_request(tid, a, 4); }
+void net_tourney_decide(int tid, int set, int side) { uint8_t a[4] = {17, 0, 0, (uint8_t)(int8_t)side}; s16(a + 1, (uint16_t)set); say("tournament: the organizer's decision on set %d: %d", set, side); t_request(tid, a, 4); }
+void net_tourney_hold(int tid, int set) { uint8_t a[3] = {19, 0, 0}; s16(a + 1, (uint16_t)set); t_request(tid, a, 3); }
+void net_tourney_problem(int reason) {
+    AcquireSRWLockShared(&g_t_lock); int tid = g_t.focus; ReleaseSRWLockShared(&g_t_lock);
+    uint8_t a[2] = {18, (uint8_t)reason}; say("tournament: reporting a problem (%d)", reason); t_request(tid, a, 2);
+}
+void net_tourney_stage(int tid, int set, const char *stage) {
+    uint8_t a[4 + 32]; int l = (int)strlen(stage); if (l > 32) l = 32;
+    a[0] = 10; s16(a + 1, (uint16_t)set); a[3] = (uint8_t)l; memcpy(a + 4, stage, (size_t)l);
+    t_request(tid, a, 4 + l);
+}
+int net_tourney_queued(void) {
+    AcquireSRWLockShared(&g_t_lock);
+    int q = g_joined && g_t.known && g_t.set >= 0;
+    ReleaseSRWLockShared(&g_t_lock);
+    return q;
+}
+int net_tourney_turn(void) {
+    AcquireSRWLockShared(&g_t_lock);
+    int t = g_joined && g_t.known && g_t.set >= 0 && g_t.go;
+    ReleaseSRWLockShared(&g_t_lock);
+    return t;
+}
+void net_tourney_ready(uint64_t chara, int confirm) {
+    AcquireSRWLockShared(&g_t_lock);
+    int same = g_t.ready_me && g_t_ready_chara == chara && g_t_ready_confirm == confirm, busy = g_t.pending, tid = g_t.focus;
+    ReleaseSRWLockShared(&g_t_lock);
+    if (same || (busy && g_t_ready_chara == chara && g_t_ready_confirm == confirm)) return;
+    g_t_ready_chara = chara; g_t_ready_confirm = confirm;
+    uint8_t a[10]; a[0] = 11; s64(a + 1, chara); a[9] = (uint8_t)(confirm != 0);
+    say("tournament: ready with fighter %016llx%s", (unsigned long long)chara, confirm ? " (seen the other player's)" : "");
+    t_request(tid, a, sizeof a);
+}
+void net_tourney_unready(void) {
+    g_t_ready_confirm = -1;
+    AcquireSRWLockShared(&g_t_lock); int tid = g_t.focus; ReleaseSRWLockShared(&g_t_lock);
+    uint8_t a[1] = {12}; t_request(tid, a, 1);
+}
+int net_tourney_match(char *stage, int n, int *stocks) {
+    AcquireSRWLockShared(&g_t_lock);
+    int ok = g_t.known && g_t.set >= 0 && g_t.stage[0];
+    if (ok) { snprintf(stage, (size_t)n, "%s", g_t.stage); *stocks = g_t.rule_stocks > 0 ? g_t.rule_stocks : 3; }
+    ReleaseSRWLockShared(&g_t_lock);
+    return ok;
+}
+
+/* (2026-12-05) the match plumbing of a tournament set, the Ranked Room's way: both ready in the Tournament screen (go),
+ * the game goes from the main menu straight to the fight (match_start_now); the handshake searches the lobby by itself
+ * (net_arena_queued / net_arena_turn) and the lobby pairs the set's two players; after the game the results, then the
+ * main menu again (match_start_back), where the Tournament screen shows the next game's stage step. */
+static volatile LONG g_t_in_match;                      /* a tournament game was started from here (until its end) */
+static volatile LONG64 g_t_over_at;                     /* when the last one ended (the screen opens again on the main menu) */
+static int tourney_pick(uint64_t *chara, char *stage, int n) {
+    AcquireSRWLockShared(&g_t_lock);
+    int ok = g_joined && g_t.known && g_t.set >= 0 && strcmp(g_t.phase, "review") && g_t_ready_chara;
+    if (ok) { *chara = g_t_ready_chara; if (stage) snprintf(stage, (size_t)n, "%s", g_t.stage); }
+    ReleaseSRWLockShared(&g_t_lock);
+    return ok;
+}
+int net_tourney_start(void) {                           /* (menu.cpp) both ready: the fight now (1: asked for) */
+    int match_start_now(void);
+    if (rbn_hs_waiting() || nnhid_pilot_on() || !net_tourney_turn()) return 0;
+    if (!match_start_now()) return 0;
+    InterlockedExchange(&g_t_in_match, 1);
+    say("tournament: both ready: the game goes from the main menu straight to the fight");
+    return 1;
+}
+int net_tourney_in_match(void) { return g_t_in_match != 0; }
+long long net_tourney_over_ms(void) { return g_t_over_at ? (long long)(ms_now() - (uint64_t)g_t_over_at) : -1; }
+static int tourney_match_over(void) {
+    if (!InterlockedExchange(&g_t_in_match, 0)) return 0;
+    InterlockedExchange64(&g_t_over_at, (LONG64)ms_now());
+    g_t_ready_confirm = -1;                             /* (the next game: ready again) */
+    int match_start_back(void);
+    if (match_start_back()) say("tournament: the game is over: after the results, back to the main menu (the Tournament screen)");
+    nnhid_pilot(1);                                     /* (A through the results, as in the Ranked Room: the next game is set up on the Tournament screen) */
+    g_t_tx = 0;
+    return 1;
+}
 static void mm_state(const uint8_t *p, int n, uint64_t t) {    /* (client thread) a MATCH_STATE body (n bytes) */
     uint32_t id = g32(p);
     int st = p[4], role = p[5], flags = p[6];
@@ -3410,6 +3745,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
         if (g_joined) mm_tick(t);                                                                         /* O2 */
         if (g_joined) ladder_tick(t);                                                                     /* ladder: a match result until acknowledged */
         if (g_joined) hall_tick(t);                                                                       /* hall (lobby 1.9) */
+        if (g_joined) tourney_tick(t);                                                                    /* tournaments (lobby 2.6) */
         if (g_joined) arena_tick(t);                                                                      /* arena (lobby 1.6) */
         if (g_joined) rbf_tick(t);                                                                        /* the second port of a rollback match */
         if (g_joined && g_mode == NET_MODE_LOBBY) relay_tick(t);                                           /* (2026-11-27) the relay */
@@ -3480,6 +3816,12 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_HALL_ROSTER:
             if (g_joined) hall_roster(buf + 4, n - 4);
+            break;
+        case T_TOURNEY_STATE:
+            if (g_joined) tourney_state(buf + 4, n - 4);
+            break;
+        case T_TOURNEY_DOC:
+            if (g_joined) tourney_doc(buf + 4, n - 4);
             break;
         case T_ARENA_STATE:
             if (g_joined) arena_state(buf + 4, n - 4);

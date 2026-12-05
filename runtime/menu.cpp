@@ -107,8 +107,8 @@ extern "C" int menu_enabled(void) {
     return g_enabled;
 }
 extern "C" int menu_is_open(void) { return g_enabled > 0 && g_open; }
-static volatile LONG g_hall_open, g_hall_req, g_room_open;   /* (g_room_open: the Custom Room page, below) */         /* (2026-11-21) the hall's own screen is shown; F3 / Capture asked to open or close it */
-extern "C" int menu_input_blocked(void) { return g_enabled > 0 && (g_open || g_guard || g_hall_open || g_room_open); }
+static volatile LONG g_hall_open, g_hall_req, g_room_open, g_t_open, g_tt_toggle;   /* (g_t_open: 2026-12-05, the Tournament screen: tourney_screen.inc) */   /* (g_room_open: the Custom Room page, below) */         /* (2026-11-21) the hall's own screen is shown; F3 / Capture asked to open or close it */
+extern "C" int menu_input_blocked(void) { return g_enabled > 0 && (g_open || g_guard || g_hall_open || g_room_open || g_t_open); }
 extern "C" int menu_hall_screen_open(void) { return g_enabled > 0 && g_hall_open; }
 extern "C" void match_start_home(void);                /* match_start.c: (2026-12-05) after leaving the room: back to the main menu */
 static void hall_leave_all(const char *code);
@@ -2590,6 +2590,8 @@ static void room_page_show(int on, const char *why) {
 }
 static void hall_screen_show(int on, const char *why);
 static volatile LONG g_hall_open_ask;                   /* (2026-12-04) the hall's screen asked open by another thread (a spectator's desync) */
+static volatile LONG g_t_open_ask;                      /* (2026-12-05) the Tournament screen asked open by another thread */
+extern "C" void menu_tourney_open_now(void) { InterlockedExchange(&g_t_open_ask, 1); }
 extern "C" void menu_hall_screen_open_now(void) { InterlockedExchange(&g_hall_open_ask, 1); net_hall_op(NET_HALL_BACK, 0, ""); }      /* (a watch left early: back too, lobby 2.3) */
 static void room_page_tick(const NetHall *h, uint64_t down) {
     int in = h->known && h->status == NET_HALL_IN;
@@ -2731,7 +2733,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         } else { minus_t0 = 0; minus_done = 0; }
     }
     was_in = in; from_seen = in ? h.from : 0; was_wait = wait; was_pilot = pilot;
-    if (toggle) { if (g_hall_open) hall_screen_show(0, "asked"); else if (in && !g_open && !fight) { hall_screen_show(1, "asked"); down = 0; } }
+    if (toggle) { if (g_hall_open) hall_screen_show(0, "asked"); else if (in && !g_open && !fight) { hall_screen_show(1, "asked"); down = 0; } else if (!in) InterlockedIncrement(&g_tt_toggle); }      /* (2026-12-05: not in the Ranked Room: F3 is the Tournament screen's) */
     if (g_hall_open && (!in || g_open || fight)) hall_screen_show(0, !in ? "not in a hall any more" : fight ? "an online fight began" : "F1 opened");
     if (g_hall_open && in && h.state == NET_HP_MATCHED && h.ready_me == 1 && h.ready_opp == 1 && (!h.sp_known || h.sp_both)) hall_screen_show(0, "both players ready: off to the match");      /* (2026-12-04, owner) */
     {   /* (2026-12-05, a friend's test: "the controller did not work and the room screen did not go away") the screen took the
@@ -3862,6 +3864,7 @@ static const char k_fw_text[] =
     "El Firewall de Windows bloquea el juego: tus partidas van por el servidor (mas ping). Cierra el juego, abrelo con\n"
     "\"Play SSBU.bat\" y presiona SI cuando Windows pida permiso.";
 #ifdef _WIN32
+#include "tourney_screen.inc"                  /* (2026-12-05) the Tournament screen */
 extern "C" int rbn_started(void);
 extern "C" int net_rb_direct(void);
 #endif
@@ -4525,6 +4528,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         else {
             /* (2026-11-21) in a hall the Capture / Share button is the hall's screen (Home stays the menu) */
             if ((down & BIT(B_CAPTURE)) && !g_open && hall_hud_on()) { InterlockedIncrement(&g_hall_req); down &= ~BIT(B_CAPTURE); }
+            else if ((down & BIT(B_CAPTURE)) && !g_open && (g_t_open || tt_in(&g_ts))) { InterlockedIncrement(&g_tt_toggle); down &= ~BIT(B_CAPTURE); }      /* (2026-12-05) in a tournament: its screen */
             else if (down & (BIT(B_HOME) | BIT(B_CAPTURE))) menu_request_toggle();      /* nnhid_menu_buttons bits 16 / 17: never seen by the game */
             if (g_open && (down & BIT(B_PLUS))) menu_request_toggle();
         }
@@ -4532,7 +4536,8 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     if (g_open) capture_tick(down);
     for (LONG t = InterlockedExchange(&g_toggle_req, 0); t > 0; t--) set_open(!g_open);
     if (!osk_active()) hall_screen_tick(b, down);
-    if (!g_open && !g_hall_open && g_guard && b == 0 && g_frame - g_closed_at >= 6) InterlockedExchange(&g_guard, 0);      /* closed and every pad button released */
+    if (!osk_active()) tourney_screen_tick(b, down);
+    if (!g_open && !g_hall_open && !g_t_open && g_guard && b == 0 && g_frame - g_closed_at >= 6) InterlockedExchange(&g_guard, 0);      /* closed and every pad button released */
     for (LONG t = InterlockedExchange(&g_stats_req, 0); t > 0; t--) apply_stats(!S.stats);
     update_check();
     ver_tick();
@@ -4595,9 +4600,10 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     draw_rank_toast();
     draw_online_alerts();
     draw_hall_screen();
+    draw_tourney_screen();
     draw_room_page();
     if (S.stats) draw_stats();
-    if (g_notice_on && !g_hall_open) {                   /* R3: the online match's message, in the middle (the hall's screen says it itself) */
+    if (g_notice_on && !g_hall_open && !g_t_open) {                   /* R3: the online match's message, in the middle (the hall's screen says it itself) */
         char text[512];
         AcquireSRWLockShared(&g_notice_lock); snprintf(text, sizeof text, "%s", g_notice); ReleaseSRWLockShared(&g_notice_lock);
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));

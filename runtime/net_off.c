@@ -45,6 +45,28 @@ void net_arena_join(int in) { (void)in; }
 int net_arena_turn(void) { return 0; }
 int net_arena_queued(void) { return 0; }
 void net_hall_get(NetHall *out) { memset(out, 0, sizeof *out); }
+void net_tourney_get(NetTourney *o) { memset(o, 0, sizeof *o); o->me = o->set = -1; o->dcw_who = -1; }   /* (tournaments: none without online play) */
+void net_tourney_peek(NetTourney *o) { net_tourney_get(o); }
+void net_tourney_look(int tid) { (void)tid; }
+void net_tourney_create(const char *name, int bo, int bo_top8, int bo_finals, int bans, int stocks, int noshow_min) { (void)name; (void)bo; (void)bo_top8; (void)bo_finals; (void)bans; (void)stocks; (void)noshow_min; }
+void net_tourney_simple(int op, int tid) { (void)op; (void)tid; }
+void net_tourney_seed_mode(int tid, int mode) { (void)tid; (void)mode; }
+void net_tourney_move(int tid, int from, int to) { (void)tid; (void)from; (void)to; }
+void net_tourney_dq(int tid, int entrant) { (void)tid; (void)entrant; }
+void net_tourney_result(int tid, int set, int winner) { (void)tid; (void)set; (void)winner; }
+void net_tourney_decide(int tid, int set, int side) { (void)tid; (void)set; (void)side; }
+void net_tourney_hold(int tid, int set) { (void)tid; (void)set; }
+void net_tourney_problem(int reason) { (void)reason; }
+void net_tourney_stage(int tid, int set, const char *stage) { (void)tid; (void)set; (void)stage; }
+const char *net_tourney_stage_name(const char *stage) { return stage; }
+int net_tourney_queued(void) { return 0; }
+int net_tourney_turn(void) { return 0; }
+void net_tourney_ready(uint64_t chara, int confirm) { (void)chara; (void)confirm; }
+void net_tourney_unready(void) {}
+int net_tourney_match(char *stage, int n, int *stocks) { (void)stage; (void)n; (void)stocks; return 0; }
+int net_tourney_start(void) { return 0; }
+int net_tourney_in_match(void) { return 0; }
+long long net_tourney_over_ms(void) { return -1; }
 void net_hall_op(int op, uint32_t arg, const char *code) { (void)op; (void)arg; (void)code; }
 const char *net_hall_name(const NetHall *h, uint32_t ip) { (void)h; (void)ip; return ""; }
 void net_hall_list(NetHallList *out) { memset(out, 0, sizeof *out); }

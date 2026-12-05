@@ -2,6 +2,8 @@
  *     mnu_top_spirits     "Spirits" -> "Custom Room"   (the button opens the Custom Room page: match_start.c)
  *     mnu_pallet_spirits  "Collection" -> "Ranked Match"   (the ZR side panel's item; it opens SpiritsOrganization..., which
  *                         match_start.c turns into the Custom Room page for now)
+ *     mnu_pallet_local    "Local Wireless" -> "Tournament"   (2026-12-05: the side panel's next item; LocalSequenceScene, which
+ *                         match_start.c turns into the Tournament screen)
  * in every language's copy of ui/message/msg_menu.msbt, at the moment the game has decompressed it. Nothing on disk is
  * changed and the loose-file layer is not used (that would change the online build id). SSBU_MENU_TEXT=0: off.
  *
@@ -33,6 +35,7 @@ static int g_mt_trace;                                  /* SSBU_MENU_TEXT_TRACE=
 static const struct { const char *label, *text; } k_mt_new[] = {
     {"mnu_top_spirits", "Ranked Room"},      /* (2026-12-05, owner: the Custom Room is called Ranked Room) */
     {"mnu_pallet_spirits", "Ranked Match"},      /* (the ZR side panel's "Collection" / "Colección" item; owner 2026-12-04: not the Vault tile) */
+    {"mnu_pallet_local", "Tournament"},      /* (2026-12-05, owner: the side panel's "Local Wireless" / "Juego local", below Ranked Match, opens the Tournament screen: match_start.c) */
 };
 #define MT_N ((int)(sizeof k_mt_new / sizeof k_mt_new[0]))
 
@@ -75,6 +78,12 @@ static int mt_patch(uint8_t *buf, size_t n, char *why, size_t wn) {
             if (idx < nt) {
                 for (int q = 0; q < MT_N; q++) if (strlen(k_mt_new[q].label) == l && !memcmp(buf + p + 1, k_mt_new[q].label, l)) want[q] = (int)idx;
                 if (l > 12 && !memcmp(buf + p + 1, "mnu_spirits_", 12)) donor[idx] = 1;
+                {   const char *dm = getenv("SSBU_MENU_TEXT_DUMP");      /* (research) the labels holding this text, with their texts */
+                    char lb[80]; snprintf(lb, sizeof lb, "%.*s", (int)l, (const char *)(buf + p + 1));
+                    if (dm && *dm && strstr(lb, dm)) {
+                        uint32_t to = mt_r32(buf + txt + 4 + 4 * idx); char tx[80]; int m = 0;
+                        for (size_t z = txt + to; z + 1 < txt + txt_n && m < 78; z += 2) { unsigned ch = buf[z] | buf[z + 1] << 8; if (!ch) break; tx[m++] = ch < 128 && ch >= 32 ? (char)ch : '?'; }
+                        tx[m] = 0; printf("menu text dump: %s = \"%s\"%c", lb, tx, 10); } }
             }
             p += 1 + l + 4;
         }
@@ -145,7 +154,7 @@ static void mt_inflate(Ctx *c, void *user) {
     int ok = size >= 0x30 && size < (8u << 20) && mt_patch((uint8_t *)(uintptr_t)buf, size, why, sizeof why);
     long n = ++g_mt_done;
     if (n <= 4 || !ok) {
-        printf("menu text: ui/message/msg_menu.msbt (%u bytes) %s: %s\n", size, ok ? "mnu_top_spirits -> \"Custom Room\", mnu_pallet_spirits -> \"Ranked Match\"" : "NOT changed", ok ? why : (size < 0x30 || size >= (8u << 20) ? "odd size" : why));
+        printf("menu text: ui/message/msg_menu.msbt (%u bytes) %s: %s\n", size, ok ? "mnu_top_spirits -> \"Ranked Room\", mnu_pallet_spirits -> \"Ranked Match\", mnu_pallet_local -> \"Tournament\"" : "NOT changed", ok ? why : (size < 0x30 || size >= (8u << 20) ? "odd size" : why));
         fflush(stdout);
     }
 }

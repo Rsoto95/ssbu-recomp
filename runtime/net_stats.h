@@ -147,6 +147,78 @@ void net_arena_create(void);                /* make a room and be its host (and 
 void net_arena_close(void);                 /* the host closes its room */
 void net_arena_kick(const char *name);      /* the host removes a player from its room */
 
+/* (2026-12-05, owner) TOURNAMENTS inside the game (lobby 2.6, tools/net/tournament.py; the main menu's "Tournament"):
+ * double elimination, best of 3 (top 8 and the finals best of 5), 3 stocks, the 8 legal stages. What the lobby last said
+ * (TOURNEY_STATE: the list and this player's set; TOURNEY_DOC: the bracket of the tournament looked at) and the requests
+ * (each sent until the lobby acknowledges it). The rollback search (net_session.c) holds a tournament player at the
+ * set-up until both players of its set are ready (net_tourney_turn). Ported from the feature/torneos-ladder branch. */
+#define NET_T_LIST 8
+#define NET_T_MAX 128
+#define NET_T_SETS 256
+#define NET_T_GAMES 640
+#define NET_T_STAGES 12
+#define NET_T_FLAGS 6
+typedef struct { int id, players, signed_up, organizer; char state[12]; char name[33]; } NetTourneyItem;
+typedef struct { int dq, rating; char name[33]; } NetTourneyEntrant;          /* rating -1: none yet */
+typedef struct { int id, round, p[2], winner, score[2], bo; char br; char state[10];   /* br W / L / G; p: entrant, -1 a bye, -2 not known yet */
+                 int live, live_game, flag; char live_phase[8], live_stage[24]; } NetTourneySet;   /* live: being played now (its game, phase, stage); flag: waits for the organizer */
+typedef struct { int set, game, winner; char stage[24]; uint64_t chara[2]; } NetTourneyGame;   /* a game played: winner side, its stage, the fighters (0 unknown) */
+typedef struct { int tid, set, review; char text[160]; } NetTourneyFlag;       /* a set waiting for this organizer (review 1: its game is held) */
+typedef struct {
+    int known, off, account, can_create, pending;  /* off: the lobby has none; pending: a request not acknowledged yet */
+    char err[160];                                 /* the lobby's answer to the last request ("" = done) */
+    int n; NetTourneyItem list[NET_T_LIST];
+    int focus, version;                            /* the tournament looked at (0 none), its bracket's version here (0: not here yet) */
+    char tstate[12], seed_mode[10], organizer[33], name[33];
+    int bo, bo_top8, bo_finals, bans, stocks;
+    int nstarters, ncps; char starters[NET_T_STAGES][24], cps[NET_T_STAGES][24];
+    int nent; NetTourneyEntrant ent[NET_T_MAX];
+    int nsets; NetTourneySet sets[NET_T_SETS];
+    int ngames; NetTourneyGame games[NET_T_GAMES];
+    int nplaces; int places[NET_T_MAX][2];         /* place, entrant */
+    /* this player in the tournament looked at */
+    int me, set, side, host;                       /* entrant (-1: not in it), its set now (-1: none), its side, it hosts the match */
+    char status[8]; int place;                     /* without a set now: "wait", "out", "dq" or "done" (place) */
+    char opp[33]; int mine, theirs, need, game, rule_stocks;
+    char phase[8]; int my_turn, left; char stage[24];   /* phase strike / ban / pick / chars / go / playing / review; my_turn: a stage step is ours */
+    int npool, nstruck; char pool[NET_T_STAGES][24], struck[NET_T_STAGES][24];
+    int first;                                     /* the fighter order: 0 both blind (game 1), 1 this player first, 2 the other first */
+    int ready_me, ready_them; uint64_t their_chara; char their_chara_name[33];   /* (their fighter: when they chose first) */
+    int go;                                        /* both ready: the match may start */
+    int own_id, own_in; char own_state[12], own_name[33];   /* the player's own tournament, whatever the list looks at ("mt"); own_in: checked in */
+    char br; int round, set_bo, turn_secs;         /* its set: W / L / G, round, best of; seconds left of a stage step (-1 none) */
+    char next_br; int next_round; char next_who[80];   /* without a set: the next one (next_br 0: none known) */
+    /* (lobby 2.6) failures and disputes */
+    int dcw_who, dcw_secs;                         /* a disconnected player's clock: -1 none, 0 this player, 1 the other one; seconds left */
+    char review[120];                              /* the set's game waits for the organizer ("" no): why */
+    int nlog; char log[3][160];                    /* the set's last history lines */
+    int nflags; NetTourneyFlag flags[NET_T_FLAGS]; /* the organizer: sets waiting for a decision */
+} NetTourney;
+void net_tourney_get(NetTourney *out);           /* never blocks; while the Tournament screen asks, the lobby is asked every second. (big: keep it static) */
+void net_tourney_peek(NetTourney *out);          /* the same, without asking the lobby more often */
+void net_tourney_look(int tid);
+void net_tourney_create(const char *name, int bo, int bo_top8, int bo_finals, int bans, int stocks, int noshow_min);   /* noshow_min: 0 = never */
+enum { NET_T_SIGNUP = 1, NET_T_WITHDRAW = 2, NET_T_START = 4, NET_T_CANCEL = 5, NET_T_CHECKIN = 13, NET_T_OPEN_CHECKIN = 14 };
+void net_tourney_simple(int op, int tid);        /* NET_T_* */
+void net_tourney_seed_mode(int tid, int mode);   /* 0 rating, 1 random, 2 manual */
+void net_tourney_move(int tid, int from, int to);
+void net_tourney_dq(int tid, int entrant);
+void net_tourney_result(int tid, int set, int winner);   /* the organizer's: the set to side 0 / 1, -1 clears it */
+void net_tourney_decide(int tid, int set, int side);     /* (2.6) the organizer on a set's game: side 0 / 1 wins it, -1 played again */
+void net_tourney_hold(int tid, int set);                 /* (2.6) the organizer stops a set (until a decision) */
+enum { NET_T_PROBLEM_LAG = 0, NET_T_PROBLEM_RULES, NET_T_PROBLEM_CHEAT, NET_T_PROBLEM_OTHER };
+void net_tourney_problem(int reason);                    /* (2.6) this player reports a problem with its set (NET_T_PROBLEM_*) */
+void net_tourney_stage(int tid, int set, const char *stage);
+const char *net_tourney_stage_name(const char *stage);   /* "battle_field" -> "Battlefield" */
+int net_tourney_queued(void);                    /* (net_session.c) this player has a set to play now */
+int net_tourney_turn(void);                      /* ... and both players are ready: the match may start */
+void net_tourney_ready(uint64_t chara, int confirm);     /* at the set-up with that fighter (sent until acknowledged) */
+void net_tourney_unready(void);
+int net_tourney_match(char *stage, int n, int *stocks);  /* the set's stage (internal name) and stocks for the host's proposal; 0: none */
+int net_tourney_start(void);                     /* (2026-12-05, the Tournament screen) both ready: the fight from the main menu now (1: asked for) */
+int net_tourney_in_match(void);                  /* a tournament game started here is on */
+long long net_tourney_over_ms(void);             /* ms since the last tournament game here ended (-1: none) */
+
 /* (2026-11-21, lobby 1.9) A HALL: a room where several pairs play rollback matches at the same time (Smash versus). It
  * has a code of 5 characters and stations of two players, who play each other until one stands up. A player sits at a
  * station (and waits there for a rival) or challenges a free player; when the other accepts both sit at a new station.
