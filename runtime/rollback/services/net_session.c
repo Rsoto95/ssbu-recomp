@@ -411,6 +411,11 @@ static void hs_stage_rule(RbhMatch *m, const RbhMatch *peer) {
     uint64_t hs = *(const uint64_t *)m->stage, js = *(const uint64_t *)peer->stage; uint32_t hf = *(const uint32_t *)(m->stage + 8);
     int valid = (js >> 56) == 0x69, draw = (int)((m->seed >> 40) & 1);
     int joiner = valid && (e && !_stricmp(e, "joiner") ? 1 : e && !_stricmp(e, "host") ? 0 : draw);
+    /* (2026-12-05, owner: "if one of the players has Random, Random has priority") a hall player who chose Random says so in
+     * bit 7 of hazards (debug_mode.c; its stage is already one drawn at random): only one of the two: that one's stage */
+    int hr = (m->hazards & 0x80) != 0, jr = (peer->hazards & 0x80) != 0;
+    m->hazards &= 0x7f;
+    if (!(e && *e) && hr != jr) { joiner = jr && valid; printf("[rbnet] handshake: stage: only the %s chose Random: Random wins%c", jr ? "joiner" : "host", 10); }
     if (joiner) memcpy(m->stage, peer->stage, sizeof m->stage);
     printf("[rbnet] handshake: stage: the host picked %016llx form %u, the joiner %016llx form %u; drawn with the agreed seed (%s): the %s's pick%s\n",
            (unsigned long long)hs, hf,

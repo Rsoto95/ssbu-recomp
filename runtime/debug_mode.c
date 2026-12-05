@@ -595,6 +595,8 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
         {   uint64_t net_hall_stage_id(void); uint64_t hs_ = net_hall_stage_id();      /* (2026-12-04) in a hall: the stage chosen in its screen (normal form, hazards off) */
             if (hs_) { printf("[rbnet] hall: this player's stage %016llx replaced by the hall's choice %016llx (normal form, hazards off)\n", (unsigned long long)*(uint64_t *)me.stage, (unsigned long long)hs_); fflush(stdout);
                        memcpy(me.stage, &hs_, 8); memset(me.stage + 8, 0, 4); me.hazards = 0;
+                       {   int net_hall_stage_random(void);      /* (2026-12-05, owner: "if one of the two has Random, Random wins") told to the host: bit 7 of hazards (the host clears it, net_session.c hs_stage_rule) */
+                           if (net_hall_stage_random()) me.hazards |= 0x80; }
                        uint64_t net_hall_stage_music(uint64_t); uint64_t bgm = net_hall_stage_music(hs_);      /* (its music: the jump leaves none) */
                        if (bgm) { memcpy(me.stage + 16, &bgm, 8); printf("[rbnet] hall: the stage's music %016llx\n", (unsigned long long)bgm); fflush(stdout); } } }
         me.items = rd32(MELEE_INFO + 0x54); me.rule_kind = rd8(st + 5); me.stock = rd8(st + 0xa);
@@ -618,7 +620,7 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
             int rbn_hall_spectating(void);
             if (!g_hs_lwr || rbn_hall_spectating()) {     /* (R3 lwr: a room's match: the stage, hazards and items are the room's, the same on both PCs; (2.2) a hall's spectator: the fighters') */
             for (int k = 0; k < 0x20; k++) wr8(sel + (uint64_t)k, g_hs_m.stage[k]);
-            wr8(GA(0x7105309985ULL), g_hs_m.hazards); wr32(MELEE_INFO + 0x54, g_hs_m.items);
+            wr8(GA(0x7105309985ULL), g_hs_m.hazards & 0x7f); wr32(MELEE_INFO + 0x54, g_hs_m.items);
             }
             /* (hs12) the stage set-up's inputs as the host had them (rb_hs.h: run tw5, a stage variation chosen from each game's own history) */
             {   int d = 0; uint8_t h[0x60], stg[0xb0];

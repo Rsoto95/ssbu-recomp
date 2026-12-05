@@ -2378,6 +2378,7 @@ static volatile LONG g_hall_played;                     /* the rival of the stat
 static volatile LONG g_hall_playing_opp;                /* (2026-12-04) the rival while the station plays (the lobby may seat the next one before the game's match is over) */
 static volatile LONG64 g_hall_own_chara;                /* the fighter of the game's own character select when the player went there himself */
 static int hall_raw(void);
+int net_hall_stage_random(void) { return hall_raw() && (uint64_t)g_hall_stage_v == 1; }      /* (2026-12-05) this player chose Random in the hall's screen */
 uint64_t net_hall_stage_id(void) {
     uint64_t v = hall_raw() ? (uint64_t)g_hall_stage_v : 0;
     if (v == 1) {                                       /* Random: this game's pick for this match (the handshake then draws one of the two players' picks) */
