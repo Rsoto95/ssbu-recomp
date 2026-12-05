@@ -846,16 +846,31 @@ void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
          * player is told on screen for the whole time that this game is leaving the match by itself, and after 60 s the pad is
          * HIS again (the notice says how to quit: + then L + R + A) instead of being driven for ever. SSBU_RB_NET_LEAVE_MS: the
          * 60 s (test). */
-        {   static double next_note, seen_t0; static int given_back; static double leave_ms = -1; extern void menu_notice(const char *text); const char *rbn_hs_why(void);
-            if (leave_ms < 0) { const char *e = getenv("SSBU_RB_NET_LEAVE_MS"); leave_ms = e && atof(e) > 0 ? atof(e) : 60000.0; }
-            if (seen_t0 != g_rbg_quit_t0) { seen_t0 = g_rbg_quit_t0; next_note = 0; given_back = 0; }
+        /* (2026-12-05, owner: "cuando una pelea se va a la cpu que no lo podes mover se deberia de cerrar desde el menu de
+         * pausa: a veces los jugadores se traban entre ellos y no se matan") the walk-off can fail (the fighters stuck on each
+         * other) and the pause / L + R + A given by this game does not reach the pause screen: the player's own + now gives
+         * the controls back at once (that + pauses the game: then L + R + A ends the match), and they come back by themselves
+         * after 25 s instead of 60. */
+        {   static double next_note, seen_t0; static int given_back, plus_was; static double leave_ms = -1; extern void menu_notice(const char *text); const char *rbn_hs_why(void);
+            if (leave_ms < 0) { const char *e = getenv("SSBU_RB_NET_LEAVE_MS"); leave_ms = e && atof(e) > 0 ? atof(e) : 25000.0; }
+            if (seen_t0 != g_rbg_quit_t0) { seen_t0 = g_rbg_quit_t0; next_note = 0; given_back = 0; plus_was = 1; }
+            if (id == 0 && !given_back) {               /* the player's own pad (port 1) as read: a new press of + */
+                int plus = (*b & (1ull << 10)) != 0;
+                if (plus && !plus_was && el >= 1000) {
+                    given_back = 1; LOG("r1: RB NET: the match that was not agreed: the player pressed + after %.1f s: the controls are the player's again (pause, then L + R + A)\n", el / 1000.0);
+                    char t[400]; snprintf(t, sizeof t, "No online match (%s).\nThe controls are yours: the game is paused.\nTo end this match: hold L + R + A.", rbn_hs_why()); menu_notice(t);
+                    return;                               /* (this + reaches the game: it pauses) */
+                }
+                plus_was = plus;
+            }
+            if (given_back) return;                       /* the player's own pad from now on */
             if (el >= leave_ms) {
                 if (!given_back) { given_back = 1; LOG("r1: RB NET: the match that was not agreed did not end by itself in %.0f s: the controls are the player's again\n", leave_ms / 1000.0);
-                    char t[400]; snprintf(t, sizeof t, "No online match (%s).\nThis game could not leave the match by itself: the controls are yours again.\nTo quit: press + (pause), then hold L + R + A.", rbn_hs_why()); menu_notice(t); }
+                    char t[400]; snprintf(t, sizeof t, "No online match (%s).\nThis game could not leave the match by itself: the controls are yours again.\nTo end it: press + (pause), then hold L + R + A.", rbn_hs_why()); menu_notice(t); }
                 return;                                   /* the player's own pad from now on */
             }
             if (el >= next_note) { next_note = el + 500;
-                char t[400]; snprintf(t, sizeof t, "No online match (%s).\nLeaving this match automatically (%.0f s): your fighter walks off the stage by itself,\nthen the game goes back to the character select. Your controls come back there.", rbn_hs_why(), el / 1000.0);
+                char t[400]; snprintf(t, sizeof t, "No online match (%s).\nLeaving this match automatically (%.0f s): your fighter walks off the stage by itself.\nStuck? Press + (pause), then hold L + R + A to end it now.", rbn_hs_why(), el / 1000.0);
                 menu_notice(t); }
         }
         if (id == 0 && el < 20000) stick = -32767;
