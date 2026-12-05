@@ -3392,6 +3392,47 @@ def icon_list(folder):
         return []
 
 
+def round_title(t, br, r):
+    """(2026-12-05) the round's usual name, as the web page and the game say it"""
+    if t.rules.get("kind") == "ladder":
+        return "Ladder set"
+    if br == "G":
+        return "Grand Final" if r == 1 else "Grand Final Reset"
+    last = max([x["round"] for x in t.sets if x["br"] == br] or [r])
+    side = "Winners " if br == "W" else "Losers "
+    return side + ("Final" if r == last else "Semifinal" if r == last - 1 else "Quarterfinal" if r == last - 2 else "Round %d" % r)
+
+
+def set_live(t, i, names):
+    """(2026-12-05, for stream overlays) a set being played right now: game number, phase, stage, whose turn, the fighters.
+    The fighters only once both have chosen (game 1 is a blind pick: an opponent could read them here otherwise)."""
+    v = t.view[i]
+    if v["state"] not in ("ready", "playing"):
+        return None
+    p = t.procs.get(str(i))
+    left = t.noshow_left(i)
+    out = {"game": len(((t.results.get(str(i)) or {}).get("games")) or []) + 1, "phase": "waiting", "stage": "", "stage_key": "",
+           "turn": None, "struck": [], "ready": [False, False], "chars": ["", ""], "char_keys": ["", ""],
+           "noshow_secs": None if left is None else left[0]}
+    if p is None:
+        return out
+    out["game"] = p.get("game", out["game"])
+    out["phase"] = p.get("phase", "")
+    st = p.get("stage") or ""
+    out["stage"], out["stage_key"] = tournament_mod.STAGE_NAMES.get(st, st), st
+    if out["phase"] in ("strike", "ban", "pick") and p.get("turn") in (0, 1) and v["p"][p["turn"]] not in (None, tournament_mod.BYE):
+        out["turn"] = names[v["p"][p["turn"]]]
+    out["struck"] = [tournament_mod.STAGE_NAMES.get(x, x) for x in p.get("struck") or []]
+    rd = p.get("ready") or [None, None]
+    out["ready"] = [x is not None for x in rd]
+    if all(x is not None for x in rd) or out["phase"] in ("go", "playing"):
+        for k in (0, 1):
+            c = (rd[k] or {}).get("chara")
+            if isinstance(c, int):
+                out["chars"][k], out["char_keys"][k] = tournament_mod.chara_name(c), tournament_mod.chara_key(c)
+    return out
+
+
 def tourney_json(path, tid):
     """/tournament/<id>.json: the bracket for the web page (names, never account ids)"""
     db = sqlite3.connect(path)
@@ -3409,7 +3450,10 @@ def tourney_json(path, tid):
     for i, st in enumerate(t.sets):
         v = t.view[i]
         r = t.results.get(str(i)) or {}
-        sets.append({"id": i, "bracket": st["br"], "round": st["round"], "state": v["state"], "bo": v["bo"], "score": t.score(i),
+        seeds = [None if x in (None, tournament_mod.BYE) else x + 1 for x in v["p"]]
+        sets.append({"id": i, "bracket": st["br"], "round": st["round"], "round_name": round_title(t, st["br"], st["round"]), "seeds": seeds,
+                     "live": set_live(t, i, names),
+                     "state": v["state"], "bo": v["bo"], "score": t.score(i),
                      "by": r.get("by", ""), "featured": t.featured(i),
                      # 2.6: waits for the organizer (a dispute, a problem, held); the set's history
                      "flag": bool(r.get("flag")) or (t.procs.get(str(i)) or {}).get("phase") == "review",
@@ -3430,7 +3474,78 @@ def tourney_json(path, tid):
                        "counterpicks": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["counterpicks"]]},
             "entrants": [{"seed": i + 1, "name": e["name"], "dq": e["dq"], "in": bool(e.get("in")),
                           "rating": None if e["rating"] is None else int(e["rating"])} for i, e in enumerate(t.entrants)],
-            "sets": sets, "standings": [{"place": pl, "name": names[e]} for pl, e in t.standings()] if t.sets else []}
+            "sets": sets, "standings": [{"place": pl, "name": names[e]} for pl, e in t.standings()] if t.sets else [],
+            "version": t.version, "now": int(time.time())}
+
+
+def tourney_current_id(path):
+    """(2026-12-05) the tournament an overlay follows: the one running (the newest), else the next one to start, else the last one"""
+    db = sqlite3.connect(path)
+    try:
+        rows = db.execute("SELECT id, state, data FROM tournaments WHERE data NOT LIKE '%\"kind\": \"ladder\"%' ORDER BY id DESC LIMIT 50").fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        db.close()
+    for want in (("running",), ("checkin", "signup")):
+        for tid, state, _ in rows:
+            if state in want:
+                return tid
+    for tid, state, _ in rows:
+        if state == "done":
+            return tid
+    return None
+
+
+def tourney_scoreboard(doc):
+    """(2026-12-05) /tournament/<id>/scoreboard.json: the one set for a stream's scoreboard: the one the organizer
+    put on stream (featured), else a set being played (the latest round first)"""
+    pick = [s for s in doc["sets"] if s["live"] and s["featured"]] or \
+           sorted([s for s in doc["sets"] if s["live"]], key=lambda s: (s["bracket"] == "G", s["live"]["phase"] == "playing", s["round"]), reverse=True)
+    out = {"tournament": doc["name"], "tournament_id": doc["id"], "state": doc["state"], "version": doc["version"], "now": doc["now"], "set": None}
+    if pick:
+        s = pick[0]
+        rating = {e["name"]: e["rating"] for e in doc["entrants"]}
+        out["set"] = {"id": s["id"], "round_name": s["round_name"], "bo": s["bo"], "game": s["live"]["game"], "phase": s["live"]["phase"],
+                      "stage": s["live"]["stage"], "stage_key": s["live"]["stage_key"], "featured": s["featured"],
+                      "players": [{"name": s["players"][k], "seed": s["seeds"][k], "rating": rating.get(s["players"][k]), "score": s["score"][k],
+                                   "char": s["live"]["chars"][k], "char_key": s["live"]["char_keys"][k]} for k in (0, 1)]}
+    return out
+
+
+API_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SSBU tournaments: data for overlays</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px 16px;color:#1d1d1b}
+code,pre{background:#f1f1ee;border-radius:5px;padding:1px 5px}pre{padding:10px;overflow-x:auto}h2{margin-top:26px}</style></head><body>
+<h1>Tournament data (JSON) for stream overlays</h1>
+<p>Every address below is public, read-only, answers JSON and allows any web page (CORS <code>*</code>). Ask once a second at most:
+the field <code>version</code> grows every time the tournament changes, so an overlay redraws only when it changed.
+Times are Unix seconds (UTC). Players are given by their name only.</p>
+<h2>GET /tournaments.json</h2><p>The latest 30 tournaments: <code>[{id, name, state, start_at}]</code>.
+<code>state</code>: <code>signup</code>, <code>checkin</code>, <code>running</code>, <code>done</code>, <code>cancelled</code>.</p>
+<h2>GET /tournaments/current.json</h2><p>The whole tournament (same as below) of the one running now; with none running, the next one to start; else the last one.</p>
+<h2>GET /tournament/&lt;id&gt;.json</h2><p>Everything about one tournament:</p>
+<pre>{id, name, state, organizer, start_at, version, now,
+ rules: {bo, bo_top8, bo_finals, bans, stocks, checkin, rated, noshow, noshow_first, turn_for},
+ stages: {starters: [..], counterpicks: [..]},
+ entrants: [{seed, name, rating, dq, in}],
+ sets: [{id, bracket ("W" winners, "L" losers, "G" grand final), round, round_name ("Winners Semifinal"...),
+         state ("pending", "ready", "playing", "done"...), bo, score: [a, b], players: [a, b], seeds: [a, b], winner,
+         by ("noshow", "organizer", "left"... when not played), featured (on stream), flag (waits for the organizer), log: [..],
+         games: [{winner (0 or 1), stage, chars: [a, b], keys: [a, b]}],
+         live: null, or while it is being played {game, phase ("strike", "ban", "pick", "chars", "go", "playing", "review"),
+               stage, stage_key, turn (the player to strike/ban/pick), struck: [..], ready: [a, b],
+               chars: [a, b], char_keys: [a, b] (once both chose), noshow_secs (time left to show up, or null)}}],
+ standings: [{place, name}]}</pre>
+<h2>GET /tournament/&lt;id&gt;/scoreboard.json and /tournaments/current/scoreboard.json</h2>
+<p>Only the set for a scoreboard: the one the organizer put on stream (the "featured" button on the tournament's page), else one being played:</p>
+<pre>{tournament, tournament_id, state, version, now,
+ set: null or {id, round_name, bo, game, phase, stage, stage_key, featured,
+               players: [{name, seed, rating, score, char, char_key}, {...}]}}</pre>
+<h2>Fighter icons</h2><p><code>/icons/&lt;char_key&gt;.png</code>, when the server has them.</p>
+</body></html>
+"""
 
 
 TOURNEY_PAGE = """<!doctype html>
@@ -3935,6 +4050,19 @@ def start_status_server(lobby, bind, port, started):
                         pass
             if lobby.tourneys is not None and path == "/tournaments.json":
                 return 200, json.dumps(tourney_list_json(ld.path)).encode(), "application/json"
+            if lobby.tourneys is not None and path in ("/api", "/api/", "/tournaments/api"):      # (2026-12-05) the overlay data, explained
+                return 200, API_PAGE.encode(), "text/html; charset=utf-8"
+            if lobby.tourneys is not None and path in ("/tournaments/current.json", "/tournaments/current/scoreboard.json"):
+                cur = tourney_current_id(ld.path)
+                doc = tourney_json(ld.path, cur) if cur is not None else None
+                if doc is None:
+                    return 200, b"null" if path.endswith("current.json") else json.dumps({"set": None}).encode(), "application/json"
+                return 200, json.dumps(tourney_scoreboard(doc) if path.endswith("scoreboard.json") else doc).encode(), "application/json"
+            if lobby.tourneys is not None and path.startswith("/tournament/") and path.endswith("/scoreboard.json"):
+                tid = path[len("/tournament/"):-len("/scoreboard.json")]
+                doc = tourney_json(ld.path, int(tid)) if tid.isdigit() else None
+                if doc is not None:
+                    return 200, json.dumps(tourney_scoreboard(doc)).encode(), "application/json"
             if lobby.tourneys is not None and path.startswith("/tournament/"):
                 rest = path[len("/tournament/"):]
                 tid = rest[:-len(".json")] if rest.endswith(".json") else rest

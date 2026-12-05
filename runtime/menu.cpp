@@ -2797,6 +2797,10 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         if (down & BIT(B_DOWN)) r = (r + 1) % rows_;
         g_hs_pick_at = r * HALL_PICK_COLS + c;
         if (g_hs_pick_at >= HALL_FIGHTERS) g_hs_pick_at = HALL_FIGHTERS - 1;
+        if (down & (BIT(B_L) | BIT(B_R))) {             /* (2026-12-05, owner) L / R: the fighter's colour */
+            int pc = net_pick_colour(); if (pc < 0) pc = 0;
+            net_pick_colour_set((pc + ((down & BIT(B_R)) ? 1 : 7)) & 7); printf("menu: hall screen: colour %d\n", net_pick_colour() + 1); fflush(stdout);
+        }
         if (down & BIT(B_A)) { net_hall_pick_set(k_hall_fighters[g_hs_pick_at].id); printf("menu: hall screen: fighter %s\n", k_hall_fighters[g_hs_pick_at].id); fflush(stdout); g_hs_pick_open = 0;
                                hall_ctl_for_fighter(k_hall_fighters[g_hs_pick_at].id);      /* (its remembered controls, else the list) */
                                if (g_hs_ctl_open) g_hs_ctl_then_stage = 1; else if (!net_hall_stage()[0]) hall_stage_list(); }      /* (the first time: the stage next) */
@@ -3331,6 +3335,8 @@ static void draw_hall_screen(void) {
             for (char *c = nm; *c; c++) *c = (char)toupper((unsigned char)*c);
             float ns = H * 0.048f; hs_fit(cut, sizeof cut, F, ns, (b_.x - a_.x) * 0.5f, nm);
             hs_text_outline(dl, F, ns, ImVec2(a_.x + k * 1.1f, (hy0 + hy1) * 0.5f - ns * 0.62f), white, IM_COL32(30, 30, 60, 255), cut);
+            {   char cl[48]; snprintf(cl, sizeof cl, "COLOUR %d / 8   (L / R)", (net_pick_colour() < 0 ? 0 : net_pick_colour()) + 1);      /* (2026-12-05) */
+                hs_text(dl, f, H * 0.022f, ImVec2(a_.x + k * 0.9f, (hy0 + hy1) * 0.5f + ns * 1.25f), IM_COL32(140, 220, 255, 255), cl); }
             if (!strcmp(cur, hid)) hs_text(dl, f, H * 0.022f, ImVec2(a_.x + k * 0.9f, (hy0 + hy1) * 0.5f + ns * 0.45f), gold, "YOUR FIGHTER");
             else if (hn[strlen(hn) - 1] == '*') hs_text(dl, f, H * 0.02f, ImVec2(a_.x + k * 0.9f, (hy0 + hy1) * 0.5f + ns * 0.45f), dim, "add-on fighter: only with that content");
         }
@@ -3355,7 +3361,7 @@ static void draw_hall_screen(void) {
             dl->AddText(f, fs, ImVec2((c0.x + c1.x - hs_w(f, fs, cut)) * 0.5f, n0.y + (c1.y - n0.y - fs) * 0.5f), chosen ? gold : white, cut);
         }
         float bx = p0.x, by = p1.y + H * 0.012f, bs = H * 0.024f;
-        hs_button(dl, f, bs, &bx, by, "A", "Choose"); hs_button(dl, f, bs, &bx, by, "B", "Back");
+        hs_button(dl, f, bs, &bx, by, "A", "Choose"); hs_button(dl, f, bs, &bx, by, "L/R", "Colour"); hs_button(dl, f, bs, &bx, by, "B", "Back");
     }
     if (g_hs_ask_leave && !h.from) {                     /* ---- leave the Custom Room? over everything (2026-12-05) */
         ImVec2 p0(W * 0.25f, H * 0.36f), p1(W * 0.75f, H * 0.62f);

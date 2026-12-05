@@ -72,6 +72,8 @@ const char *net_hall_name(const NetHall *h, uint32_t ip) { (void)h; (void)ip; re
 void net_hall_list(NetHallList *out) { memset(out, 0, sizeof *out); }
 void net_hall_pick_set(const char *internal) { (void)internal; }
 const char *net_hall_pick(void) { return ""; }
+int net_pick_colour(void) { return -1; }
+void net_pick_colour_set(int colour) { (void)colour; }
 uint64_t net_hall_chara(void) { return 0; }
 void net_hall_ctl_set(int profile, const char *name) { (void)profile; (void)name; }
 int net_hall_ctl(void) { return -1; }

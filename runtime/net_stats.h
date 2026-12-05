@@ -267,6 +267,8 @@ void net_hall_list(NetHallList *out);       /* never blocks */
  * character select): used for this player's side of a hall's match (debug_mode.c hs_apply, net_session.c) */
 void net_hall_pick_set(const char *internal);
 const char *net_hall_pick(void);
+int net_pick_colour(void);                       /* (2026-12-05, owner) the colour chosen in the Custom Room / Tournament fighter grid: 0..7, -1 none */
+void net_pick_colour_set(int colour);
 /* (2026-12-04) the stage chosen in the hall's screen (its internal name, as in ui_stage_<name>, one of the legal ones;
  * "" = none): this player's stage pick for the hall's matches (debug_mode.c hs_apply; the handshake draws one of the two
  * players' picks), hazards off */

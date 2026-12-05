@@ -278,6 +278,10 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         if (down & BIT(B_UP)) r = (r + rows_ - 1) % rows_;
         if (down & BIT(B_DOWN)) r = (r + 1) % rows_;
         g_tt_pick_at = r * HALL_PICK_COLS + c; if (g_tt_pick_at >= HALL_FIGHTERS) g_tt_pick_at = HALL_FIGHTERS - 1;
+        if (down & (BIT(B_L) | BIT(B_R))) {             /* (2026-12-05, owner) L / R: the fighter's colour */
+            int pc = net_pick_colour(); if (pc < 0) pc = 0;
+            net_pick_colour_set((pc + ((down & BIT(B_R)) ? 1 : 7)) & 7); printf("menu: tournament screen: colour %d\n", net_pick_colour() + 1); fflush(stdout);
+        }
         if (down & BIT(B_A)) {
             snprintf(g_tt_fighter, sizeof g_tt_fighter, "%s", k_hall_fighters[g_tt_pick_at].id);
             net_hall_pick_set(g_tt_fighter);            /* (the Ranked Room remembers it too) */
@@ -942,6 +946,8 @@ static void draw_tourney_screen(void) {
         hs_slant(dl, ImVec2(p0.x - H * 0.03f, p0.y), ImVec2(W * 0.42f, p0.y + H * 0.075f), H * 0.03f, IM_COL32(236, 54, 62, 255), IM_COL32(150, 16, 30, 255));
         hs_text_outline(dl, F, H * 0.05f, ImVec2(p0.x + W * 0.01f, p0.y + H * 0.012f), white, IM_COL32(110, 0, 10, 255), "CHOOSE YOUR FIGHTER");
         dl->AddText(f, H * 0.026f, ImVec2(W * 0.45f, p0.y + H * 0.025f), gold, tt_fighter_name(g_tt_pick_at));
+        {   char cl[48]; snprintf(cl, sizeof cl, "Colour %d / 8  (L / R)", (net_pick_colour() < 0 ? 0 : net_pick_colour()) + 1);      /* (2026-12-05) */
+            dl->AddText(f, H * 0.026f, ImVec2(W * 0.72f, p0.y + H * 0.025f), IM_COL32(140, 220, 255, 255), cl); }
         int rows_ = (HALL_FIGHTERS + HALL_PICK_COLS - 1) / HALL_PICK_COLS;
         float gx = p0.x, gy = p0.y + H * 0.1f, gw = (p1.x - p0.x) / HALL_PICK_COLS, gh = (p1.y - gy - H * 0.05f) / rows_; const float kt = gh * 0.16f;
         for (int i = 0; i < HALL_FIGHTERS; i++) {
@@ -956,7 +962,7 @@ static void draw_tourney_screen(void) {
             hs_fit(cut, sizeof cut, f, fs, (c1.x - c0.x) * 0.92f, nm);
             dl->AddText(f, fs, ImVec2((c0.x + c1.x - hs_w(f, fs, cut)) * 0.5f, c1.y - fs * 1.15f), chosen ? gold : white, cut);
         }
-        float bx2 = p0.x, by2 = p1.y + H * 0.005f; hs_button(dl, f, bs, &bx2, by2, "A", "Choose"); hs_button(dl, f, bs, &bx2, by2, "B", "Back");
+        float bx2 = p0.x, by2 = p1.y + H * 0.005f; hs_button(dl, f, bs, &bx2, by2, "A", "Choose"); hs_button(dl, f, bs, &bx2, by2, "L/R", "Colour"); hs_button(dl, f, bs, &bx2, by2, "B", "Back");
     }
     if (g_tt_toast[0] && ImGui::GetTime() - g_tt_toast_t < 4.0) {
         float s = H * 0.026f;

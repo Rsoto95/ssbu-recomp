@@ -2382,6 +2382,9 @@ void net_hall_stage_set(const char *internal) {
     say("hall: stage for this player's matches: %s", internal && internal[0] ? internal : "(none)");
 }
 const char *net_hall_stage(void) { static char out[24]; AcquireSRWLockShared(&g_hall_lock); memcpy(out, g_hall_stage, sizeof out); ReleaseSRWLockShared(&g_hall_lock); return out; }
+static volatile LONG g_pick_colour = -1;               /* (2026-12-05, owner: choose the fighter's colour in the Custom Room and the tournament) */
+int net_pick_colour(void) { return (int)g_pick_colour; }
+void net_pick_colour_set(int colour) { InterlockedExchange(&g_pick_colour, colour < 0 ? -1 : colour & 7); }
 const char *net_hall_pick(void) { static char out[24]; AcquireSRWLockShared(&g_hall_lock); memcpy(out, g_hall_pick, sizeof out); ReleaseSRWLockShared(&g_hall_lock); return out; }
 static int hall_seat(void), hall_raw(void);
 static volatile LONG g_hall_ready = 1, g_hall_parked, g_hall_by_pilot;      /* (2026-11-22) rematch said; the game has waited for a hall match; the pilot took it there */

@@ -621,6 +621,8 @@ hs_loop:
         }
         if (g_hs_refused) break;
         {   uint64_t hc = find ? net_hall_chara() : 0;      /* (2026-11-21) a hall: the fighter chosen in its screen, until the match is agreed */
+            int pc = hc ? net_pick_colour() : -1;          /* (2026-12-05) and its colour, chosen there too */
+            if (pc >= 0 && pc != mine->colour[0] && !g_hs_have_prop) { ((RbhMatch *)mine)->colour[0] = (uint8_t)pc; printf("[rbnet] handshake %ld: this player's colour is the one chosen in the screen (%d)\n", (long)round, pc + 1); fflush(stdout); }
             if (hc && hc != mine->chara[0] && !g_hs_have_prop) { ((RbhMatch *)mine)->chara[0] = hc; printf("[rbnet] handshake %ld: hall: this player's fighter is the one chosen in the hall's screen (ui_chara %016llx)\n", (long)round, (unsigned long long)hc); fflush(stdout); } }
         if (hall && phase == 0 && net_hall_watch(&watch_gid, &watch_seat, &watch_nq, &watch_go) && watch_seat >= 2 && watch_go && watch_gid != g_hall_watched) { spec_now = 1; break; }      /* (2.2) in line: the station's match starts: watch it */
         if (ar_wait) {                                  /* (room) waiting for the turn */
