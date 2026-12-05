@@ -1073,13 +1073,7 @@ class TourneyMixin:
         elif why and self.t_dropper(t, sid, why, now) is not None:      # 2.6: who lost the connection is known
             side = self.t_dropper(t, sid, why, now)
             names = [t.side_name(sid, 0), t.side_name(sid, 1)]
-            res, _ = t.disconnect(sid, side)           # (its own clock: wall time, not the lobby's monotonic one)
-            counted = res == "lost"
-            stay = self.t_client(t, t.view[sid]["p"][1 - side])
-            if stay is not None:
-                stay.t_err, stay.t_err_at = ("%s lost the connection a second time: the game is yours" % names[side] if counted else
-                                             "%s lost the connection: if not back in %d:%02d the game is yours" % (names[side], t.rules.get("dc_back", 300) // 60, t.rules.get("dc_back", 300) % 60)), now
-            self.say("tournament %d: set %d: %s lost the connection (%s)" % (t.id, sid, names[side], "the game is the other's" if counted else "played again once back"))
+            self.t_dc(t, sid, side, now)
         elif why == "the two games disagree":                          # 2.6: the organizer decides
             t.dispute(sid, {"why": why, "reports": [{"side": k, "win": r["win"], "frames": r.get("frames")} for k, r in rep["by"].items()]})
             for e in t.view[sid]["p"]:
@@ -1117,6 +1111,19 @@ class TourneyMixin:
                 if x is not None and x.ladder_id is not None:
                     self.ladder_ack(x, seed, OUT_OK if counted else OUT_DISPUTED, o)
 
+    def t_dc(self, t, sid, side, now):
+        """2.6: side's game lost the connection in a game of set sid: played again once back (dc_back s), or the
+        other's at a second time; the one who stayed is told"""
+        names = [t.side_name(sid, 0), t.side_name(sid, 1)]
+        res, _ = t.disconnect(sid, side)               # (its own clock: wall time, not the lobby's monotonic one)
+        counted = res == "lost"
+        stay = self.t_client(t, t.view[sid]["p"][1 - side])
+        if stay is not None:
+            back = t.rules.get("dc_back", 300)
+            stay.t_err, stay.t_err_at = ("%s lost the connection a second time: the game is yours" % names[side] if counted else
+                                         "%s lost the connection: if not back in %d:%02d the game is yours" % (names[side], back // 60, back % 60)), now
+        self.say("tournament %d: set %d: %s lost the connection (%s)" % (t.id, sid, names[side], "the game is the other's" if counted else "played again once back"))
+
     def t_sweep(self, now):
         """the tournaments' clocks (stage steps, no-shows: tournament.py sweep); a game with one report only after
         T_REPORT_WAIT s: it counts when the other player's game is gone (it closed), else the game is played again"""
@@ -1136,6 +1143,14 @@ class TourneyMixin:
                         moved = True
                 p = t.procs.get(str(sid)) or {}
                 key = (t.id, sid, p.get("game"))
+                if p.get("phase") == "playing" and dl is None and now - self.t_play_at.get(key, now) > 5.0                         and not any(r["tid"] == t.id and r["sid"] == sid for r in self.t_reports.values()):
+                    gone = [self.t_client(t, v["p"][k]) for k in (0, 1)]
+                    gone = [x is None or now - x.seen > 12.0 for x in gone]        # (12 s: longer than a loading stall)
+                    if gone.count(True) == 1:                  # 2.6: one game closed (or went silent) mid-fight: its clock starts now
+                        self.t_play_at.pop(key, None)
+                        self.t_dc(t, sid, gone.index(True), now)
+                        moved = True
+                        continue
                 if p.get("phase") == "playing":
                     at = self.t_play_at.setdefault(key, now)
                     if now - at > T_PLAY_FOR and not any(r["tid"] == t.id and r["sid"] == sid for r in self.t_reports.values()):

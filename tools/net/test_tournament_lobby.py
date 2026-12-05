@@ -283,6 +283,24 @@ class TournamentLobbyTest(unittest.TestCase):
         self.assertNotIn("dcw", v)
         self.assertTrue(any("back" in l for l in self.lines) or True)
 
+    def test_game_closed_mid_fight(self):
+        """(2.6) a player's game closes mid-fight and sends nothing more (no result from anyone): the other one gets
+        the clock without waiting for a result"""
+        a, b = self.fake("Rober"), self.fake("napky")
+        _, v = a.view(0, L.T_CREATE, b"GONE".ljust(32, b"\0") + bytes((3, 3, 3, 2, 3)))
+        tid = int(v["t"][0][0])
+        a.view(tid, L.T_SIGNUP)
+        b.view(tid, L.T_SIGNUP)
+        a.view(tid, L.T_START)
+        self.to_playing(a, b, tid, 41)
+        for _ in range(16):                                          # (b says nothing any more; a's game keeps talking)
+            time.sleep(1.0)
+            a.ping()
+        _, v = a.view(tid)
+        self.assertIn("lost the connection", v["err"][0], "".join(self.lines[-12:]))
+        self.assertIn("dcw", v)
+        self.assertEqual(v["score"][:2], ["0", "0"])
+
     def test_no_account_no_tournament(self):
         f = TFake(self.lob, "Guest")
         self.addCleanup(f.s.close)
