@@ -197,7 +197,10 @@ static void smash_step_hook(Ctx *c, void *user) {
         uint64_t slot = m + MACHINE_ASKED + 4ull * at;
         uint32_t asked = rd32(slot), cur = rd32(m + MACHINE_CURRENT);
         if (asked != cur) {
-            if (g_state == MS_ASKED && asked == SMASH_RULES) {
+            if (g_state == MS_ASKED && asked == SMASH_RULES && getenv("SSBU_MATCH_START_HOME_TEST")) {      /* (TEST ONLY) Smash ended at its first screen, as after a hall's match */
+                g_state = MS_DONE; g_home_now = 1;
+                printf("[match start] (test) Smash's first screen: back to the main menu%c", 10); fflush(stdout);
+            } else if (g_state == MS_ASKED && asked == SMASH_RULES) {
                 wr32(slot, SMASH_INGAME_CALL); asked = SMASH_INGAME_CALL; g_state = MS_JUMPED;
                 printf("[match start] Smash's Rules / Stage / Character screens skipped: straight to the fight\n"); fflush(stdout);
             } else if (g_home && asked == SMASH_STAGE) {           /* (2026-12-05) the room was left: not this screen, the main menu */
@@ -253,6 +256,11 @@ int match_start_now(void) {
     {   const char *e = getenv("SSBU_MATCH_START"); if (e && e[0] == '0') return 0; }
     {   int rbn_on(void); if (!rbn_on()) return 0; }   /* (no rollback in this run: the hall's match would have no fighters; the menus are walked as before) */      /* (=0: the hall walks the menus as before, for comparisons) */
     if (g_state == MS_COUNTING || g_state == MS_ASKED || g_state == MS_JUMPED) return 1;
+    if (g_home || g_home_now) {                         /* (2026-12-05) on its way back to the main menu after a match: the fight starts once it is there */
+        g_wait = 1; g_count = 0; g_state = MS_WAITING;
+        printf("[match start] asked by the hall on the way back to the main menu: Smash's fight once it is up\n"); fflush(stdout);
+        return 1;
+    }
     if (strcmp(g_last_scene, "MainMenuScene")) return 0;
     g_wait = 1; g_count = 0; g_state = MS_COUNTING;
     printf("[match start] asked by the hall: Smash's fight from the main menu\n"); fflush(stdout);
@@ -269,6 +277,19 @@ void match_start_home(void) {
     if ((e && e[0] == '0') || !g_hooks_on || !g_root_owner || !strcmp(g_last_scene, "MainMenuScene")) return;
     g_home = 1;
     printf("[match start] the Custom Room was left: back to the main menu after this fight\n"); fflush(stdout);
+}
+/* (2026-12-05, owner: "leaving the room puts you in a random fight: it must take you to the main menu at once"; option 1)
+ * after a hall's match the game goes back to the main menu (not straight into the next fight's handshake, where it had to
+ * play a fight to get out): the hall's screen is over it, and the next fight starts from there when both are ready
+ * (match_start_now). SSBU_HALL_HOME=0: as before (the rematch skips the Stage screen, the game waits in the next fight). */
+int match_start_home_pending(void) { return g_home || g_home_now; }
+int match_start_back(void) {
+    int match_start_again(void);
+    const char *e = getenv("SSBU_HALL_HOME");
+    if ((e && e[0] == '0') || !g_hooks_on || !g_root_owner) return match_start_again();
+    g_again = 0; g_home = 1;
+    printf("[match start] the hall's match is over: back to the main menu after the results (the next fight starts from there)\n"); fflush(stdout);
+    return 1;
 }
 int match_start_again(void) {
     if (!g_hooks_on) return 0;

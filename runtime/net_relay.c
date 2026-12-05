@@ -2437,28 +2437,28 @@ void net_hall_match_over(void) {                        /* a rollback match ende
         if (rbn_spectating() && r == 2) {                /* (2026-12-04, owner: froze after the 2nd match) watched from the line, and seated at the station meanwhile:
                                                           * its first match there (no rematch word asked; the rival of an older match is not this one's) */
             InterlockedExchange(&g_hall_played, 0); InterlockedExchange(&g_hall_playing_opp, 0);
-            int match_start_again(void);
-            if (match_start_again()) say("hall: the watched match is over: this player sits at the station now: its match next");
+            int match_start_back(void);
+            if (match_start_back()) say("hall: the watched match is over: this player sits at the station now: its match next");
             nnhid_pilot(1);
             return;
         }
         if (r == 1 && (rbn_spectating() || queued)) {    /* (lobby 2.2) a match watched (or not) from a station's line: back to waiting for its next one */
-            int match_start_again(void);
-            if (match_start_again()) say("hall: the watched match is over: waiting in line for the next one");
+            int match_start_back(void);
+            if (match_start_back()) say("hall: the watched match is over: waiting in line for the next one");
             nnhid_pilot(1);
             return;
         }
         if (r == 1) {                                    /* (2.2) the loser went to the back of the line: it waits (and watches) there */
             AcquireSRWLockShared(&g_hall_lock); int q = g_hall.state == NET_HP_QUEUED; ReleaseSRWLockShared(&g_hall_lock);
-            if (q) { int match_start_again(void); if (match_start_again()) say("hall: lost: to the back of the line, watching the next match"); nnhid_pilot(1); return; }
+            if (q) { int match_start_back(void); if (match_start_back()) say("hall: lost: to the back of the line, watching the next match"); nnhid_pilot(1); return; }
         } }
     if (hall_raw() != 2) return;                        /* (only a hall station's match) */
     {   LONG po = g_hall_playing_opp;                   /* (2026-12-04, owner: the winner froze after the line's rotation: the new rival was taken for the last one, a rematch word waited for) */
         AcquireSRWLockShared(&g_hall_lock); InterlockedExchange(&g_hall_played, po ? po : (LONG)g_hall.opp); ReleaseSRWLockShared(&g_hall_lock);
         InterlockedExchange(&g_hall_playing_opp, 0); }
     net_hall_ready_set(0);
-    {   int match_start_again(void);                    /* match_start.c: after the results, straight to the next fight's handshake (no Stage / Character screens) */
-        if (match_start_again()) say("hall: the next match skips the Stage and Character screens"); }
+    {   int match_start_back(void);                    /* match_start.c: after the results, straight to the next fight's handshake (no Stage / Character screens) */
+        if (match_start_back()) say("hall: after the results: back to the main menu, the next match starts from there"); }
     nnhid_pilot(1);                                     /* (A through the results; it stops by itself when the game waits in the handshake) */
 }
 void net_hall_get_ready(void) {                         /* the hall's screen: the game is not waiting for the hall's matches */

@@ -2723,6 +2723,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         else if (h.from && h.from != from_seen) hall_screen_show(1, "a challenge came");
         else if (wait && !was_wait) hall_screen_show(1, "the game waits for this player's match");
         else if (pilot == 2 && was_pilot != 2) hall_screen_show(1, "the game gets ready by itself");
+        else if (was_pilot && !pilot) hall_screen_show(1, "the results are over");      /* (2026-12-05) back to the main menu after a match: the hall's screen over it */
         if (b == BIT(B_MINUS) || b == BIT(B_ZR)) {        /* - (or a GameCube's Z) alone, held for 1 s */
             ULONGLONG now = GetTickCount64();
             if (!minus_t0) minus_t0 = now;

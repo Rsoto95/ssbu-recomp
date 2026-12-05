@@ -308,6 +308,8 @@ static void pilot_tick(void) {                           /* once per poll of pla
     case PL_RESULTS:                                     /* A every 45 polls until 10 black polls in a row */
         g_pilot_run = d <= 12 ? g_pilot_run + 1 : 0;
         if (g_pilot_run >= 10 && n > 90) { void rbg_after_stop(void); rbg_after_stop(); g_pilot_gap = 1; pilot_go(PL_SETTLE); printf("hall pilot: the results are over (poll %lld)\n", (long long)g_seq_polls); fflush(stdout);
+            {   int match_start_home_pending(void);    /* (2026-12-05) the game goes back to the main menu: nothing more is pressed */
+                if (match_start_home_pending()) { void net_hall_op(int op, uint32_t arg, const char *code); pilot_end("the results are over: back to the main menu", 0); net_hall_op(14 /* NET_HALL_BACK */, 0, ""); return; } }
             { void net_hall_op(int op, uint32_t arg, const char *code); net_hall_op(14 /* NET_HALL_BACK */, 0, ""); }      /* (lobby 2.3) back in the hall: the next match waits for everyone */
             break; }
         if (n > 60 && n % 45 == 0 && !getenv("SSBU_RESULTS_AUTO_TEST")) pilot_press('Z', 8);      /* (test aid: left to results_auto_tick) */
