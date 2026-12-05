@@ -19,6 +19,10 @@ Rama `feature/tournament` en `C:\Projects\ssbu-scene`. Commits locales: no hay p
   5. Las reglas entran a la pelea: 3 vidas, 7:00, sin objetos ni peligros, el escenario del set.
 - **Linux:** gcc de todos los .c tocados. g++ de menu.cpp con un SDL falso: sin errores de torneos.
 
+- **Desconexión real** (logs `t8`): el juego 2 se cerró en plena pelea y volvió a los 90 s → el game se repitió y el set siguió.
+  - Arreglado en 031c5295: con el juego del rival cerrado, el lobby ahora arranca solo los 5 minutos y avisa al que se quedó.
+  - Antes esperaba hasta 9 minutos sin decir nada.
+
 ## Arreglos que salieron de la prueba
 - El estado de inscripción se llama `signup` (no `open`).
 - El lobby manda `me` también en signup/checkin. Si no, el juego se inscribía una y otra vez.
@@ -39,7 +43,12 @@ Rama `feature/tournament` en `C:\Projects\ssbu-scene`. Commits locales: no hay p
    - PDFs en `dist/Guia_Torneos_SSBU_20261205.pdf` y `dist/SSBU_Tournament_Guide_English_20261205.pdf`.
    - `docs/GUIA_TORNEOS.md` en la rama.
 
+## Límite conocido
+- Mientras el rival está caído, la pelea del que se quedó sigue "sola" (adivinando los controles del otro), como en Ranked.
+- El resultado de esa pelea no cuenta (se repite o se le da por los 5 min). Cortar la pelea apenas se cae el rival queda para después.
+
 ## Notas
+- Para probar a mano: `C:\Projects\ssbu-recomp\Test Torneo (2 juegos).bat` (dos juegos + lobby local 2.6, cada uno su cuenta).
 - `SSBU_TOURNEY_BUTTON=0` deja "Local Wireless" como estaba.
 - Autopiloto de prueba:
   - `SSBU_TOURNEY_TEST=<fighter>` (look, sign up, strike/ban/pick el primero libre, ready).
