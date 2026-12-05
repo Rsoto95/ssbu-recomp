@@ -226,6 +226,8 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         ULONGLONG now = GetTickCount64();
         if (tst && *tst && t.known && now - last > 1500 && !fight && !net_tourney_in_match()) {
             last = now;
+            {   static const char *tc = getenv("SSBU_TOURNEY_TEST_COLOUR");      /* (test) a colour, as L / R in the grid would choose it (1..8) */
+                if (tc && *tc && net_pick_colour() != atoi(tc) - 1) { net_pick_colour_set(atoi(tc) - 1); printf("tourney test: colour %d%c", atoi(tc), 10); } }
             if (!g_t_open && !g_open && match_start_on_main_menu() && !rbn_hs_waiting()) tourney_screen_show(1, "test");
             static const char *torg = getenv("SSBU_TOURNEY_TEST_ORG");      /* (=1: this game organizes: makes one, starts it with 2 players) */
             if (torg && torg[0] == '1' && !t.n && t.can_create && !t.pending) { net_tourney_create("Night Cup", 3, 5, 5, 2, 3, 10); printf("tourney test: creating one%c", 10); }
