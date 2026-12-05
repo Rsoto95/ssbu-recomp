@@ -570,7 +570,7 @@ static void rbg_step_body(Ctx *c) {
         if (!stalled) { stalled = 1; ts = now_ms(); g_rbg_stalls++; r1_ring_let_go(); InterlockedExchange(&g_rbg_owe, 0); }      /* (waiting for the other player: no tick waits for a pass that is not running) */
         if (rbn_spectating() && rbn_spec_wait(now_ms() - ts)) {     /* (2026-11-02) a spectator: a notice after 1 s; after 30 s this view is given up */
             g_rbg_stall_ms += now_ms() - ts; stalled = 0;
-            LOG("r1: RB NET: spectator: the fighters' pads stopped coming for 30 s at frame %lld: this view is given up (player 1 walks off)\n", i);
+            LOG("r1: RB NET: spectator: no pads from the fighters at frame %lld: this view is given up (player 1 walks off)\n", i);
             g_rbg_in_match = 2; g_rbg_quit_t0 = now_ms();
             break;
         }
@@ -706,7 +706,7 @@ void rbg_step(Ctx *c) {
  * (owner 2026-10-29: 10 were still used up before the cards closed: 100 presses and 3 minutes.) */
 #define RBG_AFTER_MS 180000.0
 #define RBG_AFTER_PRESSES 100
-static double g_rbg_after_t0; static int g_rbg_after_n, g_rbg_after_hold, g_rbg_after_down, g_rbg_after_polls;
+static double g_rbg_after_t0; static int g_rbg_after_n, g_rbg_after_hold, g_rbg_after_down, g_rbg_after_polls, g_rbg_after_left;
 static void rbg_after_begin(void) {
     const char *e = getenv("SSBU_RB_NET_AFTER");
     if (e && e[0] == '0') return;
@@ -735,14 +735,14 @@ static int rbg_after(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) { 
      * controller - adapter port 4 - went back to port 4, which nobody read here, and neither card closed. Its A is now read
      * directly (nnhid_local_a_elsewhere) and pressed on port 1 too: one A closes both cards. 9345a93 kept the pads merged
      * instead, into the next arena match's set-up, which then gave him his GameCube controls instead of his Pro ones.) */
-    if (rbn_local_player() < 0) return 0;               /* (a spectator: nobody's card is this PC's) */
+    if (rbn_local_player() < 0 && !g_rbg_after_left) return 0;      /* (a spectator: nobody's card is this PC's) */
     if (id == 0) {
         int nnhid_local_a_elsewhere(void);
         if (nnhid_local_a_elsewhere()) *b |= 1;         /* (A of this PC's other pads, on port 1) */
         int down = (*b & 1) != 0;                       /* A (nnhid.c BTN_A) */
         if (down && !g_rbg_after_down && g_rbg_after_n < RBG_AFTER_PRESSES) {
             g_rbg_after_n++; g_rbg_after_hold = 6;
-            LOG("r1: RB NET: results screen: A %d of this PC (player %d) at %.1f s after the match: given to port 2 too\n", g_rbg_after_n, rbn_local_player() + 1,
+            LOG("r1: RB NET: results screen: A %d of this PC (player %d) at %.1f s after the match: given to port 2 too\n", g_rbg_after_n, rbn_local_player() < 0 ? 1 : rbn_local_player() + 1,
                 (now_ms() - g_rbg_after_t0) / 1000.0);
         }
         g_rbg_after_down = down;
@@ -965,10 +965,14 @@ void rbg_fight_off(void) {
     if (g_rbg_in_match == 1) padlog_dump(rbn_match_number());
     else g_padlog_n = 0;
     { void nnpad_stick_report(const char *when); char w[32]; snprintf(w, sizeof w, "up to the end of match %d", rbn_match_number()); nnpad_stick_report(w); }     /* (2026-11-07) the sticks as SDL gave them in the match (nnpad_sdl.c) */
+    g_rbg_after_left = 0;
     if (g_rbg_in_match == 1) { rbg_report(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; rbg_after_begin(); }
     else if (g_rbg_in_match == 3) LOG("r1: RB NET: the fight without rollback (Local Wireless room or replay) is over\n");
     else { r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1;   /* a match left over a fault had the ring made: let it go and free it */
-           LOG("r1: RB NET: the match that was not agreed (or was left over a fault) is over after %.1f s (player 1 walked off)\n", (now_ms() - g_rbg_quit_t0) / 1000.0); }
+           LOG("r1: RB NET: the match that was not agreed (or was left over a fault) is over after %.1f s (player 1 walked off)\n", (now_ms() - g_rbg_quit_t0) / 1000.0);
+           /* (2026-12-05, owner: "cuando llega a la scoreboard no puedo pasar de ahi") such a match ends on the results screen
+            * too, and its player 2's card waited for an A nobody gave (a hall spectator's view given up: restart needed) */
+           g_rbg_after_left = 1; rbg_after_begin(); }
     if (g_rg_nomem == 1) g_rg_nomem = 0;                /* (hs13) nothing was kept: the next match tries the ring again */
     g_rbg_noring = 0;
     LOG("r1: RB NET: match %d over: ring emptied, session reset for the next match\n", rbn_match_number());

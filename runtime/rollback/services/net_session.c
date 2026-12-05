@@ -1915,7 +1915,11 @@ int rbn_spec_wait(double waited_ms) {
         if (GetTickCount64() - last_note >= 500) { last_note = GetTickCount64(); char t[300];
             snprintf(t, sizeof t, "Watching the match: waiting for the fighters (%.0f s).\nThe match goes on by itself as soon as their moves arrive.", waited_ms / 1000.0); menu_notice(t); g_spec_noticed = 1; }
     }
-    if (waited_ms >= 30000 || (g_spec_hall && waited_ms >= 3000)) { spec_give_up(g_spec_hall ? "the fighters' pads stopped coming for 3 s (their match is over)" : "the fighters' pads stopped coming for 30 s"); return 1; }
+    /* (2026-12-05, owner: "a veces no me deja espectar una partida y se pone el cpu a jugar solo") a hall's 3 s held at frame
+     * 1 too: the fighters were still at their own start (one loading slower, up to 120 s there) and the view was given up
+     * before the fight began. The 3 s (their match is over) only once the fight was going; before that 30 s, as anywhere. */
+    int over = g_spec_hall && g_cur >= 60;
+    if (waited_ms >= 30000 || (over && waited_ms >= 3000)) { spec_give_up(over ? "the fighters' pads stopped coming for 3 s (their match is over)" : "the fighters' pads did not come for 30 s"); return 1; }
     return 0;
 }
 void rbn_spec_wait_done(double waited_ms) {             /* the wait is over (the pads came) */
