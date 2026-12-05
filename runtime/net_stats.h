@@ -193,6 +193,9 @@ typedef struct {
     char review[120];                              /* the set's game waits for the organizer ("" no): why */
     int nlog; char log[3][160];                    /* the set's last history lines */
     int nflags; NetTourneyFlag flags[NET_T_FLAGS]; /* the organizer: sets waiting for a decision */
+    /* (2026-12-05) */
+    long long start_at;                            /* the tournament starts by itself then (epoch s, UTC; 0: the organizer starts it) */
+    int ns_secs, ns_me;                            /* the set waits for a player to show up: seconds left (-1: no clock); ns_me 1: this player is the one awaited */
 } NetTourney;
 void net_tourney_get(NetTourney *out);           /* never blocks; while the Tournament screen asks, the lobby is asked every second. (big: keep it static) */
 void net_tourney_peek(NetTourney *out);          /* the same, without asking the lobby more often */

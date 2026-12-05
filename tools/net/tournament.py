@@ -81,7 +81,9 @@ RULES = {"bo": 3, "bo_top8": 5, "bo_finals": 5,      # (2026-12-05, owner: best 
          "starters": STARTERS, "counterpicks": COUNTERPICKS,
          "checkin": True,       # (2026-11-02) the organizer opens a check-in; who does not check in is left out at the start
          "rated": True,         # the games also count for the ladder (rating) (2026-12-05, owner: they count)
-         "noshow": 600,         # s: a set ready this long with one player at the set-up and the other never seen: the first wins it (0: never)
+         "noshow": 300,         # s: a set ready this long with one player at the set-up and the other never seen: the first wins it (0: never)
+         "noshow_first": 900,   # s: (2026-12-05, owner: 15 min for the first match, then 5) the same for a player's first set
+         "start_at": 0,         # (2026-12-05) epoch s: the lobby starts it by itself then (0: the organizer starts it)
          "turn_for": 60,        # s: a stage strike / ban / pick not made by then is made by the lobby (the first stage left)
          "dc_back": 300}        # s: (2026-12-05) a player whose game lost the connection mid-game and is not back by then: that game is the other's
 MAX_ENTRANTS = 256
@@ -534,23 +536,65 @@ class Tournament:
                 if rest:
                     self.stage_step(i, v["p"][p["turn"]], rest[0])
                     out.append((i, "a stage step timed out: %s" % rest[0]))
-            ns = self.rules.get("noshow") or 0
-            r = self.results.get(key)
-            if not ns or v["state"] != "ready" or (r and r["games"]) or p is None:
+            left = self.noshow_left(i)
+            if left is None:
                 continue
-            seen = p.setdefault("seen", [False, False])
-            for k in (0, 1):
-                if p["ready"][k] is not None:
-                    seen[k] = True
-            if self.now() - self.ready_at.get(key, self.now()) > ns and seen.count(True) == 1:
-                w = seen.index(True)
+            if left[0] == 0:
+                w = left[1]
+                rnd = w is None                          # (2026-12-05, owner: neither came: one goes on, at random)
+                if rnd and self.is_ladder():             # (a ladder match counts for the rating: no winner by chance there)
+                    continue
+                if rnd:
+                    w = random.SystemRandom().randrange(2)
                 r = self.results.setdefault(key, {"players": v["p"], "games": [], "winner": None})
                 r["winner"], r["by"], r["players"] = w, "noshow", v["p"]
                 self.procs.pop(key, None)
                 self.resolve()
                 self.changed()
-                out.append((i, "no-show: %s wins the set" % self.entrants[v["p"][w]]["name"]))
+                if rnd:
+                    self.set_log(i, "neither player showed up in time: %s goes on, drawn at random" % self.entrants[v["p"][w]]["name"])
+                out.append((i, ("no-show of both: %s goes on, drawn at random" if rnd else "no-show: %s wins the set") % self.entrants[v["p"][w]]["name"]))
         return out
+
+    def noshow_for(self, sid):
+        """the no-show time of set sid: rules["noshow_first"] when one of its players has played no set yet (its first
+        match), else rules["noshow"]; 0: never"""
+        ns = self.rules.get("noshow") or 0
+        if not ns:
+            return 0
+        for e in self.view[sid]["p"]:
+            if e is None or e == BYE:
+                continue
+            if not any(j != sid and e in w["p"] and w["state"] in ("done", "forfeit") and BYE not in w["p"] for j, w in enumerate(self.view)):
+                return self.rules.get("noshow_first", ns) or ns
+        return ns
+
+    def noshow_left(self, sid):
+        """(seconds left, the side that came; None: neither came yet) while set sid waits for its players (no game
+        played yet, not both seen at the set-up), else None"""
+        v = self.view[sid]
+        r = self.results.get(str(sid))
+        ns = self.noshow_for(sid)
+        p = self.proc(sid) if ns and v["state"] == "ready" and not (r and r["games"]) else None      # (made now when nobody looked yet)
+        if not ns or v["state"] != "ready" or (r and r["games"]) or p is None:
+            return None
+        seen = p.setdefault("seen", [False, False])
+        for k in (0, 1):
+            if p["ready"][k] is not None:
+                seen[k] = True
+        if seen.count(True) == 2:
+            return None
+        return max(0, int(ns - (self.now() - self.ready_at.get(str(sid), self.now())))), seen.index(True) if True in seen else None
+
+    def set_start(self, at):
+        """(2026-12-05) the organizer's start time (epoch s; 0: none, it starts it by hand); the lobby starts it then"""
+        if self.state not in ("signup", "checkin"):
+            raise Error("already started")
+        at = int(at or 0)
+        if at and not self.now() - 60 < at < self.now() + 90 * 86400:
+            raise Error("the start time must be in the next 90 days")
+        self.rules["start_at"] = at
+        self.changed()
 
     def seen_at_setup(self, sid, entrant):
         """entrant came to the set-up of set sid (its game asked to play): it is not a no-show"""

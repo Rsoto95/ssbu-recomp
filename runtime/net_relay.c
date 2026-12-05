@@ -2951,7 +2951,7 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
     a->ready_me = a->ready_them = 0; a->their_chara = 0; a->their_chara_name[0] = 0; a->go = 0; a->opp[0] = 0;
     a->own_id = a->own_in = 0; a->own_state[0] = a->own_name[0] = 0; a->br = 0; a->round = a->set_bo = 0; a->turn_secs = -1;
     a->next_br = 0; a->next_round = 0; a->next_who[0] = 0;
-    a->dcw_who = -1; a->dcw_secs = 0; a->review[0] = 0; a->nlog = 0; a->nflags = 0;
+    a->dcw_who = -1; a->dcw_secs = 0; a->review[0] = 0; a->nlog = 0; a->nflags = 0; a->ns_secs = -1; a->ns_me = 0;
     int focus = 0; char *ctx = NULL;
     for (char *line = strtok_s(text, "\n", &ctx); line; line = strtok_s(NULL, "\n", &ctx)) {
         char *rest = strchr(line, ' '); if (rest) *rest++ = 0; else rest = line + strlen(line);
@@ -2977,6 +2977,7 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
         else if (!strcmp(line, "mt")) {                  /* (2026-11-02) the player's own tournament: id, state, checked in, name */
             if (sscanf(rest, "%d %11s %d", &a->own_id, a->own_state, &a->own_in) == 3) t_rest(rest, 3, a->own_name, sizeof a->own_name);
         }
+        else if (!strcmp(line, "ns")) { if (sscanf(rest, "%d %d", &a->ns_secs, &a->ns_me) != 2) a->ns_secs = -1; }   /* (2026-12-05) */
         else if (!strcmp(line, "dcw")) { if (sscanf(rest, "%d %d", &a->dcw_who, &a->dcw_secs) != 2) a->dcw_who = -1; }   /* (2.6) */
         else if (!strcmp(line, "review")) snprintf(a->review, sizeof a->review, "%s", rest);
         else if (!strcmp(line, "log") && a->nlog < 3) snprintf(a->log[a->nlog++], sizeof a->log[0], "%s", rest);
@@ -3031,6 +3032,7 @@ static void tourney_doc_parse(int tid, uint32_t ver, char *text) {   /* (client 
         switch (line[0]) {
         case 'T': { int id; if (sscanf(rest, "%d %11s %9s %d %d %d %d %d", &id, d.tstate, d.seed_mode, &d.bo, &d.bo_top8, &d.bo_finals, &d.bans, &d.stocks) == 8) t_rest(rest, 8, d.organizer, sizeof d.organizer); break; }
         case 'N': snprintf(d.name, sizeof d.name, "%s", rest); break;
+        case 'W': d.start_at = strtoll(rest, NULL, 10); break;      /* (2026-12-05) its start time */
         case 'P': if (rest[0] == 's') d.nstarters = t_words(cp + 2, d.starters, NET_T_STAGES); else d.ncps = t_words(cp + 2, d.cps, NET_T_STAGES); break;
         case 'E': if (d.nent < NET_T_MAX) { NetTourneyEntrant *e = &d.ent[d.nent]; int idx; char r[16];
                       if (sscanf(rest, "%d %d %15s", &idx, &e->dq, r) == 3) { e->rating = strcmp(r, "-") ? atoi(r) : -1; t_rest(rest, 3, e->name, sizeof e->name); d.nent++; } } break;
@@ -3054,7 +3056,7 @@ static void tourney_doc_parse(int tid, uint32_t ver, char *text) {   /* (client 
     if (g_t.focus == tid) {
         g_t.version = (int)ver;
         memcpy(g_t.tstate, d.tstate, sizeof d.tstate); memcpy(g_t.seed_mode, d.seed_mode, sizeof d.seed_mode);
-        memcpy(g_t.organizer, d.organizer, sizeof d.organizer); memcpy(g_t.name, d.name, sizeof d.name);
+        memcpy(g_t.organizer, d.organizer, sizeof d.organizer); memcpy(g_t.name, d.name, sizeof d.name); g_t.start_at = d.start_at;
         g_t.bo = d.bo; g_t.bo_top8 = d.bo_top8; g_t.bo_finals = d.bo_finals; g_t.bans = d.bans; g_t.stocks = d.stocks;
         g_t.nstarters = d.nstarters; g_t.ncps = d.ncps; memcpy(g_t.starters, d.starters, sizeof d.starters); memcpy(g_t.cps, d.cps, sizeof d.cps);
         g_t.nent = d.nent; memcpy(g_t.ent, d.ent, sizeof d.ent);

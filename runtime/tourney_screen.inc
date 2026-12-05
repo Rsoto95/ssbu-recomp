@@ -1,3 +1,4 @@
+#include <time.h>                                      /* (2026-12-05) the start time, in this PC's own time */
 /* tourney_screen.inc - (2026-12-05, owner) THE TOURNAMENT SCREEN, included by menu.cpp after the Ranked Room's screen
  * (it draws with the same hs_* helpers, the game's font and pictures).
  *
@@ -249,7 +250,7 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         if (net_tourney_start()) { tourney_screen_show(0, "both ready: off to the fight"); return; }
     }
     if (InterlockedExchange(&g_tt_create_done, 0) == 1 && g_tt_create_name[0]) {
-        net_tourney_create(g_tt_create_name, 3, 5, 5, 2, 3, 10);
+        net_tourney_create(g_tt_create_name, 3, 5, 5, 2, 3, 5);      /* (2026-12-05, owner: 5 min to show up; the first set 15: the lobby's rule) */
         printf("menu: tournament screen: creating \"%s\" (best of 3, top 8 and finals best of 5, 3 stocks, 2 bans, no-show 10 min)\n", g_tt_create_name); fflush(stdout);
         tt_toast("Creating the tournament...");
     }
@@ -668,9 +669,9 @@ static void draw_tourney_screen(void) {
             y += s * 3.2f;
             const char *head = "", *line = "";
             ImU32 hc = white;
-            if (pre && t.me < 0) { head = "You are not signed up"; line = "A: sign up. The bracket is seeded by rating when the organizer starts it."; }
+            if (pre && t.me < 0) { head = "You are not signed up"; line = "A: sign up. The bracket is seeded by rating when it starts."; }
             else if (pre && !strcmp(t.tstate, "checkin") && !t.own_in) { head = "Check in now!"; line = "A: check in, or you are left out when the organizer starts."; hc = amber; }
-            else if (pre) { head = "You are in"; line = "Keep the game open: when the organizer starts it, your first set appears here by itself. Y: withdraw."; hc = green; }
+            else if (pre) { head = "You are in"; line = "Keep the game open: when it starts, your first set appears here by itself. Y: withdraw."; hc = green; }
             else if (!strcmp(t.status, "wait")) {
                 head = "Waiting for your next set"; hc = green;
                 if (t.next_br) { char rn[48]; tt_round_name(&t, t.next_br, t.next_round, rn, sizeof rn); snprintf(tx, sizeof tx, "Next: %s against %s. It appears here by itself when it is ready.", rn, t.next_who[0] ? t.next_who : "the winner of another set"); line = tx; }
@@ -683,6 +684,22 @@ static void draw_tourney_screen(void) {
             else if (!strcmp(t.tstate, "done")) { head = "The tournament is over"; line = "R: the bracket and the final standings."; }
             hs_text_outline(dl, F, H * 0.05f, ImVec2(v0.x, y), hc, IM_COL32(20, 20, 50, 255), head);
             dl->AddText(f, H * 0.026f, ImVec2(v0.x, y + H * 0.075f), white, line);
+            if (pre && t.start_at > 0) {                /* (2026-12-05) a start time: in this PC's own time, and how long until then */
+                time_t st = (time_t)t.start_at; struct tm lt; char when[64], tl[48];
+#ifdef _WIN32
+                localtime_s(&lt, &st);
+#else
+                localtime_r(&st, &lt);
+#endif
+                strftime(when, sizeof when, "%A %d %B, %I:%M %p", &lt);
+                long long left = t.start_at - (long long)time(NULL);
+                if (left > 86400) snprintf(tl, sizeof tl, "in %lld d %lld h", left / 86400, left % 86400 / 3600);
+                else if (left > 3600) snprintf(tl, sizeof tl, "in %lld h %lld min", left / 3600, left % 3600 / 60);
+                else if (left > 0) snprintf(tl, sizeof tl, "in %lld min", (left + 59) / 60);
+                else snprintf(tl, sizeof tl, "now");
+                snprintf(tx, sizeof tx, "Starts by itself %s (%s)", when, tl);
+                dl->AddText(F, H * 0.03f, ImVec2(v0.x, y + H * 0.115f), gold, tx);
+            }
             if (t.nplaces) {                            /* the standings so far */
                 float sy = y + H * 0.14f; dl->AddText(F, H * 0.03f, ImVec2(v0.x, sy), gold, "STANDINGS"); sy += H * 0.05f;
                 for (int i = 0; i < t.nplaces && i < 8; i++) {
@@ -727,6 +744,14 @@ static void draw_tourney_screen(void) {
                 else snprintf(tx, sizeof tx, "You lost the connection. Get back within %d:%02d or the game goes to %s.", t.dcw_secs / 60, t.dcw_secs % 60, t.opp);
                 float s = H * 0.026f; ImVec2 a(v0.x, py), b(v1.x, py + s * 1.8f);
                 dl->AddRectFilled(a, b, hs_alpha(IM_COL32(200, 60, 30, 255), 0.55f + 0.3f * hs_pulse(3)), s * 0.4f);
+                dl->AddText(f, s, ImVec2(a.x + s, a.y + s * 0.4f), white, tx);
+                py += s * 2.4f;
+            }
+            if (t.ns_secs >= 0 && t.dcw_who < 0) {      /* (2026-12-05) the set waits for a player to show up */
+                if (t.ns_me) snprintf(tx, sizeof tx, "Get ready (+) within %d:%02d or you lose the set. If neither of you is ready, one of you goes on at random.", t.ns_secs / 60, t.ns_secs % 60);
+                else snprintf(tx, sizeof tx, "%s has %d:%02d to show up and get ready. If not, the set is yours.", t.opp, t.ns_secs / 60, t.ns_secs % 60);
+                float s = H * 0.026f; ImVec2 a(v0.x, py), b(v1.x, py + s * 1.8f);
+                dl->AddRectFilled(a, b, hs_alpha(t.ns_me ? IM_COL32(200, 140, 20, 255) : IM_COL32(40, 120, 200, 255), 0.55f + 0.3f * hs_pulse(3)), s * 0.4f);
                 dl->AddText(f, s, ImVec2(a.x + s, a.y + s * 0.4f), white, tx);
                 py += s * 2.4f;
             }

@@ -482,7 +482,7 @@ class ClockTest(unittest.TestCase):
 
     def test_noshow(self):
         now = self.clock()
-        t = T.Tournament(1, "T", "org", {"noshow": 600, "turn_for": 0}, salt=1, now=now)
+        t = T.Tournament(1, "T", "org", {"noshow": 600, "noshow_first": 600, "turn_for": 0}, salt=1, now=now)
         for i in range(2):
             t.sign_up("p%d" % i, "P%d" % i, None)
         t.start()
@@ -500,6 +500,67 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(t.view[sid]["winner"], a)
         t.override(sid, None)                         # (the organizer can undo it)
         self.assertIn(t.view[sid]["state"], ("ready", "playing"))
+
+    def test_noshow_first_set_longer(self):
+        """(2026-12-05, owner) 15 min to show up for a player's first set, 5 for the next ones; the countdown"""
+        now = self.clock()
+        t = T.Tournament(1, "T", "org", {"turn_for": 0}, salt=1, now=now)
+        self.assertEqual((t.rules["noshow_first"], t.rules["noshow"]), (900, 300))
+        for i in range(4):
+            t.sign_up("p%d" % i, "P%d" % i, None)
+        t.start()
+        first = [i for i, v in enumerate(t.view) if v["state"] == "ready"]
+        self.assertEqual(len(first), 2)
+        self.assertEqual(t.noshow_for(first[0]), 900)
+        a, b = t.view[first[0]]["p"]
+        self.stages(t, first[0])
+        t.ready(first[0], a, 0xc100000000000001)
+        left, came = t.noshow_left(first[0])
+        self.assertEqual((left, came), (900, 0))
+        self.t_now[0] += 600
+        self.assertEqual(t.sweep(), [])                 # (10 min: still in time for a first set)
+        for sid in first:                               # (both first sets over)
+            t.override(sid, 0)
+        nxt = [i for i, v in enumerate(t.view) if v["state"] == "ready" and i not in first]
+        wf = next(i for i in nxt if all(e in (t.view[first[0]]["winner"], t.view[first[1]]["winner"]) for e in t.view[i]["p"]))
+        self.assertEqual(t.noshow_for(wf), 300)
+        c, d = t.view[wf]["p"]
+        self.stages(t, wf)
+        t.ready(wf, c, 0xc100000000000001)
+        self.t_now[0] += 301
+        done = t.sweep()
+        self.assertTrue(any(s == wf and "no-show" in w for s, w in done), done)
+
+    @staticmethod
+    def stages(t, sid):
+        a, b = t.view[sid]["p"]
+        p = t.proc(sid)
+        while p["phase"] in ("strike", "ban", "pick"):
+            t.stage_step(sid, (a, b)[p["turn"]], [x for x in p["pool"] if x not in p["struck"]][0])
+
+    def test_noshow_neither_came(self):
+        """(2026-12-05, owner) neither player showed up in time: one of them goes on, drawn at random"""
+        now = self.clock()
+        t = T.Tournament(1, "T", "org", {"turn_for": 0}, salt=1, now=now)
+        for i in range(2):
+            t.sign_up("p%d" % i, "P%d" % i, None)
+        t.start()
+        sid = next(i for i, v in enumerate(t.view) if v["state"] == "ready")
+        self.assertEqual(t.noshow_left(sid), (900, None))
+        self.t_now[0] += 901
+        done = t.sweep()
+        self.assertTrue(done and "at random" in done[0][1], done)
+        self.assertIn(t.view[sid]["winner"], t.view[sid]["p"])
+
+    def test_start_time(self):
+        now = self.clock()
+        t = T.Tournament(1, "T", "org", None, salt=1, now=now)
+        t.set_start(1000 + 3600)
+        self.assertEqual(t.rules["start_at"], 4600)
+        with self.assertRaises(T.Error):
+            t.set_start(1000 + 200 * 86400)
+        t.set_start(0)
+        self.assertEqual(t.rules["start_at"], 0)
 
     def test_feature(self):
         t = make(2)

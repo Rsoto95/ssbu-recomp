@@ -6,6 +6,8 @@ the rollback search pairs each set's two players only (the side-0 player hosts),
 disputed game is played again. Also: the bracket text in chunks (TOURNEY_DOC), only the organizer may start, a game
 without an account is refused, /tournaments.json and /tournament/<id>.json (names only).
     python -m unittest tools/net/test_tournament_lobby.py        (standard library only)"""
+import hashlib
+import hmac
 import json
 import os
 import socket
@@ -16,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -300,6 +303,35 @@ class TournamentLobbyTest(unittest.TestCase):
         self.assertIn("lost the connection", v["err"][0], "".join(self.lines[-12:]))
         self.assertIn("dcw", v)
         self.assertEqual(v["score"][:2], ["0", "0"])
+
+    def post(self, path, args, tok=""):
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.sport, path), data=json.dumps(args).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + tok})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            with e:
+                return json.loads(e.read() or b"{}")
+
+    def test_start_time(self):
+        """(2026-12-05, owner) a tournament with a start time on the web page starts by itself then; the game sees the time"""
+        a, b = self.fake("Rober"), self.fake("napky")
+        _, v = a.view(0, L.T_CREATE, b"AT".ljust(32, b"\0") + bytes((3, 5, 5, 2, 3, 5)))
+        tid = int(v["t"][0][0])
+        nonce = self.post("/api/nonce", {})["nonce"]
+        tok = self.post("/api/login", {"id": a.pid.hex(), "nonce": nonce, "proof": hmac.new(a.key, nonce.encode(), hashlib.sha256).hexdigest()})["token"]
+        at = int(time.time()) + 4
+        self.assertEqual(self.post("/api/tournament/%d/schedule" % tid, {"start_at": at}, tok), {"ok": True})
+        a.view(tid, L.T_SIGNUP)
+        b.view(tid, L.T_SIGNUP)
+        _, v = a.view(tid)
+        self.assertEqual(v["mt"][1], "signup")
+        time.sleep(at - time.time() + 2.5)
+        b.ping()
+        _, v = a.view(tid)
+        self.assertEqual(v["mt"][1], "running", "".join(self.lines[-8:]))
+        self.assertTrue(any("started by itself" in l for l in self.lines))
 
     def test_no_account_no_tournament(self):
         f = TFake(self.lob, "Guest")

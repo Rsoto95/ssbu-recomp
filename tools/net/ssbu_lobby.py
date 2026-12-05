@@ -857,7 +857,7 @@ class TourneyMixin:
         r = t.rules
         lines = ["T %d %s %s %d %d %d %d %d %s" % (t.id, t.state, t.seed_mode, r["bo"], r["bo_top8"], r["bo_finals"], r["bans"], r["stocks"],
                                                    r.get("organizer_name", "?")),
-                 "N %s" % t.name,
+                 "N %s" % t.name] + (["W %d" % t.rules["start_at"]] if t.rules.get("start_at") and t.state in ("signup", "checkin") else []) + [   # (2026-12-05) its start time
                  "P s %s" % " ".join(r["starters"]), "P c %s" % " ".join(r["counterpicks"])]
         for i, en in enumerate(t.entrants):
             lines.append("E %d %d %s %s" % (i, 1 if en["dq"] else 0, "-" if en["rating"] is None else "%d" % en["rating"], en["name"]))
@@ -999,6 +999,9 @@ class TourneyMixin:
             lines.append("log %s" % text)
         if t.featured(sid):
             lines.append("feature %s" % t.featured(sid))
+        ns = t.noshow_left(sid)                          # (2026-12-05) "ns <s left> <0: the other one is missing, 1: this player is>"
+        if ns is not None:
+            lines.append("ns %d %d" % (ns[0], 0 if ns[1] == side else 1))
         return lines
 
     def t_send(self, c, now):
@@ -1135,6 +1138,16 @@ class TourneyMixin:
         T_REPORT_WAIT s: it counts when the other player's game is gone (it closed), else the game is played again"""
         if self.tourneys is None:
             return
+        for t in list(self.tourneys.all.values()):      # (2026-12-05) a tournament with a start time: it starts by itself then
+            at = t.rules.get("start_at") or 0
+            if at and t.state in ("signup", "checkin") and not t.is_ladder() and time.time() >= at:
+                try:
+                    t.start()
+                    self.say("tournament %d \"%s\": started by itself at its time with %d players" % (t.id, t.name, len(t.entrants)))
+                except tournament_mod.Error as ex:
+                    t.cancel()
+                    self.say("tournament %d \"%s\": not started at its time (%s): cancelled" % (t.id, t.name, ex))
+                self.t_changed(t, now)
         for t in list(self.tourneys.all.values()):      # 2.6: a disconnected player back; a game with no result at all
             if t.state != "running":
                 continue
@@ -1333,7 +1346,8 @@ class TourneyMixin:
                 raise tournament_mod.Error("open your game (connected to this server) first: the tournament is made for its version")
             rules = {"bo": int(a.get("bo", 3)), "bo_top8": int(a.get("bo_top8", 5)), "bo_finals": int(a.get("bo_finals", 5)),      # (2.6: the owner's rules by default)
                      "bans": int(a.get("bans", 2)), "stocks": int(a.get("stocks", 3)), "checkin": bool(a.get("checkin", True)),
-                     "rated": bool(a.get("rated", True)), "noshow": max(0, int(a.get("noshow", 600))),
+                     "rated": bool(a.get("rated", True)), "noshow": max(0, int(a.get("noshow", 300))),
+                     "noshow_first": max(0, int(a.get("noshow_first", 900))),
                      "turn_for": max(0, int(a.get("turn_for", 60))),
                      "part": [game.part[0].decode("ascii", "replace"), game.part[1]], "organizer_name": name}
             if any(rules[k] not in (1, 3, 5, 7) for k in ("bo", "bo_top8", "bo_finals")):
@@ -1341,8 +1355,13 @@ class TourneyMixin:
             if not 0 <= rules["bans"] <= 4 or not 1 <= rules["stocks"] <= 5:
                 raise tournament_mod.Error("0 to 4 bans, 1 to 5 stocks")
             tname = " ".join(str(a.get("name", "")).split())[:40] or "%s's tournament" % name
+            if a.get("start_at"):                         # (2026-12-05) a start time: checked before the tournament is made
+                at = int(a["start_at"])
+                if not time.time() + 60 < at < time.time() + 90 * 86400:
+                    raise tournament_mod.Error("the start time must be in the next 90 days")
+                rules["start_at"] = at
             t = self.tourneys.create(tname, pid, rules)
-            self.say("tournament %d \"%s\" made by %s (web)" % (t.id, tname, name))
+            self.say("tournament %d \"%s\" made by %s (web)%s" % (t.id, tname, name, time.strftime(", starts %Y-%m-%d %H:%M UTC", time.gmtime(rules["start_at"])) if rules.get("start_at") else ""))
             self.t_changed(t, now)
             return {"ok": True, "id": t.id}
         t = self.tourneys.get(int(tid))
@@ -1372,7 +1391,15 @@ class TourneyMixin:
             w = int(a["winner"])
             t.override(int(a["set"]), None if w < 0 else w)
         elif action == "noshow":
-            t.set_noshow(int(a.get("minutes", 10)))
+            t.set_noshow(int(a.get("minutes", 5)))
+            if a.get("first") is not None:                # (2026-12-05) the first set's time too
+                f = int(a["first"])
+                if not 0 <= f <= 120:
+                    raise tournament_mod.Error("0 to 120 minutes")
+                t.rules["noshow_first"] = f * 60
+                t.changed()
+        elif action == "schedule":                        # (2026-12-05) the start time (0: none)
+            t.set_start(int(a.get("start_at") or 0))
         elif action == "decide":                  # 2.6: a set's current game: side 0 / 1 wins it, -1 played again
             t.decide(int(a["set"]), int(a["side"]))
         elif action == "hold":
@@ -3332,8 +3359,14 @@ def tourney_list_json(path):
     """/tournaments.json: the latest tournaments (names and states only; no ids of players)"""
     db = sqlite3.connect(path)
     try:
-        return [{"id": tid, "name": name, "state": state} for tid, name, state in
-                db.execute("SELECT id, name, state FROM tournaments WHERE data NOT LIKE '%\"kind\": \"ladder\"%' ORDER BY id DESC LIMIT 30")]
+        out = []
+        for tid, name, state, data in db.execute("SELECT id, name, state, data FROM tournaments WHERE data NOT LIKE '%\"kind\": \"ladder\"%' ORDER BY id DESC LIMIT 30"):
+            try:
+                at = int(((json.loads(data) or {}).get("rules") or {}).get("start_at") or 0)
+            except (ValueError, TypeError, AttributeError):
+                at = 0
+            out.append({"id": tid, "name": name, "state": state, "start_at": at})   # (2026-12-05) its start time
+        return out
     except sqlite3.Error:
         return []
     finally:
@@ -3391,8 +3424,8 @@ def tourney_json(path, tid):
                                 "keys": [tournament_mod.chara_key(x) if isinstance(x, int) else "" for x in game_charas(g)]}
                                for g in r.get("games", [])]})
     return {"id": t.id, "name": t.name, "state": t.state, "organizer": t.rules.get("organizer_name", ""), "kind": t.rules.get("kind", ""),
-            "seed_mode": t.seed_mode,
-            "rules": {k: t.rules.get(k) for k in ("bo", "bo_top8", "bo_finals", "bans", "stocks", "checkin", "rated", "noshow", "turn_for")},
+            "seed_mode": t.seed_mode, "start_at": t.rules.get("start_at") or 0,
+            "rules": {k: t.rules.get(k) for k in ("bo", "bo_top8", "bo_finals", "bans", "stocks", "checkin", "rated", "noshow", "noshow_first", "turn_for")},
             "stages": {"starters": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["starters"]],
                        "counterpicks": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["counterpicks"]]},
             "entrants": [{"seed": i + 1, "name": e["name"], "dq": e["dq"], "in": bool(e.get("in")),
@@ -3592,16 +3625,22 @@ function bracket(t, br, title, org) {
   return "<h2>" + title + "</h2><div class=row>" + rounds.map(r => "<div class=col><h3>" + roundTitle(t, br, r) +
     "</h3>" + sets.filter(s => s.round === r).map(s => card(s, t, org)).join("") + "</div>").join("") + "</div>";
 }
+function whenTxt(t) {           // (2026-12-05) a start time, in the reader's own time
+  if (!t.start_at || (t.state !== "signup" && t.state !== "checkin")) return "";
+  return " &middot; empieza " + esc(new Date(t.start_at * 1000).toLocaleString("es", {weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit"}));
+}
 function createForm() {
   if (!me) return "";
   const bo = (n, v) => "<label>" + n + "<select id=" + v[0] + ">" + [1, 3, 5, 7].map(x => "<option" + (x === v[1] ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>";
   return "<details class=panel><summary><b>Crear un torneo</b></summary><p class=sub>Ten el juego abierto y conectado a este servidor: el torneo se crea para tu versión del juego.</p><div class=grid>" +
-    "<label>Nombre<input id=f_name maxlength=40></label>" + bo("Sets (mejor de)", ["f_bo", 3]) + bo("Top 8 (mejor de)", ["f_b8", 3]) + bo("Finales (mejor de)", ["f_bf", 5]) +
+    "<label>Nombre<input id=f_name maxlength=40></label>" + bo("Sets (mejor de)", ["f_bo", 3]) + bo("Top 8 (mejor de)", ["f_b8", 5]) + bo("Finales (mejor de)", ["f_bf", 5]) +
     "<label>Bans desde el game 2<select id=f_bans>" + [0, 1, 2, 3, 4].map(x => "<option" + (x === 2 ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>" +
     "<label>Stocks<select id=f_stocks>" + [1, 2, 3, 4, 5].map(x => "<option" + (x === 3 ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>" +
     "<label>Check-in<select id=f_ci><option value=1 selected>Sí</option><option value=0>No</option></select></label>" +
-    "<label>Cuenta para el ladder<select id=f_rated><option value=0 selected>No</option><option value=1>Sí</option></select></label>" +
-    "<label>No se presentó (minutos)<input id=f_ns type=number min=0 value=10></label>" +
+    "<label>Cuenta para el ladder<select id=f_rated><option value=1 selected>Sí</option><option value=0>No</option></select></label>" +
+    "<label>Empieza (día y hora; vacío: lo empiezas tú)<input id=f_start type=datetime-local></label>" +
+    "<label>Primer set: tiempo para presentarse (minutos)<input id=f_nf type=number min=0 value=15></label>" +
+    "<label>Sets siguientes: tiempo para presentarse (minutos)<input id=f_ns type=number min=0 value=5></label>" +
     "<label>Tiempo para tachar (segundos)<input id=f_tf type=number min=0 value=60></label>" +
     "</div><p><button class=main id=f_go>Crear</button></p></details>";
 }
@@ -3610,7 +3649,9 @@ function wireCreate() {
   const v = x => document.getElementById(x).value;
   b.onclick = async () => {
     const r = await act("create", {name: v("f_name"), bo: +v("f_bo"), bo_top8: +v("f_b8"), bo_finals: +v("f_bf"), bans: +v("f_bans"), stocks: +v("f_stocks"),
-                                   checkin: v("f_ci") === "1", rated: v("f_rated") === "1", noshow: Math.round(+v("f_ns") * 60), turn_for: +v("f_tf")});
+                                   checkin: v("f_ci") === "1", rated: v("f_rated") === "1", noshow: Math.round(+v("f_ns") * 60),
+                                   noshow_first: Math.round(+v("f_nf") * 60), turn_for: +v("f_tf"),
+                                   start_at: v("f_start") ? Math.floor(new Date(v("f_start")).getTime() / 1000) : 0});
     if (r.id) location.href = base + "tournament/" + r.id;
   };
 }
@@ -3634,8 +3675,15 @@ function orgPanel(t) {
          "<option value=" + x[0] + (t.seed_mode === x[0] ? " selected" : "") + ">" + x[1] + "</option>").join("") + "</select> ";
   }
   if (t.state !== "done" && t.state !== "cancelled") {
-    h += "<p class=sub style='margin-top:10px'>Si tu rival no llega a Smash en <input id=ns type=number min=0 max=120 style='width:70px' value=" +
-         Math.round((t.rules.noshow || 0) / 60) + "> minutos, gana el que llegó (0: nunca, lo decides tú). <button class=small id=nsb>Guardar</button></p>";
+    if (t.state === "signup" || t.state === "checkin") {
+      const pad = x => String(x).padStart(2, "0"), d = t.start_at ? new Date(t.start_at * 1000) : null;
+      const loc = d ? d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) : "";
+      h += "<p class=sub style='margin-top:10px'>Empieza solo el <input id=st type=datetime-local value='" + loc + "'> <button class=small id=stb>Guardar hora</button> " +
+           "<button class=small id=stc>Sin hora (lo empiezo yo)</button>. Si a esa hora hay menos de 2 inscritos, se cancela.</p>";
+    }
+    h += "<p class=sub style='margin-top:10px'>Si tu rival no llega a Smash en <input id=nf type=number min=0 max=120 style='width:70px' value=" +
+         Math.round((t.rules.noshow_first || t.rules.noshow || 0) / 60) + "> minutos en su primer set y <input id=ns type=number min=0 max=120 style='width:70px' value=" +
+         Math.round((t.rules.noshow || 0) / 60) + "> en los siguientes, gana el que llegó (0: nunca, lo decides tú). <button class=small id=nsb>Guardar</button></p>";
     h += btn("cancel", "Cancelar el torneo");
   }
   return h + msgHtml() + "</div>";
@@ -3695,7 +3743,9 @@ function wire(t) {
     act(b.dataset.a, {});
   });
   const sm = document.getElementById("sm"); if (sm) sm.onchange = () => act("seed_mode", {mode: sm.value});
-  const nsb = document.getElementById("nsb"); if (nsb) nsb.onclick = () => act("noshow", {minutes: +document.getElementById("ns").value});
+  const nsb = document.getElementById("nsb"); if (nsb) nsb.onclick = () => act("noshow", {minutes: +document.getElementById("ns").value, first: +document.getElementById("nf").value});
+  const stb = document.getElementById("stb"); if (stb) stb.onclick = () => { const x = document.getElementById("st").value; if (x) act("schedule", {start_at: Math.floor(new Date(x).getTime() / 1000)}); };
+  const stc = document.getElementById("stc"); if (stc) stc.onclick = () => act("schedule", {start_at: 0});
   document.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => act("move", {i: +b.dataset.mv, j: +b.dataset.to}));
   document.querySelectorAll("[data-ci]").forEach(b => b.onclick = () => act("check_in", {i: +b.dataset.ci}));
   document.querySelectorAll("[data-dq]").forEach(b => b.onclick = () => {
@@ -3717,7 +3767,7 @@ async function load() {
   if (!id) {
     const l = await (await fetch(base + "tournaments.json")).json();
     m.innerHTML = "<h1>Torneos</h1><p class=sub>Se juegan dentro del juego: inscríbete desde el aviso que sale al abrirlo.</p>" + createForm() + msgHtml() + "<ul>" +
-      l.map(t => "<li><a href='tournament/" + t.id + "'>" + esc(t.name) + "</a> - " + esc(ST[t.state] || t.state) + "</li>").join("") + "</ul>";
+      l.map(t => "<li><a href='tournament/" + t.id + "'>" + esc(t.name) + "</a> - " + esc(ST[t.state] || t.state) + whenTxt(t) + "</li>").join("") + "</ul>";
     wireCreate();
     return;
   }
@@ -3735,7 +3785,7 @@ async function load() {
     if (t.state === "running") timer = setTimeout(autoLoad, 5000);
     return;
   }
-  m.innerHTML = "<p><a href='../tournaments'>&larr; Torneos</a></p><h1>" + esc(t.name) + "</h1><p class=sub>" + esc(ST[t.state] || t.state) + " &middot; organiza " + esc(t.organizer) +
+  m.innerHTML = "<p><a href='../tournaments'>&larr; Torneos</a></p><h1>" + esc(t.name) + "</h1><p class=sub>" + esc(ST[t.state] || t.state) + whenTxt(t) + " &middot; organiza " + esc(t.organizer) +
     " &middot; mejor de " + t.rules.bo + " (top 8: " + t.rules.bo_top8 + ", finales: " + t.rules.bo_finals + ") &middot; " + t.rules.stocks + " stocks &middot; " + t.rules.bans + " bans &middot; " +
     (t.rules.noshow ? "no se presentó: " + Math.round(t.rules.noshow / 60) + " min" : "no se presentó: lo decide el organizador") + "</p>" +
     (org ? orgPanel(t) : "") +
