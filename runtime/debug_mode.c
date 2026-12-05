@@ -755,6 +755,13 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
         printf("[rbnet] handshake: player %d had no panel on this game's select screen: made from player 1's panel state with the %s fighter\n", idx + 1, g_hs_local ? "local" : "agreed"); fflush(stdout);
     }
     wr64(st + 0x88, g_hs_m.chara[idx]); wr8(st + 0x90, g_hs_m.colour[idx]); wr32(st + 0x78, 0);
+    if (idx <= 1 && rd32(st + 0x210) != (uint32_t)idx) {      /* (2026-12-05, friends in the Custom Room: "nobody's controller worked")
+         * player i's fighter reads controller slot i (port i, where rollback_controller.c rbg_pad gives player i's pads, as in
+         * the room's matches above). A player 2 made from player 1's state (hs_fill_empty) or from a CPU panel had slot -1: its
+         * fighter read no controller at all, on both games: the joiner's fighter stood still whatever was pressed. */
+        printf("[rbnet] handshake: player %d: controller slot %d -> %d (its own port)%c", idx + 1, (int)rd32(st + 0x210), idx, 10); fflush(stdout);
+        wr32(st + 0x210, (uint32_t)idx);
+    }
     {   /* (2026-12-04, owner: "the animation with the fighters and the players' names before the fight is blank") a hall's match
          * comes with no Character screen, which fills the select screens' per-player table 0x7105307770 + 0x1c8 * i (read in
          * a real match, SSBU_ONLINE arena dumps): + 0xc the player's name (UTF-16, 11 characters), + 0x38 / + 0x40 ui_chara,

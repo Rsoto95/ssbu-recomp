@@ -202,7 +202,7 @@ HALL_BACK_FOR = 180                           # 2.3: s after its match started t
 HS_OUT, HS_IN, HS_NONE, HS_FULL = range(4)   # HALL_STATE status: not in a hall, in one, no hall with that code, no room (hall / halls full)
 HP_FREE, HP_SEATED, HP_MATCHED, HP_PLAYING, HP_QUEUED = range(5)   # a player in a hall: free, alone at a station, its station is full (go and fight), playing
 HALL_CODE = "ABCDEFGHJKLMNPQRSTUVWXY0123456789"
-HALL_MEMBERS, HALL_STATIONS, HALLS_MOST = 100, 16, 64
+HALL_MEMBERS, HALL_STATIONS, HALLS_MOST = 100, 30, 64   # (2.4, owner: 30 stations; the game keeps 30, older ones see 16)
 # 2.4 (2026-12-05, owner: "one Custom Room for everyone, always open, joined at once, up to 100 people"): every hall request
 # (make one, or enter any code) puts the player in THE hall of its build and lobby code, of this code; it is never closed.
 # Empty = the old way (halls made by players, each its own code). HALL_STATE then carries at most HALL_STATE_BYTES (one

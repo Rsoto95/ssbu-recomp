@@ -2591,7 +2591,7 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
         m->ip = g32(p + o); hall_name(m->name, p + o + 4); m->state = p[o + 36]; m->station = p[o + 37];
     }
     if (o < n) { k = p[o++];
-        for (int i = 0; i < k && o + 14 <= n; i++, o += 14) if (h.nstations < 16) {
+        for (int i = 0; i < k && o + 14 <= n; i++, o += 14) if (h.nstations < NET_HALL_STATIONS) {
             NetHallStation *s = &h.stations[h.nstations++];
             s->number = p[o]; s->playing = p[o + 1]; s->p1 = g32(p + o + 2); s->p2 = g32(p + o + 6); s->w1 = g16(p + o + 10); s->w2 = g16(p + o + 12);
         } }

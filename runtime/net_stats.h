@@ -158,6 +158,7 @@ enum { NET_HALL_LEAVE = 0, NET_HALL_ENTER = 1, NET_HALL_LOOK = 2 /* (2.1) the op
        NET_HALL_READY, NET_HALL_NOT_READY /* (2026-12-04, lobby 2.1) + in the hall's screen: the match starts when both players are */,
        NET_HALL_QUEUE, NET_HALL_UNQUEUE /* (2026-12-04, lobby 2.2) in line at the station `argument` / out of the line */,
        NET_HALL_BACK /* (2026-12-04, lobby 2.3) this game is back in the hall after its match (its results over): the station's next match waits for everyone */ };
+#define NET_HALL_STATIONS 30                    /* (2026-12-05, owner, lobby 2.4) stations of the one Custom Room */
 typedef struct { uint32_t ip; char name[33]; int state, station; } NetHallMember;
 typedef struct { int number, playing; uint32_t p1, p2; int w1, w2; int nq; uint32_t q[6];
                  int fl[2]; uint8_t qf[6]; int fl_known, left; } NetHallStation;      /* (2.2) nq, q: its line; (2.3) fl: its players' flags (1 ready, 2 its game at the match start), qf: its line's (2 here to watch) */
@@ -173,7 +174,7 @@ typedef struct {
     uint32_t to;                            /* whom this player challenges (0 nobody) */
     int nmembers; NetHallMember members[30];
     int total;                              /* (lobby 2.4) everyone in the hall (members[] holds the ones that matter to this player first) */
-    int nstations; NetHallStation stations[16];
+    int nstations; NetHallStation stations[NET_HALL_STATIONS];
     int ready_me, ready_opp;                /* (lobby 2.1) this player / the other one of its station ready to start; -1: an older lobby (+ starts at once) */
     int sp_watch;                           /* (2.2) this player was in line before that match started: it watches it (a match already on: the next one) */
     int sp_known; uint32_t sp_gid; int sp_seat, sp_station, sp_playing, sp_both, sp_nq;      /* (lobby 2.2) this player's station or line: its match id, the seat (0 / 1 fighters, 2 + place in line, 255 none), playing, both ready, line length */

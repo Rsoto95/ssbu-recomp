@@ -381,7 +381,10 @@ static void rbs_hist_reset(void);
 static int rbs_popc(LONG v) { int n = 0; while (v) { n += (int)(v & 1); v >>= 1; } return n; }
 int rbn_spectating(void) { return g_spec != 0; }
 /* Esc (this game's window in front) or B on any controller, held 0.3 s; SSBU_RB_NET_TEST_CANCEL=<s>: as if pressed after s seconds (test) */
+static volatile LONG g_hs_stop_req;                     /* (2026-12-05) the hall was left from its screen: the wait ends (menu.cpp) */
+void rbn_hs_stop(void) { if (g_hs_waiting) InterlockedExchange(&g_hs_stop_req, 1); }
 static int hs_stop_pressed(double waited_ms) {
+    if (InterlockedExchange(&g_hs_stop_req, 0)) return 1;
     static ULONGLONG since; static double test = -2;
     if (test == -2) { const char *e = getenv("SSBU_RB_NET_TEST_CANCEL"); test = e && *e ? atof(e) * 1000.0 : -1; }
     if (test >= 0 && waited_ms >= test) return 1;

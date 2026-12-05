@@ -110,6 +110,7 @@ extern "C" int menu_is_open(void) { return g_enabled > 0 && g_open; }
 static volatile LONG g_hall_open, g_hall_req, g_room_open;   /* (g_room_open: the Custom Room page, below) */         /* (2026-11-21) the hall's own screen is shown; F3 / Capture asked to open or close it */
 extern "C" int menu_input_blocked(void) { return g_enabled > 0 && (g_open || g_guard || g_hall_open || g_room_open); }
 extern "C" int menu_hall_screen_open(void) { return g_enabled > 0 && g_hall_open; }
+extern "C" void rbn_hs_stop(void);                      /* net_session.c: (2026-12-05) the wait in a match's handshake ends now (the room was left) */
 extern "C" int rbn_hs_waiting(void);                   /* net_session.c: the game waits in a match's handshake */
 extern "C" void menu_request_toggle(void) { InterlockedIncrement(&g_toggle_req); }
 /* R3: the online match's message (any thread; copied under a lock, read by the render thread) */
@@ -2534,7 +2535,7 @@ static int hall_slot_count(const NetHall *h) {
     int top = 0;
     for (int i = 0; i < h->nstations; i++) if (h->stations[i].number > top) top = h->stations[i].number;
     int n = top + 1;
-    return n < 4 ? 4 : n > 16 ? 16 : n;
+    return n < 4 ? 4 : n > NET_HALL_STATIONS ? NET_HALL_STATIONS : n;      /* (lobby 2.4: 30) */
 }
 static const NetHallStation *hall_slot(const NetHall *h, int number) {
     for (int i = 0; i < h->nstations; i++) if (h->stations[i].number == number) return &h->stations[i];
@@ -2742,7 +2743,8 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         return;
     }
     if (g_hs_ask_leave && !h.from) {                     /* (2026-12-05, owner: "a warning people accept, so nobody leaves by mistake") A = leave, B = stay */
-        if (down & BIT(B_A)) { g_hs_ask_leave = 0; net_hall_op(NET_HALL_LEAVE, 0, ""); printf("menu: hall screen: hall %s left (confirmed)\n", h.code); fflush(stdout); }
+        if (down & BIT(B_A)) { g_hs_ask_leave = 0; net_hall_op(NET_HALL_LEAVE, 0, "");
+                               if (rbn_hs_waiting()) { rbn_hs_stop(); printf("menu: hall screen: the wait for a rival stopped (the game leaves that match)%c", 10); } printf("menu: hall screen: hall %s left (confirmed)\n", h.code); fflush(stdout); }
         else if (down & (BIT(B_B) | BIT(B_MINUS) | BIT(B_ZR))) g_hs_ask_leave = 0;
         return;
     }
@@ -2840,7 +2842,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         for (int i = 0; id[0] && i < HALL_FIGHTERS; i++) if (!strcmp(k_hall_fighters[i].id, id)) g_hs_pick_at = i;
     }
     if (down & (BIT(B_MINUS) | BIT(B_ZR))) g_hs_ask_leave = 1;      /* (2026-12-04, owner: a GameCube controller has no -: its Z (= ZR) too; 2026-12-05: asked first) */
-    if (down & BIT(B_B)) hall_screen_show(0, "B");
+    if (down & BIT(B_B)) g_hs_ask_leave = 1;            /* (2026-12-05, owner: "B gave no warning and left me on a black screen": B leaves the room, asked first) */
 }
 static float hs_w(ImFont *f, float size, const char *t) { return f->CalcTextSizeA(size, FLT_MAX, 0.0f, t).x; }
 static void hs_fit(char *out, size_t n, ImFont *f, float size, float width, const char *t) {      /* the text, cut with ".." to fit the width */
@@ -3408,12 +3410,11 @@ static void draw_hall_screen(void) {
         hs_button(dl, f, bs, &bx, by, "A", rematch ? "Rematch" : g_hs_col == 0 ? aw : "Challenge");
         if (h.ready_me >= 0) { if (h.state == NET_HP_SEATED || h.state == NET_HP_MATCHED) hs_button(dl, f, bs, &bx, by, "+", h.ready_me == 1 ? "Not ready" : "Ready"); }
         else if (!rbn_hs_waiting() && !nnhid_pilot_on() && h.state != NET_HP_PLAYING) hs_button(dl, f, bs, &bx, by, "+", "Get ready");
-        hs_button(dl, f, bs, &bx, by, "B", "Close");
+        hs_button(dl, f, bs, &bx, by, "B", "Leave the room");
         if (h.state == NET_HP_QUEUED) hs_button(dl, f, bs, &bx, by, "Y", "Leave the line"); else if (h.state != NET_HP_FREE) hs_button(dl, f, bs, &bx, by, "Y", "Stand up");
         hs_button(dl, f, bs, &bx, by, "X", "Fighter");
         hs_button(dl, f, bs, &bx, by, "R", "Stage");
         hs_button(dl, f, bs, &bx, by, "L", "Controls");
-        hs_button(dl, f, bs, &bx, by, "- / Z", "Leave the room");
     }
 }
 /* the hall over the game while F1 is closed and no online fight is shown: who is where, and a challenge waiting */
