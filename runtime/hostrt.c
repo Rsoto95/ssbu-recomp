@@ -52,6 +52,8 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x17dfe50, 0x17dfe10},     /* path sub-builder 2 (newmodule_host.c) */
     {0x1ea04d0, 0x1ea04d0},     /* formatter (newmodule_host.c) */
     {0x22b67d4, 0x22b67d4},     /* worker return address (newmodule_host.c) */
+    {0x22defb0, 0x22defb0},     /* a sequence scene's update (match_start.c), 16 / 16 words */
+    {0x2337060, 0x23374b0},     /* Smash (MeleeNormalSequenceScene) state step (match_start.c), 68 / 68 words */
     {0x32384c0, 0x3238a70}, /* fighter picture path (newmodule_host.c) */
     {0x3261d60, 0x3262310}, /* name_id getter (newmodule_host.c) */
     {0x326f0f0, 0x326f6a0},     /* roster builder (unlock_all.c), 2,852 bytes, 713 / 713 words */
@@ -92,6 +94,9 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x36f6070, 0x36f6620},     /* movie audio output Flush (nnmovie_mf.c), 0x114 bytes, the same in both */
     {0x36f7410, 0x36f79c0}, /* rollback re-run / snapshot ring (r1_ring.c, r1_state.c), test switches only */
     {0x3724a80, 0x3725030}, /* task tree walker (r1_ring.c, profile 2) */
+    {0x3725c90, 0x3726240},     /* scene request, runs after the others (match_start.c), 264 / 264 words */
+    {0x3726120, 0x37266d0},     /* scene request, runs next (match_start.c), 264 / 264 words */
+    {0x3726540, 0x3726af0},     /* a scene owner ends its current scene (match_start.c), 16 / 16 words */
     {0x3747270, 0x3747820}, /* rollback re-run / snapshot ring (r1_ring.c, r1_state.c), test switches only */
     {0x3747b7c, 0x374812c}, /* render loop call site (r1_state.c) */
     {0x37494fc, 0x3749aac}, /* render loop call site, workers hold (r1_state.c) */

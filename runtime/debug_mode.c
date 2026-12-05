@@ -436,6 +436,26 @@ static uint64_t prof_ptr(uint32_t prof) {
     uint64_t p = q ? q + 0xf7d8ull * prof : 0;
     return p && rd8(p) ? p : def;
 }
+/* (2026-12-04, owner: "with Mario I use the controls 'soto', with Incineroar 'sototil'") the save's name-tag profiles in use:
+ * their index (panel + 0x214) and name (+ 0xc, UTF-16, at most 10 characters, given as UTF-8). Any thread; 0 before the save is read. */
+int hall_profiles(int idx[], char names[][32], int max) {
+    int n = 0;
+    for (uint32_t k = 0; k < 0x3d && n < max; k++) {
+        uint64_t pp = prof_ptr(k);
+        if (pp == GA(0x7105313518ULL)) continue;
+        char *o = names[n]; int w = 0;
+        for (int j = 0; j < 10; j++) {
+            uint32_t c = rd16(pp + 0xc + 2ull * (uint64_t)j);
+            if (!c) break;
+            if (c < 0x80) { if (w < 30) o[w++] = (char)c; }
+            else if (c < 0x800) { if (w < 29) { o[w++] = (char)(0xc0 | c >> 6); o[w++] = (char)(0x80 | (c & 0x3f)); } }
+            else if (w < 28) { o[w++] = (char)(0xe0 | c >> 12); o[w++] = (char)(0x80 | (c >> 6 & 0x3f)); o[w++] = (char)(0x80 | (c & 0x3f)); }
+        }
+        o[w] = 0;
+        idx[n++] = (int)k;
+    }
+    return n;
+}
 /* (R3 lwr, owner 2026-10-22: each player plays with HIS OWN name-tag controls) the controls a match uses: the set-up
  * 0x7101780440 (after the records, from 0x710155ed20) copies, for each human player i, its profile's + 0x24 .. + 0x4e (record
  * + 0x40 = the profile) into the controls object [0x71052c40f0] + 0x18 + 0x50 * i, and binds the player to its controller slot
@@ -557,7 +577,11 @@ static void arena_seats_read(void) {
     if (!g_arena_on) { g_seat_of_rank[0] = 0; g_seat_of_rank[1] = 1; }
     else { printf("[arena] set-up: %d fighting seat(s)%s: seats %d and %d are players 1 and 2 of the rollback match\n", g_arena_nfight, g_arena_nfight == 2 ? "" : " (not 1-on-1)", g_seat_of_rank[0], g_seat_of_rank[1]); fflush(stdout); }
 }
-static int rank_of(int idx) { return idx >= 0 && idx < 8 ? g_rank_of_seat[idx] : -1; }
+static int rank_of(int idx) {
+    int rbn_hall_spectating(void);
+    if (rbn_hall_spectating()) return idx == 0 || idx == 1 ? idx : -1;      /* (lobby 2.2) a hall's spectator: players 1 and 2 are the station's */
+    return idx >= 0 && idx < 8 ? g_rank_of_seat[idx] : -1;
+}
 static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
     if (idx == 0) arena_seats_read();
     if (idx == 0) {
@@ -567,13 +591,21 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
         {   uint64_t net_hall_chara(void); uint64_t hc = net_hall_chara();      /* (2026-11-21) in a hall: the fighter chosen in its screen (0: none, or halls off) */
             if (hc) { printf("[rbnet] hall: this player's fighter %016llx of the character select replaced by the hall's choice %016llx\n", (unsigned long long)me.chara[0], (unsigned long long)hc); fflush(stdout); me.chara[0] = hc; } }
         safe_read(sel, me.stage, sizeof me.stage);
-        me.hazards = rd8(GA(0x7105309985ULL)); me.items = rd32(MELEE_INFO + 0x54); me.rule_kind = rd8(st + 5); me.stock = rd8(st + 0xa);
+        me.hazards = rd8(GA(0x7105309985ULL));
+        {   uint64_t net_hall_stage_id(void); uint64_t hs_ = net_hall_stage_id();      /* (2026-12-04) in a hall: the stage chosen in its screen (normal form, hazards off) */
+            if (hs_) { printf("[rbnet] hall: this player's stage %016llx replaced by the hall's choice %016llx (normal form, hazards off)\n", (unsigned long long)*(uint64_t *)me.stage, (unsigned long long)hs_); fflush(stdout);
+                       memcpy(me.stage, &hs_, 8); memset(me.stage + 8, 0, 4); me.hazards = 0;
+                       uint64_t net_hall_stage_music(uint64_t); uint64_t bgm = net_hall_stage_music(hs_);      /* (its music: the jump leaves none) */
+                       if (bgm) { memcpy(me.stage + 16, &bgm, 8); printf("[rbnet] hall: the stage's music %016llx\n", (unsigned long long)bgm); fflush(stdout); } } }
+        me.items = rd32(MELEE_INFO + 0x54); me.rule_kind = rd8(st + 5); me.stock = rd8(st + 0xa);
         me.ctx_seed = rd32(GA(0x710530d380ULL)); safe_read(GA(0x71050c5ad0ULL), me.ctx_hist, sizeof me.ctx_hist); safe_read(MELEE_INFO + 0x420, me.ctx_stage, sizeof me.ctx_stage); safe_read(MELEE_INFO + 0x4d0, me.ctx_rules, sizeof me.ctx_rules);   /* (hs12) the stage set-up's inputs (rb_hs.h) */
         if (getenv("SSBU_RB_NET_WATCH")) { uint64_t off = strtoull(getenv("SSBU_RB_NET_WATCH"), NULL, 16); if (off <= 1) off = 0x98;      /* (hs12: =<hex offset in the match block>) */
             uint64_t w[1] = {MELEE_INFO + (off & ~7ull)}; printf("[rbnet] research: match block + 0x%llx at the handshake = %016llx\n", (unsigned long long)(off & ~7ull), (unsigned long long)rd64(w[0])); debug_watch(w, 1); }
         {   void rbn_arena_hint(int p1_is_network); rbn_arena_hint(rd8(st + 0x451) != 0); }      /* (2026-11-02, arenas) */
         g_hs_ok = rbn_handshake(&me, &g_hs_m); g_hs_local = 0;
         {   int rbn_room_rollback(void); g_hs_lwr = g_hs_ok && rbn_room_rollback(); }
+        {   int rbn_hall_spectating(void);              /* (2026-12-04) a hall's spectator builds the match exactly as its fighters do (a Smash match, */
+            if (g_hs_ok && rbn_hall_spectating()) g_hs_lwr = 0; }      /* not a room's): the room's way made other records, and the view drifted at frame 182 */
         {   int rbn_match_cancelled(void); if (!g_hs_ok && rbn_match_cancelled() == 2) return; }      /* (R3 pub2) a Local Wireless room fight: nothing changed */
         if (!g_hs_ok) {                                   /* (hs12) not agreed: a local match of this game (player 2 = this player's fighter again), left at once by rb_rollback.c */
             g_hs_m = me; g_hs_m.chara[1] = me.chara[0]; g_hs_m.colour[1] = (uint8_t)((me.colour[0] + 1) & 7); g_hs_m.has_layout[1] = me.has_layout[0];
@@ -583,7 +615,8 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
             if (g_hs_m.rule_kind == 1) g_hs_m.stock = 1;
         }
         if (g_hs_ok && !g_hs_local) {
-            if (!g_hs_lwr) {                              /* (R3 lwr: a room's match: the stage, hazards and items are the room's, the same on both PCs) */
+            int rbn_hall_spectating(void);
+            if (!g_hs_lwr || rbn_hall_spectating()) {     /* (R3 lwr: a room's match: the stage, hazards and items are the room's, the same on both PCs; (2.2) a hall's spectator: the fighters') */
             for (int k = 0; k < 0x20; k++) wr8(sel + (uint64_t)k, g_hs_m.stage[k]);
             wr8(GA(0x7105309985ULL), g_hs_m.hazards); wr32(MELEE_INFO + 0x54, g_hs_m.items);
             }
@@ -688,7 +721,15 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
     if (!g_hs_local) {
         int rbn_local_player(void); int rbn_room_layout(const uint16_t mine[11], int has, const uint8_t mine_ctl[LWR_CTL + 2], uint16_t other[11], int *other_has, uint8_t other_ctl[LWR_CTL + 2]);
         static uint8_t own[LWR_CTL + 2];
+        int rbn_hall_spectating(void);
         if (idx == 0) { g_lwr_ctl_ok = 0; g_lwr_ctl_applied = 0; g_hs_smctl = 0; lwr_own_controls(st, own); }      /* (this game's own panel is its first one, whichever player it is in the match) */
+        else if (rbn_hall_spectating()) {               /* (2026-12-04) a hall's spectator: both players' controls as player 1 sent them (MATCH) */
+            int rbn_spec_controls(uint16_t lay2[2][11], uint8_t ctl2[2][LWR_CTL + 2]); uint16_t sl[2][11];
+            int ok = rbn_spec_controls(sl, g_lwr_ctl);
+            g_lwr_ctl_ok = ok > 0; g_hs_smctl = ok > 0;
+            if (ok > 0) { void nnhid_lwr_styles(int on, int gc0, int gc1); nnhid_lwr_styles(1, g_lwr_ctl[0][LWR_CTL + 1], g_lwr_ctl[1][LWR_CTL + 1]); }
+            printf("[rbnet] hall spectator: the match built as its fighters build it; their controls %s\n", ok > 0 ? "from player 1's MATCH" : "NOT exchanged (the defaults)"); fflush(stdout);
+        }
         else {
             int local = rbn_local_player(), other_has = 0; uint16_t other[11]; uint8_t octl[LWR_CTL + 2];
             int got = local == 0 || local == 1 ? rbn_room_layout(g_hs_m.layout[local], g_hs_m.has_layout[local], own, other, &other_has, octl) : 0;
@@ -700,6 +741,12 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
                 printf("[rbnet] handshake: the players' own controls exchanged (this game is player %d); controller kinds: player 1 %s, player 2 %s%c", local + 1, g_lwr_ctl[0][LWR_CTL + 1] ? "GameCube" : "Pro", g_lwr_ctl[1][LWR_CTL + 1] ? "GameCube" : "Pro", 10);
             } else printf("[rbnet] handshake: the players' own controls NOT exchanged (the other game is an older version): with different controls the two games will not show the same fight%c", 10);
             fflush(stdout);
+            if (local == 0) {                           /* (2026-12-04, lobby 2.2) player 1 of a hall station whose line watches: the match to them (net_session.c MATCH) */
+                void rbn_spec_match_send(const uint16_t lay2[2][11], const uint8_t ctl2[2][LWR_CTL + 2], int ctl_ok);
+                uint16_t lay2[2][11]; uint64_t dp = GA(0x7105313518ULL);
+                for (int i = 0; i < 2; i++) for (int k = 0; k < 11; k++) lay2[i][k] = g_hs_m.has_layout[i] ? g_hs_m.layout[i][k] : rd16(dp + 0xc + 2ull * k);
+                rbn_spec_match_send((const uint16_t (*)[11])lay2, (const uint8_t (*)[LWR_CTL + 2])g_lwr_ctl, g_lwr_ctl_ok);
+            }
         }
     }
     if (type_was == 3) {                                /* (hs12) no panel for this player on this game's select screen: player 1's state is the template */
@@ -708,6 +755,21 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
         printf("[rbnet] handshake: player %d had no panel on this game's select screen: made from player 1's panel state with the %s fighter\n", idx + 1, g_hs_local ? "local" : "agreed"); fflush(stdout);
     }
     wr64(st + 0x88, g_hs_m.chara[idx]); wr8(st + 0x90, g_hs_m.colour[idx]); wr32(st + 0x78, 0);
+    {   /* (2026-12-04, owner: "the animation with the fighters and the players' names before the fight is blank") a hall's match
+         * comes with no Character screen, which fills the select screens' per-player table 0x7105307770 + 0x1c8 * i (read in
+         * a real match, SSBU_ONLINE arena dumps): + 0xc the player's name (UTF-16, 11 characters), + 0x38 / + 0x40 ui_chara,
+         * + 0x48 colour. That screen before the fight reads it: both players written here, as the match was agreed. */
+        int net_hall_member(void), net_hall_fighter_name(int idx, char out[33]);
+        char nm[33];
+        if (net_hall_member() && idx <= 1) {
+            uint64_t e = GA(0x7105307770ULL) + 0x1c8ull * (uint64_t)idx;
+            wr64(e + 0x38, g_hs_m.chara[idx]); wr64(e + 0x40, g_hs_m.chara[idx]); wr32(e + 0x48, g_hs_m.colour[idx]);
+            if (net_hall_fighter_name(idx, nm)) {
+                for (int k = 0; k < 12; k++) wr16(e + 0xc + 2ull * (uint64_t)k, 0);
+                for (int k = 0; k < 11 && nm[k]; k++) wr16(e + 0xc + 2ull * (uint64_t)k, (uint8_t)nm[k] < 0x80 ? (uint8_t)nm[k] : '?');
+            }
+            printf("[rbnet] hall: the screen before the fight: player %d is %s (ui_chara %016llx colour %d)\n", idx + 1, nm[0] ? nm : "(no name)", (unsigned long long)g_hs_m.chara[idx], g_hs_m.colour[idx]); fflush(stdout);
+        } }
     if (g_hs_m.has_layout[idx]) { wr8(st + 0x454, 1); for (int k = 0; k < 11; k++) wr16(st + 0x54 + 2ull * k, g_hs_m.layout[idx][k]); }
     else { wr8(st + 0x454, 0); wr8(st + 0x455, 0); wr32(st + 0x214, 0xffffffffu); }
     if (rd8(st + 5) == g_hs_m.rule_kind) { if (g_hs_m.rule_kind == 1) wr8(st + 0xa, g_hs_m.stock); }
@@ -717,6 +779,8 @@ static void match_player_hook(Ctx *c, void *user) {
     (void)user;
     uint64_t st = c->x[0], rec = c->x[3]; int idx = (int)c->x[1];
     uint64_t was = rd64(st + 0x88); uint32_t type_was = rd32(st + 0x78);
+    {   int match_start_fix_panel(uint64_t panel, int idx, int stock);      /* match_start.c: a fight started with no select screen */
+        if (match_start_fix_panel(st, idx, g_dm.stock)) type_was = 0; }
     if (rd8(MELEE_INFO) == 0x14 && idx <= 3) {          /* (2026-11-02, arenas: research) where each player's panel state is, and whose it is (spectators) */
         printf("[arena] set-up: player %d: panel state %llx (record %llx): name tag %u, network player %u, controller slot %d, type %u, ui_chara %016llx\n", idx + 1,
                (unsigned long long)st, (unsigned long long)rec, rd8(st + 0x450), rd8(st + 0x451), (int)rd32(st + 0x210), rd32(st + 0x78), (unsigned long long)rd64(st + 0x88));
@@ -947,6 +1011,8 @@ static DWORD WINAPI panel_thread(LPVOID arg) {
     return 0;
 }
 void debug_mode_init(void) {
+    int match_start_wanted(void); void match_start_init(void);
+    match_start_init();                                     /* match_start.c: SSBU_MATCH_START (Smash from the main menu), SSBU_SCENE_TRACE */
     if (getenv("SSBU_DEBUG_PANELS")) CreateThread(NULL, 0, panel_thread, NULL, 0, NULL);
     const char *end = getenv("SSBU_DEBUG_END"), *list = getenv("SSBU_DEBUG_MATCH_LIST");
     if (end && atof(end) > 0) { g_end_limit = (LONG64)(strchr(end, 's') ? atof(end) * 60.0 : atof(end)); printf("debug end: the run ends after %lld fight frames\n", (long long)g_end_limit); }
@@ -958,7 +1024,7 @@ void debug_mode_init(void) {
         {   const char *om = getenv("SSBU_ONLINE_MENU"); if (om && om[0] == '1' && !(a && a[0])) g_autop2 = 0; }   /* (2026-11-02) the game's own Online menu: its Battle Arenas set their players; a CPU put on an empty player 2 joined every arena fight */
         if (g_p2none || g_autop2) printf("debug match: hook on the select screen's table copy %llx: id %d (auto player 2 %s%s)\n", GA(0x710179e440ULL), hook_install(GA(0x710179e440ULL), panel_copy_hook, NULL, &g_orig_panel_copy),
                                          g_autop2 ? "on" : "off", g_p2none ? "; test: entry 1 copied as none" : ""); }
-    if (getenv("SSBU_DEBUG_MATCH") || g_dm_list || g_hs_wanted) {
+    if (getenv("SSBU_DEBUG_MATCH") || g_dm_list || g_hs_wanted || match_start_wanted()) {
         if (getenv("SSBU_DEBUG_MATCH")) parse_match(getenv("SSBU_DEBUG_MATCH"));
         printf("debug match: hook on the player record builder %llx: id %d\n", FN_PLAYER_RECORD, hook_install(FN_PLAYER_RECORD, match_player_hook, NULL, &g_orig_player_record));
         if (g_hs_wanted) printf("debug match: hook on the match controls set-up %llx: id %d (R3 lwr: Local Wireless room matches, each player's own controls)\n", (unsigned long long)GA(0x7101780440ULL), hook_install(GA(0x7101780440ULL), controls_fill_hook, NULL, &g_orig_controls_fill));

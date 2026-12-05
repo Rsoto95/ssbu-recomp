@@ -273,6 +273,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
 
     { void debug_mode_init(void); debug_mode_init(); }       /* debug_mode.c: test-only fast mode, nothing without SSBU_* variables */
     { void unlock_all_init(void); unlock_all_init(); }       /* unlock_all.c: graphics.ini unlock_all = on */
+    { void menu_text_init(void); menu_text_init(); }         /* menu_text.c: main menu "Custom Room" / "Ranked Match" (SSBU_MENU_TEXT=0: off) */
     printf("[phase 3] nnMain\n");
     trace_printf("=== phase 3: nnMain\n");
     call_guest(&c, NN_MAIN);

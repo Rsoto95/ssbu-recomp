@@ -307,7 +307,9 @@ static void pilot_tick(void) {                           /* once per poll of pla
     switch (st) {
     case PL_RESULTS:                                     /* A every 45 polls until 10 black polls in a row */
         g_pilot_run = d <= 12 ? g_pilot_run + 1 : 0;
-        if (g_pilot_run >= 10 && n > 90) { void rbg_after_stop(void); rbg_after_stop(); g_pilot_gap = 1; pilot_go(PL_SETTLE); printf("hall pilot: the results are over (poll %lld)\n", (long long)g_seq_polls); fflush(stdout); break; }
+        if (g_pilot_run >= 10 && n > 90) { void rbg_after_stop(void); rbg_after_stop(); g_pilot_gap = 1; pilot_go(PL_SETTLE); printf("hall pilot: the results are over (poll %lld)\n", (long long)g_seq_polls); fflush(stdout);
+            { void net_hall_op(int op, uint32_t arg, const char *code); net_hall_op(14 /* NET_HALL_BACK */, 0, ""); }      /* (lobby 2.3) back in the hall: the next match waits for everyone */
+            break; }
         if (n > 60 && n % 45 == 0 && !getenv("SSBU_RESULTS_AUTO_TEST")) pilot_press('Z', 8);      /* (test aid: left to results_auto_tick) */
         break;
     case PL_MAIN1: if (n == 20) pilot_press('Z', 8); if (n >= 170) pilot_go(PL_MAIN2); break;      /* Smash */
@@ -379,10 +381,15 @@ static int keyboard_ours(void) {
     static int ours;
     if (mode < 0) mode = (getenv("SSBU_SEQ") || getenv("SSBU_PLAY")) && !getenv("SSBU_SEQ_KEYBOARD") ? 0 : 1;
     if (!mode) return 0;
-    if (checked_at != g_sampling) {                       /* once per poll */
+    static ULONGLONG checked_ms;
+    ULONGLONG now_ms_ = GetTickCount64();
+    /* once per poll, and at least every 50 ms: (2026-12-04, owner: "the controller does not work even after clicking that
+     * game's window") while a hall match is awaited the game polls no pads, and the answer of its last poll (another window
+     * in front) stayed: the hall screen's + could never be pressed */
+    if (checked_at != g_sampling || now_ms_ - checked_ms >= 50) {
         DWORD pid = 0;
         HWND fg = GetForegroundWindow();
-        checked_at = g_sampling;
+        checked_at = g_sampling; checked_ms = now_ms_;
         ours = fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId();
     }
     return ours;

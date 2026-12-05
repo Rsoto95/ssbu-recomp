@@ -153,10 +153,14 @@ void net_arena_kick(const char *name);      /* the host removes a player from it
  * While this player sits at a station a Smash (versus) match waits for the rival and searches the lobby for it by itself
  * (net_session.c rbn_handshake, through net_arena_queued / net_arena_turn). */
 enum { NET_HALL_OUT = 0, NET_HALL_IN, NET_HALL_NONE, NET_HALL_FULL };                 /* status */
-enum { NET_HP_FREE = 0, NET_HP_SEATED, NET_HP_MATCHED, NET_HP_PLAYING };              /* a player's state */
-enum { NET_HALL_LEAVE = 0, NET_HALL_ENTER = 1, NET_HALL_MAKE = 3, NET_HALL_CHALLENGE, NET_HALL_ACCEPT, NET_HALL_DECLINE, NET_HALL_SIT, NET_HALL_STAND, NET_HALL_CANCEL };
+enum { NET_HP_FREE = 0, NET_HP_SEATED, NET_HP_MATCHED, NET_HP_PLAYING, NET_HP_QUEUED /* (lobby 2.2) in a station's line: watches its matches */ };              /* a player's state */
+enum { NET_HALL_LEAVE = 0, NET_HALL_ENTER = 1, NET_HALL_LOOK = 2 /* (2.1) the open halls: net_hall_list */, NET_HALL_MAKE = 3, NET_HALL_CHALLENGE, NET_HALL_ACCEPT, NET_HALL_DECLINE, NET_HALL_SIT, NET_HALL_STAND, NET_HALL_CANCEL,
+       NET_HALL_READY, NET_HALL_NOT_READY /* (2026-12-04, lobby 2.1) + in the hall's screen: the match starts when both players are */,
+       NET_HALL_QUEUE, NET_HALL_UNQUEUE /* (2026-12-04, lobby 2.2) in line at the station `argument` / out of the line */,
+       NET_HALL_BACK /* (2026-12-04, lobby 2.3) this game is back in the hall after its match (its results over): the station's next match waits for everyone */ };
 typedef struct { uint32_t ip; char name[33]; int state, station; } NetHallMember;
-typedef struct { int number, playing; uint32_t p1, p2; int w1, w2; } NetHallStation;
+typedef struct { int number, playing; uint32_t p1, p2; int w1, w2; int nq; uint32_t q[6];
+                 int fl[2]; uint8_t qf[6]; int fl_known, left; } NetHallStation;      /* (2.2) nq, q: its line; (2.3) fl: its players' flags (1 ready, 2 its game at the match start), qf: its line's (2 here to watch) */
 typedef struct {
     int known;                              /* the lobby answered lately (0: not yet, or an older lobby without halls) */
     int asked;                              /* this game asks to be in a hall */
@@ -169,19 +173,45 @@ typedef struct {
     uint32_t to;                            /* whom this player challenges (0 nobody) */
     int nmembers; NetHallMember members[30];
     int nstations; NetHallStation stations[16];
+    int ready_me, ready_opp;                /* (lobby 2.1) this player / the other one of its station ready to start; -1: an older lobby (+ starts at once) */
+    int sp_watch;                           /* (2.2) this player was in line before that match started: it watches it (a match already on: the next one) */
+    int sp_known; uint32_t sp_gid; int sp_seat, sp_station, sp_playing, sp_both, sp_nq;      /* (lobby 2.2) this player's station or line: its match id, the seat (0 / 1 fighters, 2 + place in line, 255 none), playing, both ready, line length */
 } NetHall;
 void net_hall_get(NetHall *out);            /* never blocks */
 void net_hall_op(int op, uint32_t arg, const char *code);    /* NET_HALL_*: arg = a player's address or a station number; code for ENTER */
 const char *net_hall_name(const NetHall *h, uint32_t ip);    /* a member's name ("" unknown) */
+/* (2026-12-04, lobby 2.1) every hall is public: net_hall_op(NET_HALL_LOOK) asks the lobby for the open halls of this
+ * build and lobby code (the Custom Room page's "Join a room"); the answer, the fullest first: */
+typedef struct { char code[6]; int members, playing; char owner[33]; } NetHallListEntry;
+typedef struct { int known; unsigned long long age_ms; int n; NetHallListEntry halls[20]; } NetHallList;      /* known 0: no answer yet (an older lobby) */
+void net_hall_list(NetHallList *out);       /* never blocks */
 /* the fighter chosen in the hall's screen (its internal name, as in ui_chara_<name>; "" = the one of the game's own
  * character select): used for this player's side of a hall's match (debug_mode.c hs_apply, net_session.c) */
 void net_hall_pick_set(const char *internal);
 const char *net_hall_pick(void);
+/* (2026-12-04) the stage chosen in the hall's screen (its internal name, as in ui_stage_<name>, one of the legal ones;
+ * "" = none): this player's stage pick for the hall's matches (debug_mode.c hs_apply; the handshake draws one of the two
+ * players' picks), hazards off */
+/* (2026-12-04) the name-tag profile (controls) chosen in the hall's screen for this player's matches: its index in the save,
+ * -1 = none (the game's default controls) */
+void net_hall_ctl_set(int profile, const char *name);
+int net_hall_ctl(void);
+const char *net_hall_ctl_name(void);
+void net_hall_stage_set(const char *internal);
+const char *net_hall_stage(void);
+uint64_t net_hall_stage_id(void);
+uint64_t net_hall_stage_music(uint64_t stage_id);      /* (2026-12-04) a music track of that legal stage, as its Stage screen sets it (0: unknown) */          /* its ui_stage value, 0 = none (not in a hall, halls off, nothing chosen) */
 uint64_t net_hall_chara(void);              /* its ui_chara value, 0 = none (not in a hall, halls off, nothing chosen) */
 /* (2026-11-22) matches started from the hall's screen. net_hall_member: in a hall (halls on). net_hall_get_ready: the port
  * plays the game's screens itself until the game waits for the hall's matches (nnhid.c: the hall's pilot). After a match the
  * two of a station play again only when each has said so (net_hall_ready_set(1): "Rematch"); a new rival needs no word. */
 int net_hall_member(void);
+/* (2026-12-04, lobby 2.2) the match of this player's station or line: 1 = known (gid its id, seat 0 / 1 a fighter, >= 2 in its
+ * line: a spectator; nq the line's length; go: it is being played or both players are ready) */
+int net_hall_watch(uint32_t *gid, int *seat, int *nq, int *go);
+/* (2026-12-04, owner) in line at a station whose match is already on: watch that one now (from its start, faster until the
+ * view catches up) instead of the next one */
+void net_hall_watch_now(void);
 void net_hall_get_ready(void);
 int net_hall_ready(void);
 void net_hall_ready_set(int on);

@@ -718,6 +718,45 @@ static uint8_t *make_glyphmap(Engine *e, uint32_t code, unsigned type) {
     return map;
 }
 
+/* (2026-12-04) the settings menu's game font (menu.cpp, the hall screen): one character of a font the game itself loaded
+ * (its family name starts with `family`, e.g. "nintendoP_RodinNTLG-UB"), drawn at px pixels per em with the same outline
+ * reader and coverage rasteriser as the game's own glyphs (CFF too, which the menu's TrueType reader cannot take).
+ * 1 = *bits (malloc'd w * h alpha, row 0 at the top; NULL for a blank character such as the space), lo_x / top: the
+ * bitmap's left edge and top row in pixels from the pen position and the baseline (y up), *advance in pixels. */
+static FontData *font_by_family(const char *family) {
+    FontData *r = NULL;
+    size_t n = strlen(family);
+    EnterCriticalSection(&g_lock);
+    for (int i = 0; i < g_fontdata_count && !r; i++) if (!strncmp(g_fontdata[i].name, family, n)) r = &g_fontdata[i];
+    LeaveCriticalSection(&g_lock);
+    return r;
+}
+int nnfont_has(const char *family) { return font_by_family(family) != NULL; }
+int nnfont_glyph(const char *family, uint32_t code, float px, uint8_t **bits, int *w, int *h, int *lo_x, int *top, float *advance) {
+    *bits = NULL; *w = *h = *lo_x = *top = 0; *advance = 0;
+    FontData *f = font_by_family(family);
+    if (!f || px <= 0) return 0;
+    uint32_t glyph = map_char(f, code);
+    if (!glyph && code != ' ') return 0;
+    int32_t m[4] = {(int32_t)(px * 65536.0f), 0, 0, (int32_t)(px * 65536.0f)};
+    Path path; Gray g;
+    memset(&path, 0, sizeof path);
+    glyph_path(f, glyph, m, &path);
+    rasterise(&path, &g);
+    free(path.p); free(path.end);
+    *advance = (float)advance_units(f, glyph) * px / (float)f->upem;
+    if (g.bits) { *bits = g.bits; *w = g.w; *h = g.h; *lo_x = g.lo_x; *top = g.hi_y + 1; }
+    return 1;
+}
+/* the font's ascender and descender (hhea), in pixels at px */
+int nnfont_vmetrics(const char *family, float px, float *ascent, float *descent) {
+    FontData *f = font_by_family(family);
+    if (!f) return 0;
+    *ascent = (float)s16(f->hhea + 4) * px / (float)f->upem;
+    *descent = (float)s16(f->hhea + 6) * px / (float)f->upem;
+    return 1;
+}
+
 static int fill_metrics(Engine *e, uint8_t *m) {
     FontData *f = current(e);
     memset(m, 0, METRICS_SIZE);

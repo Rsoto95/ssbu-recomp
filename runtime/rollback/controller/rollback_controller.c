@@ -148,6 +148,7 @@ void input_mark(const char *what);                      /* nnhid.c: the input se
 /* (hs12) matches in one session: 0 = between matches, 1 = an online match runs (its base state made), 2 = a match that was
  * not agreed (handshake failed / given up) runs locally (Final Destination, one stock): no ring, and rbg_pad walks player 1 off the stage */
 static int g_rbg_in_match, g_rbg_rebase; static double g_rbg_quit_t0;
+static int g_rbg_ff, g_rbg_ff_told, g_rbg_ff_done; static long long g_rbg_ff_frames;      /* (2026-12-04) a spectator catching up: hidden passes */
 static long g_rbg_round_last; static int g_rbg_round_checked;      /* the set-up the last fight came from; this fight checked (rbg_step_body) */
 int rbg_in_online_match(void) { return g_rbg_in_match != 0; }
 /* (2026-11-07) menu.cpp's score over an online fight: this game's player (0 / 1) while an agreed rollback match's fight is on
@@ -453,7 +454,11 @@ static void rbg_step_body(Ctx *c) {
     { extern volatile long long g_unwind_trace_frame; g_unwind_trace_frame = i + 1; }      /* (hs15) the frame the next pass simulates, for SSBU_UNWIND_TRACE */
     { static int tr = -1; if (tr < 0) tr = getenv("SSBU_RB_NET_TRACE") ? atoi(getenv("SSBU_RB_NET_TRACE")) : 0;
       if (tr > 0 && i <= tr) LOG("r1: RB NET trace: safe point after pass %lld, phase %d, left %d, remote pads up to %lld, %.3f ms\n", i, g_ra_phase, g_rgs_left, rbn_confirmed(), now_ms()); }
-    if (g_ra_phase == 2) {                              /* a re-run pass ended: its state is needed only from the newest frame with every pad known on */
+    if (g_ra_phase == 2 && g_rbg_ff) {                  /* (2026-12-04) a spectator's catch-up pass ended (no ring: nothing captured) */
+        g_rgs_next = i + 1; g_rbg_ff_frames++;
+        if (--g_rgs_left > 0) return;
+        g_ra_phase = 0; g_ra_after_quiet = 1; g_rgs_left = 0; g_rbg_ff = 0;
+    } else if (g_ra_phase == 2) {                       /* a re-run pass ended: its state is needed only from the newest frame with every pad known on */
         long long cf = rbn_confirmed(); int want;
         if (g_rbg_recap_first < 0 && i >= cf) g_rbg_recap_first = i;          /* the first re-run frame a later rollback may load */
         g_rbg_t_rerun += now_ms() - g_rbg_t_pass0; g_rbg_n_rerun++;
@@ -476,6 +481,21 @@ static void rbg_step_body(Ctx *c) {
         int m = rbn_take_mismatch();
         if (m > 0 && m <= i) { g_rbg_miss++; if (g_rbg_miss <= 10) LOG("r1: RB NET: wrong guess at frame %d WITHOUT the ring (frame %lld): cannot be rolled back (desync)\n", m, i); }
         else rbg_fallback_try_recover(i, c);              /* after a fallback: rollback comes back once things have been quiet for a while */
+        /* (2026-12-04, owner: "the spectator should fast-forward a lot to catch up") a spectator far behind the fighters (it came
+         * late, or a hitch): the next passes run as re-run passes (nothing shown, as a rollback's), and only every
+         * (k + 1)-th frame is shown: the view runs up to 5 x until it is a few frames behind. Its pads are final (no guesses).
+         * SSBU_RB_SPEC_FF=0: off; =<k>: at most k hidden frames per shown one (default 4). */
+        {   static int ffk = -1; if (ffk < 0) { const char *e = getenv("SSBU_RB_SPEC_FF"), *lw = getenv("SSBU_HALL_LATE_WATCH"); ffk = e && *e ? atoi(e) : lw && lw[0] == '1' ? 4 : 0; }      /* (OFF for now: it desynced, owner 2026-12-04) */
+            int rbn_spectating(void); long long lead = rbn_confirmed() - i;
+            if (ffk > 0 && rbn_spectating() && lead > 30) {
+                int k = (int)(lead - 12); if (k > ffk) k = ffk;
+                if (k > 0) {
+                    if (!g_rbg_ff_told++) LOG("r1: RB NET: spectator: %lld frames behind the fighters at frame %lld: catching up (%d hidden frames per frame shown)\n", lead, i, k);
+                    g_rgs_left = k; g_rgs_next = i + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1;
+                    return;
+                }
+            } else if (g_rbg_ff_told && lead <= 30 && rbn_spectating() && !g_rbg_ff_done) { g_rbg_ff_done = 1; LOG("r1: RB NET: spectator: caught up with the fighters at frame %lld (%lld frames run hidden)\n", i, g_rbg_ff_frames); }
+        }
     } else {                                            /* a real pass ended */
         g_rgs_next = i + 1; g_rbg_real++; g_sw_sp = now_ms();
         if (g_rbg_owe == 1) InterlockedExchange(&g_rbg_owe, 2);      /* the first one after a rollback: its picture was given at its submission, just before this safe point */
@@ -528,6 +548,16 @@ static void rbg_step_body(Ctx *c) {
     int stalled = 0; double ts = 0;
     for (;;) {
         rbn_drain(i);
+        {   int rbn_spec_quit_wanted(void); void rbn_spec_give_up(const char *why);      /* (2026-12-04) a hall spectator that desynced: left at once */
+            if (rbn_spec_quit_wanted()) {
+                void menu_hall_screen_open_now(void);
+                if (stalled) { g_rbg_stall_ms += now_ms() - ts; stalled = 0; }
+                rbn_spec_give_up("this view differs from the fight (desync)");
+                LOG("r1: RB NET: spectator: desync at frame %lld: this view is left at once (player 1 walks off), the hall's screen opens\n", i);
+                menu_hall_screen_open_now();
+                g_rbg_in_match = 2; g_rbg_quit_t0 = now_ms();
+                break;
+            } }
         int m = rbn_take_mismatch();
         if (m > 0 && m <= i) { if (g_rbg_noring) { g_rbg_miss++; if (g_rbg_miss <= 10) LOG("r1: RB NET: wrong guess at frame %d WITHOUT the ring: cannot be rolled back (desync)\n", m); }
                                else { if (stalled) { g_rbg_stall_ms += now_ms() - ts; } if (rbg_rollback(c, i, m)) return; } }
@@ -945,12 +975,15 @@ void rbg_fight_off(void) {
     rbg_fibers_reap();                                  /* (the ring is empty: only running fibers and live objects keep theirs) */
     { char w[48]; snprintf(w, sizeof w, "match %d over", rbn_match_number()); rb_mem_report(w); }
     { char mk[24]; snprintf(mk, sizeof mk, "match%dover", g_rbg_in_match == 1 ? rbn_match_number() : 0); if (g_rbg_in_match == 1) input_mark(mk); else input_mark("localmatchover"); }
-    if (g_rbg_in_match == 1) { void net_hall_match_over(void); net_hall_match_over(); }      /* (2026-11-22) in a hall: back to waiting for the next match by itself (nothing without hall = on) */
+    {   int rbn_spectating(void);                       /* (2026-12-04) a hall spectator's view left early (desync, the fighters gone) goes back to waiting too */
+        (void)rbn_spectating;                           /* (any match of a hall member, played or left: back to waiting in the hall) */
+        if (g_rbg_in_match == 1 || g_rbg_in_match == 2) { void net_hall_match_over(void); net_hall_match_over(); } }      /* (2026-11-22) in a hall: back to waiting for the next match by itself (nothing without hall = on) */
     { int rbn_agreed(void); int ag = rbn_agreed(); if (ag) g_rbg_agreed_done = ag; }
     g_rbg_in_match = 0; g_rbg_ff_first = -1; g_rbg_ff_reset = g_session.fight_frame; g_rbg_prepad_told = 0;
     g_rbg_rb = 0; memset(g_rbg_k, 0, sizeof g_rbg_k); g_rbg_rerun = g_rbg_miss = g_rbg_stalls = g_rbg_capfail = g_rbg_capskip = g_rbg_lastlocal = g_rbg_real = g_rbg_gone = g_rbg_realskip = 0;
     g_rbg_stall_ms = g_rbg_load_ms = g_rbg_tick0 = g_rbg_next = g_rbg_last_go = 0;
     g_rbg_disp_debt = 0; g_rbg_disp_n = g_rbg_disp_held = g_rbg_disp_free = g_rbg_disp_lock = 0; g_rbg_slip_waits = 0; InterlockedExchange(&g_rbg_owe, 0);
+    g_rbg_ff = g_rbg_ff_told = g_rbg_ff_done = 0; g_rbg_ff_frames = 0;
     g_rbg_last_k = 0; g_rbg_max_k = 0; g_rbg_short_waits = 0; g_rg_short = 0; g_rg_need = -1; g_rbg_nw = g_rbg_ng = g_rbg_tick_k = 0; g_rbg_rb_unheld = 0; g_rbg_recap_first = 0;
     g_rbg_t_pre = g_rbg_t_load = g_rbg_t_rerun = g_rbg_t_recap = g_rbg_t_pass0 = 0; g_rbg_n_rerun = g_rbg_n_recap = 0;
     g_rbg_wd_before = g_ra_wd_fired;

@@ -28,6 +28,7 @@ int menu_enabled(void) {
 }
 int menu_is_open(void) { return 0; }
 int menu_input_blocked(void) { return 0; }
+int menu_custom_room_open(void) { return 0; }      /* (2026-12-04) no page: the Spirits button stays Spirits (match_start.c) */
 void menu_request_toggle(void) {}
 void menu_notice(const char *text) { (void)text; }      /* (the message is in the log only) */
 void menu_toast(const char *text, int ms) { (void)text; (void)ms; }      /* (the message is in the log only) */
@@ -41,6 +42,8 @@ int menu_wndproc(void *hwnd, unsigned msg, uintptr_t w, intptr_t l) {
 }
 int menu_frame(int width, int height, MenuDraw *out) { (void)width; (void)height; (void)out; return 0; }
 const unsigned char *menu_font_rgba(int *w, int *h) { *w = *h = 0; return NULL; }
+int menu_font_gen(void) { return 0; }
+int menu_image_take(int *id, unsigned char **rgba, int *w, int *h) { (void)id; (void)rgba; (void)w; (void)h; return 0; }
 int menu_shot_wanted(char *path, int n) { (void)path; (void)n; return 0; }
 void menu_shot_done(const char *path, int w, int h, int ok) { (void)path; (void)w; (void)h; (void)ok; }
 void menu_assert_fail(const char *what, const char *file, int line) { (void)what; (void)file; (void)line; }

@@ -27,7 +27,7 @@ void menu_toast(const char *text, int ms);      /* a short note at the bottom th
 int  menu_wndproc(void *hwnd, unsigned msg, uintptr_t w, intptr_t l);
 
 /* render thread (nvn_vk_menu.c) */
-typedef struct { float clip[4]; uint32_t idx_off, vtx_off, count; } MenuCmd;
+typedef struct { float clip[4]; uint32_t idx_off, vtx_off, count, tex; } MenuCmd;      /* tex: 1 = the font atlas, 2.. = menu_image_take's pictures */
 typedef struct {
     const void *vtx; const uint16_t *idx; const MenuCmd *cmd;   /* vertices: 20 bytes each (pos x y, uv u v, colour RGBA8) */
     int nvtx, nidx, ncmd;
@@ -35,6 +35,11 @@ typedef struct {
 } MenuDraw;
 int  menu_frame(int width, int height, MenuDraw *out);      /* 1 = something to draw this frame (out filled, valid until the next call) */
 const unsigned char *menu_font_rgba(int *w, int *h);         /* the font atlas, after the first menu_frame that returned 1 */
+int  menu_font_gen(void);                                    /* (2026-12-04) changes when the atlas was built again (the game's font came): upload again */
+/* (2026-12-04, the hall screen's pictures) a picture to upload: 1 = *id (2..MENU_IMAGE_MAX-1), *rgba (malloc'd, the renderer
+ * free()s it once copied), *w, *h; 0 = nothing waiting. Commands with tex = id draw it once uploaded (the font's until then). */
+#define MENU_IMAGE_MAX 512
+int  menu_image_take(int *id, unsigned char **rgba, int *w, int *h);
 int  menu_shot_wanted(char *path, int n);                    /* SSBU_MENU_TEST: 1 = read the swapchain image back after drawing this frame, into path */
 void menu_shot_done(const char *path, int w, int h, int ok); /* the BMP was written (or not) */
 

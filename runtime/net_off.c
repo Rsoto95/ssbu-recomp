@@ -47,10 +47,20 @@ int net_arena_queued(void) { return 0; }
 void net_hall_get(NetHall *out) { memset(out, 0, sizeof *out); }
 void net_hall_op(int op, uint32_t arg, const char *code) { (void)op; (void)arg; (void)code; }
 const char *net_hall_name(const NetHall *h, uint32_t ip) { (void)h; (void)ip; return ""; }
+void net_hall_list(NetHallList *out) { memset(out, 0, sizeof *out); }
 void net_hall_pick_set(const char *internal) { (void)internal; }
 const char *net_hall_pick(void) { return ""; }
 uint64_t net_hall_chara(void) { return 0; }
+void net_hall_ctl_set(int profile, const char *name) { (void)profile; (void)name; }
+int net_hall_ctl(void) { return -1; }
+const char *net_hall_ctl_name(void) { return ""; }
+void net_hall_stage_set(const char *internal) { (void)internal; }
+const char *net_hall_stage(void) { return ""; }
+uint64_t net_hall_stage_id(void) { return 0; }
+uint64_t net_hall_stage_music(uint64_t stage_id) { (void)stage_id; return 0; }
 int net_hall_member(void) { return 0; }
+int net_hall_watch(uint32_t *gid, int *seat, int *nq, int *go) { (void)gid; (void)seat; (void)nq; (void)go; return 0; }
+void net_hall_watch_now(void) { }
 void net_hall_get_ready(void) { }
 int net_hall_ready(void) { return 1; }
 void net_hall_ready_set(int on) { (void)on; }

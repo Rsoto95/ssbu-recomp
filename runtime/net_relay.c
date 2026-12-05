@@ -2287,6 +2287,7 @@ void net_arena_kick(const char *name) {
  * when it arrives twice. An older lobby never answers: `known` stays 0 and F1 says so. */
 #define T_HALL 41
 #define T_HALL_STATE 42
+#define T_HALL_LIST 45                                  /* (2026-12-04, lobby 2.1) the open halls: n u8 + n x {code[5], members u8, playing u8, name length u8, name} */
 static SRWLOCK g_hall_lock = SRWLOCK_INIT;
 static NetHall g_hall;                                  /* (g_hall_lock) the lobby's last HALL_STATE */
 static char g_hall_want[6];                             /* (g_hall_lock) the hall this game is in or asks for ("" = the one it makes) */
@@ -2313,18 +2314,107 @@ void net_hall_pick_set(const char *internal) {
     InterlockedExchange64(&g_hall_pick_chara, (LONG64)v);
     say("hall: fighter for this player's matches: %s", internal && internal[0] ? internal : "(the one of the game's character select)");
 }
+static volatile LONG g_hall_ctl = -1;                   /* (2026-12-04) the name-tag profile chosen in the hall's screen (-1 none) */
+static char g_hall_ctl_name[32];                        /* (g_hall_lock) its name */
+void net_hall_ctl_set(int profile, const char *name) {
+    AcquireSRWLockExclusive(&g_hall_lock); snprintf(g_hall_ctl_name, sizeof g_hall_ctl_name, "%s", profile >= 0 && name ? name : ""); ReleaseSRWLockExclusive(&g_hall_lock);
+    InterlockedExchange(&g_hall_ctl, profile);
+    say("hall: controls for this player's matches: %s", profile >= 0 && name ? name : "the default ones");
+}
+int net_hall_ctl(void) { return (int)g_hall_ctl; }
+const char *net_hall_ctl_name(void) { static char out[32]; AcquireSRWLockShared(&g_hall_lock); memcpy(out, g_hall_ctl_name, sizeof out); ReleaseSRWLockShared(&g_hall_lock); return out; }
+static char g_hall_stage[24];                           /* (g_hall_lock, 2026-12-04) the stage chosen in the hall's screen ("" none) */
+static volatile LONG64 g_hall_stage_v;
+/* the legal stages (menu.cpp k_hall_stages has the same, with their names): "random" takes one of these for every match */
+static const char *const k_legal_stages[] = {"battle_field", "end", "animal_village", "battle_field_s", "poke_stadium2", "poke_kalos", "animal_city", "trail_castle"};
+/* (2026-12-04) the values the game's Stage screen writes for them (stage choice + 0 and + 0x10, from the handshake lines of
+ * matches played through that screen, 13.0.5): the stage id with its table index in bits 40..55, and tracks of its music
+ * (0xd9 ui_bgm ids, also with their index). Without a track (d9ffff0000000000, what the jump left) the fight has no music. */
+static const struct { const char *name; uint64_t id; uint64_t bgm[5]; } k_stage_music[] = {
+    {"battle_field",   0x690004154b5c4392ull, {0xd900ab1c531575ffull, 0xd901ad1b3b7156ffull, 0xd9036c1fa56fb34cull, 0xd9041f1c3fc64096ull, 0xd904851f6cd5bd2aull}},
+    {"end",            0x6900060c40bf5050ull, {0xd90001163820810full}},
+    {"animal_village", 0x69002f17d35a2eabull, {0xd9022e14c2fcf718ull}},
+    {"battle_field_s", 0x690088171954c00cull, {0xd9001a15d83f9d6full}},
+    {"poke_stadium2",  0x69002b16c133cba8ull, {0xd9018a1a34ea7616ull, 0xd9019024df53a09dull, 0xd9019d1c94daf36eull, 0xd9019f1c76867addull}},
+    {"poke_kalos",     0x6900521397e2df75ull, {0xd901911cf444ca38ull}},
+    {"animal_city",    0x690058144e6d100cull, {0xd9022918c48d1ea9ull}},
+    {"trail_castle",   0x690087159ba9e93eull, {0xd904ce1c238d97dfull, 0xd904d81ef602289cull}},
+};
+/* (owner 2026-12-04: "the music should be random from all the game's music") any song of the game, whatever the stage */
+static const uint64_t k_all_bgm[] = {
+#include "hall_bgm.inc"
+};
+uint64_t net_hall_stage_music(uint64_t id) {             /* a random song (0 = not a hall stage: left as it is) */
+    int legal = 0;
+    for (size_t i = 0; i < sizeof k_stage_music / sizeof k_stage_music[0]; i++) if ((k_stage_music[i].id & 0xff000000ffffffffull) == (id & 0xff000000ffffffffull)) legal = 1;
+    if (!legal) return 0;
+    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+    uint64_t x = (uint64_t)t.QuadPart * 0x9e3779b97f4a7c15ull; x ^= x >> 29;
+    return k_all_bgm[x % (sizeof k_all_bgm / sizeof k_all_bgm[0])];
+}
+static uint64_t stage_value(const char *name) {         /* "ui_stage_<name>": crc32 | length << 32, in a 0x69 id (as the fighter's) */
+    for (size_t i = 0; i < sizeof k_stage_music / sizeof k_stage_music[0]; i++) if (!strcmp(k_stage_music[i].name, name)) return k_stage_music[i].id;      /* (with the table index, as the Stage screen) */
+    char nm[48];
+    snprintf(nm, sizeof nm, "ui_stage_%s", name);
+    uint32_t crc = 0xffffffffu; size_t n = strlen(nm);
+    for (size_t i = 0; i < n; i++) { crc ^= (uint8_t)nm[i]; for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1))); }
+    return 0x6900000000000000ull | ((uint64_t)n << 32) | (uint32_t)~crc;
+}
+void net_hall_stage_set(const char *internal) {
+    uint64_t v = 0;
+    AcquireSRWLockExclusive(&g_hall_lock);
+    snprintf(g_hall_stage, sizeof g_hall_stage, "%s", internal ? internal : "");
+    if (!strcmp(g_hall_stage, "random")) v = 1;         /* (2026-12-04) one of the legal ones, drawn for each match (net_hall_stage_id) */
+    else if (g_hall_stage[0]) v = stage_value(g_hall_stage);
+    ReleaseSRWLockExclusive(&g_hall_lock);
+    InterlockedExchange64(&g_hall_stage_v, (LONG64)v);
+    say("hall: stage for this player's matches: %s", internal && internal[0] ? internal : "(none)");
+}
+const char *net_hall_stage(void) { static char out[24]; AcquireSRWLockShared(&g_hall_lock); memcpy(out, g_hall_stage, sizeof out); ReleaseSRWLockShared(&g_hall_lock); return out; }
 const char *net_hall_pick(void) { static char out[24]; AcquireSRWLockShared(&g_hall_lock); memcpy(out, g_hall_pick, sizeof out); ReleaseSRWLockShared(&g_hall_lock); return out; }
 static int hall_seat(void);
 static volatile LONG g_hall_ready = 1, g_hall_parked, g_hall_by_pilot;      /* (2026-11-22) rematch said; the game has waited for a hall match; the pilot took it there */
 static volatile LONG g_hall_played;                     /* the rival of the station's last match (its address): the same one again needs the word, another does not */
+static volatile LONG g_hall_playing_opp;                /* (2026-12-04) the rival while the station plays (the lobby may seat the next one before the game's match is over) */
 static volatile LONG64 g_hall_own_chara;                /* the fighter of the game's own character select when the player went there himself */
 static int hall_raw(void);
+uint64_t net_hall_stage_id(void) {
+    uint64_t v = hall_raw() ? (uint64_t)g_hall_stage_v : 0;
+    if (v == 1) {                                       /* Random: this game's pick for this match (the handshake then draws one of the two players' picks) */
+        const char *nm = k_legal_stages[(GetTickCount64() ^ (uint64_t)rand() * 2654435761u) % (sizeof k_legal_stages / sizeof k_legal_stages[0])];
+        say("hall: random stage for this match: %s", nm);
+        v = stage_value(nm);
+    }
+    return v;
+}
 uint64_t net_hall_chara(void) {                         /* the hall's screen's fighter; with none, and the pilot at the select screen, the player's own last one */
     if (!hall_raw()) return 0;
     uint64_t v = (uint64_t)g_hall_pick_chara;
     return v ? v : g_hall_by_pilot ? (uint64_t)g_hall_own_chara : 0;
 }
 int net_hall_member(void) { return hall_raw() > 0; }
+/* (2026-12-04) the name of player idx (0 / 1) of this player's station (or the one whose line it is in): its seats' order is
+ * the match's (player 1 = the station's first player); "" unknown */
+int net_hall_fighter_name(int idx, char out[33]) {
+    out[0] = 0;
+    if (!hall_raw() || idx < 0 || idx > 1) return 0;
+    AcquireSRWLockShared(&g_hall_lock);
+    int sn = g_hall.station ? g_hall.station : g_hall.sp_known ? g_hall.sp_station : 0;
+    for (int i = 0; sn && i < g_hall.nstations; i++) if (g_hall.stations[i].number == sn) {
+        uint32_t ip = idx ? g_hall.stations[i].p2 : g_hall.stations[i].p1;
+        snprintf(out, 33, "%s", net_hall_name(&g_hall, ip));
+    }
+    ReleaseSRWLockShared(&g_hall_lock);
+    return out[0] != 0;
+}
+int net_hall_watch(uint32_t *gid, int *seat, int *nq, int *go) {
+    if (!hall_raw()) return 0;
+    AcquireSRWLockShared(&g_hall_lock);
+    int k = g_hall.sp_known && g_hall.sp_seat != 255;
+    if (k) { *gid = g_hall.sp_gid; *seat = g_hall.sp_seat; *nq = g_hall.sp_nq; *go = g_hall.sp_seat < 2 ? (g_hall.sp_playing || g_hall.sp_both) : g_hall.sp_watch; }
+    ReleaseSRWLockShared(&g_hall_lock);
+    return k;
+}
 static int hall_word(void) {                            /* 1 = the station's next match may start as far as this player goes */
     if (g_hall_ready) return 1;
     AcquireSRWLockShared(&g_hall_lock); uint32_t opp = g_hall.opp; ReleaseSRWLockShared(&g_hall_lock);
@@ -2340,13 +2430,39 @@ void net_hall_parked(uint64_t chara, int by_pilot) {
 }
 
 void net_hall_match_over(void) {                        /* a rollback match ended: in a hall the game goes back to waiting by itself */
+    {   int rbn_spectating(void); int r = hall_raw();
+        AcquireSRWLockShared(&g_hall_lock); int queued = g_hall.state == NET_HP_QUEUED; ReleaseSRWLockShared(&g_hall_lock);
+        if (rbn_spectating() && r == 2) {                /* (2026-12-04, owner: froze after the 2nd match) watched from the line, and seated at the station meanwhile:
+                                                          * its first match there (no rematch word asked; the rival of an older match is not this one's) */
+            InterlockedExchange(&g_hall_played, 0); InterlockedExchange(&g_hall_playing_opp, 0);
+            int match_start_again(void);
+            if (match_start_again()) say("hall: the watched match is over: this player sits at the station now: its match next");
+            nnhid_pilot(1);
+            return;
+        }
+        if (r == 1 && (rbn_spectating() || queued)) {    /* (lobby 2.2) a match watched (or not) from a station's line: back to waiting for its next one */
+            int match_start_again(void);
+            if (match_start_again()) say("hall: the watched match is over: waiting in line for the next one");
+            nnhid_pilot(1);
+            return;
+        }
+        if (r == 1) {                                    /* (2.2) the loser went to the back of the line: it waits (and watches) there */
+            AcquireSRWLockShared(&g_hall_lock); int q = g_hall.state == NET_HP_QUEUED; ReleaseSRWLockShared(&g_hall_lock);
+            if (q) { int match_start_again(void); if (match_start_again()) say("hall: lost: to the back of the line, watching the next match"); nnhid_pilot(1); return; }
+        } }
     if (hall_raw() != 2) return;                        /* (only a hall station's match) */
-    AcquireSRWLockShared(&g_hall_lock); InterlockedExchange(&g_hall_played, (LONG)g_hall.opp); ReleaseSRWLockShared(&g_hall_lock);
+    {   LONG po = g_hall_playing_opp;                   /* (2026-12-04, owner: the winner froze after the line's rotation: the new rival was taken for the last one, a rematch word waited for) */
+        AcquireSRWLockShared(&g_hall_lock); InterlockedExchange(&g_hall_played, po ? po : (LONG)g_hall.opp); ReleaseSRWLockShared(&g_hall_lock);
+        InterlockedExchange(&g_hall_playing_opp, 0); }
     net_hall_ready_set(0);
-    nnhid_pilot(1);
+    {   int match_start_again(void);                    /* match_start.c: after the results, straight to the next fight's handshake (no Stage / Character screens) */
+        if (match_start_again()) say("hall: the next match skips the Stage and Character screens"); }
+    nnhid_pilot(1);                                     /* (A through the results; it stops by itself when the game waits in the handshake) */
 }
 void net_hall_get_ready(void) {                         /* the hall's screen: the game is not waiting for the hall's matches */
     if (!hall_raw() || rbn_hs_waiting() || nnhid_pilot_on()) return;
+    {   int match_start_now(void);                      /* (2026-12-04) match_start.c: on the main menu the game is asked for Smash's fight directly, no menus walked */
+        if (match_start_now()) { say("hall: the game goes from the main menu straight to the match (no menus walked)"); return; } }
     say("hall: getting the game ready by itself (%s)", g_hall_parked ? "from the select screens" : "from the main menu");
     nnhid_pilot(g_hall_parked ? 3 : 2);
 }
@@ -2374,6 +2490,26 @@ static int hall_raw(void) {
     return !in ? 0 : s == NET_HP_MATCHED || s == NET_HP_PLAYING ? 2 : 1;
 }
 static int hall_seat(void) { int r = hall_raw(); return r == 2 && !hall_word() ? 1 : r; }      /* (2026-11-22) after a match: the rematch only once this player said so */
+static NetHallList g_hall_list;                         /* (g_hall_lock) the lobby's last HALL_LIST */
+static volatile LONG64 g_hall_list_rx;
+void net_hall_list(NetHallList *o) {
+    AcquireSRWLockShared(&g_hall_lock); *o = g_hall_list; ReleaseSRWLockShared(&g_hall_lock);
+    o->age_ms = o->known ? ms_now() - (uint64_t)g_hall_list_rx : 0;
+}
+static void hall_list(const uint8_t *p, int n) {        /* (client thread) a HALL_LIST body */
+    NetHallList l; memset(&l, 0, sizeof l);
+    l.known = 1;
+    int o = 1, k = n >= 1 ? p[0] : 0;
+    for (int i = 0; i < k && o + 8 <= n && l.n < 20; i++) {
+        NetHallListEntry *e = &l.halls[l.n++];
+        int len = p[o + 7]; if (o + 8 + len > n) { l.n--; break; }
+        memcpy(e->code, p + o, 5); e->code[5] = 0; e->members = p[o + 5]; e->playing = p[o + 6];
+        memcpy(e->owner, p + o + 8, len > 32 ? 32 : len); e->owner[len > 32 ? 32 : len] = 0;
+        o += 8 + len;
+    }
+    AcquireSRWLockExclusive(&g_hall_lock); g_hall_list = l; ReleaseSRWLockExclusive(&g_hall_lock);
+    InterlockedExchange64(&g_hall_list_rx, (LONG64)ms_now());
+}
 void net_hall_op(int op, uint32_t arg, const char *code) {
     if (!net_online() || (!gfx_hall() && op != NET_HALL_LEAVE)) return;
     if (op == NET_HALL_ENTER || op == NET_HALL_MAKE) {
@@ -2403,17 +2539,25 @@ static void hall_send(int op, uint32_t arg) {           /* (client thread) */
     AcquireSRWLockShared(&g_hall_lock); memcpy(p + 17, g_hall_want, 5); ReleaseSRWLockShared(&g_hall_lock);
     tx(p, sizeof p, &g_lobby);
 }
-/* TEST ONLY: SSBU_HALL_TEST=make | <code> (this game makes a hall / enters that one as soon as it is in the lobby),
+/* TEST ONLY: SSBU_HALL_TEST=make | <code> | list (this game makes a hall / enters that one / (2026-12-04) the first one of the
+ * lobby's list of open halls, as soon as it is in the lobby), SSBU_HALL_TEST_READY=<s> (its station full, it gets ready
+ * s seconds later, as + on the hall's screen),
  * SSBU_HALL_TEST_SIT=<station> (it sits there 2 s after it is in), SSBU_HALL_TEST_REMATCH=<s> (it says "rematch" s seconds
  * after a match). Nothing without the variables. */
 static void hall_test(uint64_t t) {
-    static int init, step; static const char *e, *sit, *re; static uint64_t at, unready;
-    if (!init) { init = 1; e = getenv("SSBU_HALL_TEST"); sit = getenv("SSBU_HALL_TEST_SIT"); re = getenv("SSBU_HALL_TEST_REMATCH"); }
+    static int init, step, readied; static const char *e, *sit, *re, *rd; static uint64_t at, unready, looked, matched;
+    if (!init) { init = 1; e = getenv("SSBU_HALL_TEST"); sit = getenv("SSBU_HALL_TEST_SIT"); re = getenv("SSBU_HALL_TEST_REMATCH"); rd = getenv("SSBU_HALL_TEST_READY"); }
     if (!e || !e[0] || !gfx_hall()) return;
     AcquireSRWLockShared(&g_hall_lock); int in = g_hall.known && g_hall.status == NET_HALL_IN, st = g_hall.state; ReleaseSRWLockShared(&g_hall_lock);
-    if (step == 0) { step = 1; if (getenv("SSBU_HALL_TEST_PICK")) net_hall_pick_set(getenv("SSBU_HALL_TEST_PICK")); if (!strcmp(e, "make")) net_hall_op(NET_HALL_MAKE, 0, ""); else net_hall_op(NET_HALL_ENTER, 0, e); }
+    if (step == 0 && !strcmp(e, "list")) {           /* (the list first: the first open hall) */
+        NetHallList l; net_hall_list(&l);
+        if (l.known && l.n > 0) { say("hall test: entering %s (%s's) from the list", l.halls[0].code, l.halls[0].owner); if (getenv("SSBU_HALL_TEST_PICK")) net_hall_pick_set(getenv("SSBU_HALL_TEST_PICK")); if (getenv("SSBU_HALL_TEST_STAGE")) net_hall_stage_set(getenv("SSBU_HALL_TEST_STAGE")); net_hall_op(NET_HALL_ENTER, 0, l.halls[0].code); step = 1; }
+        else if (t - looked > 1500) { looked = t; net_hall_op(NET_HALL_LOOK, 0, ""); }
+    }
+    else if (step == 0) { step = 1; if (getenv("SSBU_HALL_TEST_PICK")) net_hall_pick_set(getenv("SSBU_HALL_TEST_PICK")); if (getenv("SSBU_HALL_TEST_STAGE")) net_hall_stage_set(getenv("SSBU_HALL_TEST_STAGE")); if (!strcmp(e, "make")) net_hall_op(NET_HALL_MAKE, 0, ""); else net_hall_op(NET_HALL_ENTER, 0, e); }
     else if (step == 1 && in) { step = 2; at = t; }
     else if (step == 2 && t - at > 2000) { step = 3; if (sit && st == NET_HP_FREE) net_hall_op(NET_HALL_SIT, (uint32_t)atoi(sit), ""); }
+    if (rd && !readied && in && st == NET_HP_MATCHED) { if (!matched) matched = t; else if (t - matched > (uint64_t)(atof(rd) * 1000.0)) { readied = 1; say("hall test: ready (+)"); net_hall_op(NET_HALL_READY, 0, ""); } }
     if (re && in && st == NET_HP_MATCHED && !hall_word()) { if (!unready) unready = t; else if (t - unready > (uint64_t)(atof(re) * 1000.0)) { unready = 0; net_hall_ready_set(1); } } else unready = 0;
 }
 static void hall_tick(uint64_t t) {                     /* (client thread, joined) */
@@ -2430,6 +2574,9 @@ static void hall_tick(uint64_t t) {                     /* (client thread, joine
     g_hall_tx = t;
 }
 static void hall_name(char *out, const uint8_t *p) { memcpy(out, p, NAME_LEN); out[NAME_LEN] = 0; }
+uint32_t g_hall_ok_gid;                                  /* (2.2) the hall match this player may watch (in line before it started, or asked to) */
+volatile LONG g_hall_watch_now;                          /* (2.2) the player asked to watch the match already on (the next state takes it) */
+void net_hall_watch_now(void) { InterlockedExchange(&g_hall_watch_now, 1); say("hall: watch the match already on (asked)"); }
 static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HALL_STATE body */
     if (n < 91 || !gfx_hall()) return;
     NetHall h, old;
@@ -2448,6 +2595,43 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
             NetHallStation *s = &h.stations[h.nstations++];
             s->number = p[o]; s->playing = p[o + 1]; s->p1 = g32(p + o + 2); s->p2 = g32(p + o + 6); s->w1 = g16(p + o + 10); s->w2 = g16(p + o + 12);
         } }
+    h.ready_me = h.ready_opp = -1;
+    if (o + 4 <= n && p[o] == 'R' && p[o + 1] == 'D') { h.ready_me = p[o + 2]; h.ready_opp = p[o + 3]; o += 4; }      /* (lobby 2.1) */
+    if (o + 11 <= n && p[o] == 'S' && p[o + 1] == 'P') {      /* (lobby 2.2) this player's station or line */
+        h.sp_known = 1; h.sp_gid = g32(p + o + 2); h.sp_seat = p[o + 6]; h.sp_station = p[o + 7]; h.sp_playing = p[o + 8]; h.sp_both = p[o + 9]; h.sp_nq = p[o + 10];
+        o += 11;
+    }
+    {   /* (2026-12-04, owner: a spectator who got in line during a match waited for it, then got a fight with CPUs) only a
+         * match that starts while this player is already in line is watched (the fighters send its start once, at its
+         * start, as in a Battle Arena): the id of the next match is noted while it is not on yet */
+        extern uint32_t g_hall_ok_gid; extern volatile LONG g_hall_watch_now;
+        uint32_t ok_gid = g_hall_ok_gid;
+        if (h.sp_known && h.sp_seat >= 2 && h.sp_seat != 255 && !h.sp_playing) ok_gid = h.sp_gid;      /* (2026-12-04: "both ready" too: since lobby 2.2+ the winner and the one from the line are ready at once, and the loser, put in line at that moment, missed the match) */
+        if (g_hall_watch_now && h.sp_known && h.sp_seat >= 2 && h.sp_seat != 255) {      /* (the player chose to watch the match already on) */
+            if (h.sp_playing || h.sp_both) { ok_gid = h.sp_gid; say("hall %s: the match on at station %d is watched from its start (the view catches up)", h.code, h.sp_station); }
+            InterlockedExchange(&g_hall_watch_now, 0);
+        }
+        g_hall_ok_gid = ok_gid;
+        h.sp_watch = h.sp_known && h.sp_seat >= 2 && h.sp_seat != 255 && (h.sp_playing || h.sp_both) && h.sp_gid == ok_gid;
+    }
+    if (o + 3 <= n && p[o] == 'Q' && p[o + 1] == 'U') {      /* (lobby 2.2) every station's line */
+        int ls = p[o + 2]; o += 3;
+        for (int i = 0; i < ls && o + 2 <= n; i++) {
+            int sn = p[o], len = p[o + 1]; o += 2;
+            NetHallStation *s = NULL; for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == sn) s = &h.stations[j];
+            for (int k = 0; k < len && o + 4 <= n; k++, o += 4) if (s && s->nq < 6) s->q[s->nq++] = g32(p + o);
+        }
+    }
+    if (o + 3 <= n && p[o] == 'S' && p[o + 1] == 'T') {      /* (lobby 2.3) every station: its players' and its line's flags (the hall screen's animations) */
+        int ns = p[o + 2]; o += 3;
+        for (int i = 0; i < ns && o + 4 <= n; i++) {
+            int sn = p[o], len = p[o + 3];
+            NetHallStation *s = NULL; for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == sn) s = &h.stations[j];
+            if (s) { s->fl_known = 1; s->fl[0] = p[o + 1]; s->fl[1] = p[o + 2]; for (int k = 0; k < len && k < 6 && o + 4 + k < n; k++) s->qf[k] = p[o + 4 + k];
+                     s->left = o + 4 + len < n ? p[o + 4 + len] : 0; }      /* (the seconds left to press +, 0: no countdown) */
+            o += 5 + len;
+        }
+    }
     if (!g_hall_in && h.status == NET_HALL_IN) return;  /* (a state of the hall this game just left) */
     AcquireSRWLockExclusive(&g_hall_lock);
     old = g_hall;
@@ -2487,6 +2671,20 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
         menu_popup("Hall", t);
     } else if (h.state == NET_HP_FREE && was_in && old.state != NET_HP_FREE) say("hall %s: at no station now", h.code);
     else if (h.state == NET_HP_PLAYING && old.state != NET_HP_PLAYING) say("hall %s: station %d: playing against %s", h.code, h.station, h.opp_name);
+    if (h.state == NET_HP_PLAYING && h.opp) InterlockedExchange(&g_hall_playing_opp, (LONG)h.opp);
+    /* (2026-12-04, owner: "a queue as in Battle Arenas; the ones in it watch the match") in a station's line: its match starts
+     * (both ready, or playing): this game goes to the fight too, as a spectator (net_session.c: the handshake watches it) */
+    if (h.sp_watch && !(old.sp_watch && old.sp_gid == h.sp_gid)) {
+        say("hall %s: station %d's match starts: this player (place %d in its line) watches it", h.code, h.sp_station, h.sp_seat - 1);
+        net_hall_get_ready();
+    }
+    if (h.state == NET_HP_QUEUED && old.state != NET_HP_QUEUED) say("hall %s: in line at station %d (place %d)", h.code, h.sp_station, h.sp_seat >= 2 && h.sp_seat != 255 ? h.sp_seat - 1 : 0);
+    /* (2026-12-04, owner: "the first one ready waits for the other") both players of the station ready: both games start the match now */
+    if (h.state == NET_HP_MATCHED && h.ready_me == 1 && h.ready_opp == 1 && (!h.sp_known || h.sp_both)      /* (lobby 2.3: both = and everyone back) */
+        && !(old.state == NET_HP_MATCHED && old.ready_me == 1 && old.ready_opp == 1 && (!old.sp_known || old.sp_both) && old.opp == h.opp)) {
+        say("hall %s: station %d: %s and this player are both ready: the match starts", h.code, h.station, h.opp_name);
+        net_hall_get_ready();
+    }
 }
 
 static void arena_send(int op) {                        /* (client thread) */
@@ -3232,6 +3430,9 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_HALL_STATE:
             if (g_joined) hall_state(buf + 4, n - 4);
+            break;
+        case T_HALL_LIST:
+            if (g_joined) hall_list(buf + 4, n - 4);
             break;
         case T_ARENA_STATE:
             if (g_joined) arena_state(buf + 4, n - 4);

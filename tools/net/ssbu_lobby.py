@@ -107,6 +107,23 @@ same from the command line: --account-merge, --merge-machines, --season-new, --r
        (its lobby address), 5 accept the challenge of `argument`, 6 decline it, 7 sit at the station `argument` (0: the
        lowest one with a single player, else a new one), 8 stand up, 9 take the challenge back. A player at a full
        station is paired (MATCH op 2) with the other one of its station only, and nobody else is paired with either.
+       (2.1, 2026-12-04) op 2 (LOOK) from a player in no hall: the lobby answers HALL_LIST, the halls of its build and
+       lobby code (every hall is public: the game's Custom Room page lists them under "Join a room").
+       (2.1) op 10 READY / 11 NOT READY: a seated player is ready to start (the game's + in the hall's screen). HALL_STATE
+       then ends with "RD" + this player ready u8 + the other player of its station ready u8: when both are, both games
+       start the match at once (no game waits alone in the fight's loading). Ready goes back to 0 when the station's
+       match is played, and for a player who stands up or sits elsewhere.
+       (2.2, 2026-12-04, owner: "a queue, as in Battle Arenas, and the ones in it watch the match") op 12 QUEUE: in line at
+       the station `argument` (a full one; at a station with a free seat: sits there). The players in line WATCH its
+       matches (spectators fed by the fighters, as in a Battle Arena: the RB_GROUP of key = the station's match id). After a
+       match with a winner the winner stays, the loser goes to the back of the line and the first in line sits (as player
+       2); a draw changes nothing. A free seat (a player stood up or left) is taken by the first in line. Op 13 UNQUEUE:
+       out of the line. State 4 (HP_QUEUED): in a line. HALL_STATE then ends (after "RD") with "SP" + the match id of this
+       player's station or line u32 (new for every match) + this player's seat u8 (0 / 1 the station's players, 2 + i
+       the i-th in its line, 255 none) + that station u8 + it plays u8 + both its players ready u8 + its line's length u8,
+       and "QU" + count u8 + count x (station u8, length u8, length x address u32): every station's line.
+    45 HALL_LIST    lobby:  n u8 + n x {code[5], members u8, stations playing u8, name length u8, the maker's name
+                    (UTF-8, at most 32 bytes)}: the fullest first, at most HALL_LIST_MOST; full halls are left out.
     40 ROOM_LEFT    nex_server.py on this host (from 127.0.0.1 only): arena gid u32, the player's public address u32: the
                     players at that address whose count is of that arena start again at 0-0 (they left the room: by its
                     menu, a dropped connection, or the arena closed)
@@ -154,7 +171,7 @@ except (ImportError, OSError):
     tournament_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "2.0"
+LOBBY_VERSION = "2.3"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -176,9 +193,14 @@ ROOM_SCORE_FOR = 1200.0                      # s: a player is of a room this lon
 F_STOCKS_FALLS = 4                           # RESULT flag: stocks left = the rule's stocks less the falls (a newer game: its winner is right)
 AR_OUT, AR_WAITING, AR_TURN, AR_PLAYING = range(4)
 HALL, HALL_STATE = 41, 42                    # 1.9 (2026-11-21): a hall, several pairs playing at the same time
-(H_LEAVE, H_STAY, H_LOOK, H_MAKE, H_CHALLENGE, H_ACCEPT, H_DECLINE, H_SIT, H_STAND, H_CANCEL) = range(10)
+HALL_LIST, HALL_LIST_MOST = 45, 20           # 2.1 (2026-12-04): the open halls, for the Custom Room page's "Join a room"
+HALL_LINE_MOST = 6                           # 2.2: players in one station's line (seats 2 .. 7 of its matches)
+HALL_READY_FOR = int(os.environ.get("SSBU_LOBBY_HALL_READY_FOR", "60"))                           # 2.3 (2026-12-04, owner): s a seated player has to press + once everyone is back; then, with a line, to the back of it
+HALL_BACK_FOR = 180                           # 2.3: s after its match started that a game not back yet is taken as back (an older build never says it)
+(H_LEAVE, H_STAY, H_LOOK, H_MAKE, H_CHALLENGE, H_ACCEPT, H_DECLINE, H_SIT, H_STAND, H_CANCEL, H_READY, H_NOT_READY,
+ H_QUEUE, H_UNQUEUE, H_BACK) = range(15)
 HS_OUT, HS_IN, HS_NONE, HS_FULL = range(4)   # HALL_STATE status: not in a hall, in one, no hall with that code, no room (hall / halls full)
-HP_FREE, HP_SEATED, HP_MATCHED, HP_PLAYING = range(4)   # a player in a hall: free, alone at a station, its station is full (go and fight), playing
+HP_FREE, HP_SEATED, HP_MATCHED, HP_PLAYING, HP_QUEUED = range(5)   # a player in a hall: free, alone at a station, its station is full (go and fight), playing
 HALL_CODE = "ABCDEFGHJKLMNPQRSTUVWXY0123456789"
 HALL_MEMBERS, HALL_STATIONS, HALLS_MOST = 30, 16, 64
 HALL_CHALLENGE_FOR, HALL_IDLE_FOR, HALL_PLAY_FOR, HALL_EMPTY_FOR = 30.0, 300.0, 900.0, 600.0
@@ -294,6 +316,9 @@ class Client:
         self.rb_to = 0            # it is fighting while these keep coming (/online.json)
         self.hall = None          # 1.9: the Hall it is in
         self.hall_to = None       # (the Client it challenged, and when)
+        self.hall_ready = False   # 2.1: ready to start its station's match (HALL op 10)
+        self.hall_back = True     # 2.3: its game is back in the hall after its last match (HALL op 14); the station's next match waits for it
+        self.hall_back_at = 0.0
         self.hall_to_at = 0.0
         self.t_seq = None         # 1.7: the last TOURNEY op done (its seq), its outcome, the tournament it looks at
         self.t_err = ""
@@ -311,6 +336,12 @@ class Station:
         self.at = now             # since when it is in its state
         self.last_seed = None
         self.wins = {}            # Client -> matches won at this station against the other one
+        self.queue = []           # 2.2: Clients in line (they watch the matches), the next first
+        self.gid = secrets.randbits(31) | 1     # 2.2: this match's id (the spectators' group key): new after every match
+        self.ready_since = None   # 2.3: since when its next match waits only for the players' + (everyone back), its line not empty
+
+    def new_match(self):
+        self.gid = secrets.randbits(31) | 1
 
     def full(self):
         return len(self.players) == 2
@@ -325,6 +356,7 @@ class Hall:
         self.version = 0
         self.empty_since = None
         self.made = now
+        self.owner = ""           # 2.1: the name of the player who made it (HALL_LIST)
 
     def station_of(self, c):
         for st in self.stations.values():
@@ -332,10 +364,17 @@ class Hall:
                 return st
         return None
 
+    def line_of(self, c):
+        """2.2: the station in whose line c waits, or None"""
+        for st in self.stations.values():
+            if c in st.queue:
+                return st
+        return None
+
     def state_of(self, c):
         st = self.station_of(c)
         if st is None:
-            return HP_FREE
+            return HP_QUEUED if self.line_of(c) is not None else HP_FREE
         if not st.full():
             return HP_SEATED
         return HP_PLAYING if st.playing else HP_MATCHED
@@ -1383,7 +1422,10 @@ class Lobby(TourneyMixin):
             key = struct.unpack_from(">Q", p, 12)[0]
             if (key or None) != c.rb_group:
                 self.say("arena group: %s %s" % (c.name, "joins the group of arena %u" % key if key else "leaves its arena group"))
+            joined = (key or None) != c.rb_group
             c.rb_group = key or None
+            if joined and getattr(c, "hall", None) is not None:   # 2.3: a line's spectator came (the hall screens show it)
+                self.hall_changed(c.hall, now)
             if key:
                 c.room_gid, c.room_seen = key, now
             if key and len(p) > 20:
@@ -1944,6 +1986,8 @@ class Lobby(TourneyMixin):
         c.match_key = key                           # (2026-11-02) a Battle Arena's match: paired only with the same key
         c.room_gid, c.room_seen = key, now          # (2026-11-22) the room whose table it is sent (no key: none)
         self.say("match: %s searches an opponent%s (build %s)" % (c.name, " for a rollback match" if op == KIND_ROLLBACK else "", c.part[0].decode("ascii", "replace")))
+        if getattr(c, "hall", None) is not None:   # 2.3: the hall screens show it ("loading")
+            self.hall_changed(c.hall, now)
         waiting = [x for x in self.by_at.values() if x is not c and x.part == c.part and x.search_since is not None and x.match is None and x.kind == op
                    and getattr(x, "match_key", 0) == key]   # (a key: the game's own Online menu, one Battle Arena: its two players only)
         # (2026-11-05) a Battle Arena's search (a key) is paired by its key alone: the lobby's own room queue (F1, 1.6) must
@@ -1961,9 +2005,11 @@ class Lobby(TourneyMixin):
             waiting = [x for x in waiting if x is tp[0]] if tp[0] is not None else []
             pair = [tp[0], c] if tp[1] == 1 else [c, tp[0]]
         elif hst is not None and hst.full():        # 1.9 hall: the two of a station meet only each other; its first one is player 1
-            waiting = [x for x in waiting if x in hst.players]
+            waiting = [x for x in waiting if x in hst.players] if self.hall_gate(hst) and all(x.hall_ready for x in hst.players) else []      # 2.3: once everyone is back and both pressed + (hall_try_pair then)
             pair = list(hst.players)
         elif hst is not None:                       # (alone at a station: it waits for a rival to sit down, not for a search)
+            waiting = []
+        elif c.hall is not None and not key and c.hall.line_of(c) is not None:      # (2.2: in a station's line: it watches, never paired)
             waiting = []
         elif pair and c in pair:                      # 1.6 arena: a player taking its turn meets only its opponent of the turn
             waiting = [x for x in waiting if x is (pair[1] if c is pair[0] else pair[0])]
@@ -2073,6 +2119,30 @@ class Lobby(TourneyMixin):
             p2 = s_.players[1] if len(s_.players) > 1 else None
             out += bytes((s_.n, 1 if s_.playing else 0)) + struct.pack(">IIHH", p1.ip if p1 else 0, p2.ip if p2 else 0,
                                                                        min(s_.wins.get(p1, 0), 65535), min(s_.wins.get(p2, 0), 65535))
+        out += b"RD" + bytes((1 if c.hall_ready else 0, 1 if opp is not None and opp.hall_ready else 0))   # 2.1
+        ws = st if st is not None else h.line_of(c)                        # 2.2: its station (or the one it waits for) and the lines
+        if ws is None:
+            out += b"SP" + struct.pack(">IBBBBB", 0, 255, 0, 0, 0, 0)
+        else:
+            seat = ws.players.index(c) if c in ws.players else 2 + ws.queue.index(c)
+            both = 1 if ws.full() and all(x.hall_ready for x in ws.players) and self.hall_gate(ws) else 0
+            out += b"SP" + struct.pack(">IBBBBB", ws.gid, seat, ws.n, 1 if ws.playing else 0, both, len(ws.queue))
+        lines = [s_ for s_ in rows if s_.queue]
+        out += b"QU" + bytes((len(lines),)) + b"".join(bytes((s_.n, len(s_.queue))) + b"".join(struct.pack(">I", x.ip) for x in s_.queue) for s_ in lines)
+        # 2.3 (2026-12-04, the hall screen's animations): every station: number u8, its players' flags u8 each (bit 0 ready,
+        # bit 1 its game is at its match's start: searching / in the match group, bit 2 not back from its last match), its line's
+        # flags u8 each (bit 1: at the start, bit 2: not back), then the seconds left to press + u8 (0: no countdown)
+        def fl(x, s_):
+            # (2026-12-04, owner: "LOADING stays on after they came back") a game waits for its match by itself after the
+            # results: that is not loading yet; loading = it pressed +, everyone is back, and its game is on the way (or paired)
+            going = x.match is not None or (s_.gid and x.rb_group == s_.gid) or (x.search_since is not None and x.hall_ready and self.hall_gate(s_)
+                                                                                and all(y.hall_ready for y in s_.players))
+            return (1 if x.hall_ready else 0) | (2 if going and x.hall_back else 0) | (0 if x.hall_back else 4)
+        out += b"ST" + bytes((len(rows),))
+        for s_ in rows:
+            pl = (s_.players + [None, None])[:2]
+            left = 0 if s_.ready_since is None else max(1, min(254, int(HALL_READY_FOR - (now - s_.ready_since) + 0.999)))
+            out += bytes((s_.n,) + tuple(fl(x, s_) if x is not None else 0 for x in pl) + (len(s_.queue),) + tuple((2 if (s_.gid and x.rb_group == s_.gid) else 0) | (0 if x.hall_back else 4) for x in s_.queue) + (left,))
         self.send(out, c.at)
 
     def hall_changed(self, h, now):
@@ -2086,11 +2156,32 @@ class Lobby(TourneyMixin):
         if st is None:
             return False
         st.players.remove(c)
+        c.hall_ready = False
         st.playing, st.at, st.wins, st.last_seed = False, time.monotonic(), {}, None
+        st.new_match()
+        self.say("hall %s: %s left station %d (%s)" % (h.code, c.name, st.n, why))
+        self.hall_line_in(h, st, time.monotonic())
         if not st.players:
             del h.stations[st.n]
-        self.say("hall %s: %s left station %d (%s)" % (h.code, c.name, st.n, why))
         return True
+
+    def hall_unqueue(self, h, c, why):
+        """2.2: c out of the line it is in (no message sent). True: it was in one."""
+        st = h.line_of(c)
+        if st is None:
+            return False
+        st.queue.remove(c)
+        self.say("hall %s: %s out of the line of station %d (%s)" % (h.code, c.name, st.n, why))
+        return True
+
+    def hall_line_in(self, h, st, now):
+        """2.2: the first ones in line take the free seats of st"""
+        while not st.full() and st.queue:
+            x = st.queue.pop(0)
+            st.players.append(x)
+            x.hall_ready, x.hall_to = False, None   # (2.3, owner: everyone presses + for the next match, within HALL_READY_FOR s)
+            st.playing, st.at, st.wins, st.last_seed = False, now, {}, None
+            self.say("hall %s: %s, first in line, sits at station %d" % (h.code, x.name, st.n))
 
     def hall_sit(self, h, c, n, now):
         """c at station n (0: the lowest one with a single player, else the lowest number free). False: no seat."""
@@ -2102,11 +2193,13 @@ class Lobby(TourneyMixin):
         st = h.stations.get(n)
         if st is not None and (c in st.players or st.full()):
             return c in st.players
+        self.hall_unqueue(h, c, "sat down")
         self.hall_stand(h, c, "to another station")
         st = h.stations.get(n)
         if st is None:
             st = h.stations[n] = Station(n, now)
         st.players.append(c)
+        c.hall_ready = False
         st.playing, st.at, st.wins, st.last_seed = False, now, {}, None
         self.say("hall %s: %s sits at station %d%s" % (h.code, c.name, n, (" against %s" % st.players[0].name) if st.full() else ""))
         return True
@@ -2116,6 +2209,7 @@ class Lobby(TourneyMixin):
         if h is None:
             return
         now = time.monotonic() if now is None else now
+        self.hall_unqueue(h, c, why)
         self.hall_stand(h, c, why)
         for x in h.members:
             if x.hall_to is c:
@@ -2129,9 +2223,22 @@ class Lobby(TourneyMixin):
         self.hall_changed(h, now)
         self.hall_send(c, now)
 
+    def hall_list_send(self, c):
+        """2.1: HALL_LIST to c: the open halls of its build and lobby code, the fullest first"""
+        hs = sorted((h for k, h in self.halls.items() if k[0] == c.part and 0 < len(h.members) < HALL_MEMBERS),
+                    key=lambda h: (-len(h.members), h.made))[:HALL_LIST_MOST]
+        out = hdr(HALL_LIST) + bytes((len(hs),))
+        for h in hs:
+            name = h.owner.encode("utf-8", "replace")[:32]
+            playing = sum(1 for st in h.stations.values() if st.playing)
+            out += h.code.encode("ascii")[:5].ljust(5, b"\0") + bytes((len(h.members), playing, len(name))) + name
+        self.send(out, c.at)
+
     def on_hall(self, c, op, arg, code, now):
         """HALL from a game (see the top of this file)."""
         h = c.hall
+        if op == H_LOOK and h is None:
+            return self.hall_list_send(c)
         if op == H_LEAVE:
             return self.hall_leave(c, "left the hall", now) if h is not None else self.hall_send(c, now)
         if op == H_MAKE and h is None:
@@ -2142,6 +2249,7 @@ class Lobby(TourneyMixin):
                 if (c.part, code) not in self.halls:
                     break
             h = self.halls[(c.part, code)] = Hall(code, c.part, now)
+            h.owner = c.name
             self.say("hall %s made by %s" % (code, c.name))
         if op in (H_STAY, H_MAKE) and c.hall is None:
             if op == H_STAY:
@@ -2164,13 +2272,13 @@ class Lobby(TourneyMixin):
         if o is not None and (o is c or o.hall is not h):
             o = None
         changed = False
-        if op == H_CHALLENGE and o is not None and h.state_of(c) in (HP_FREE, HP_SEATED) and h.state_of(o) in (HP_FREE, HP_SEATED):
+        if op == H_CHALLENGE and o is not None and h.state_of(c) in (HP_FREE, HP_SEATED, HP_QUEUED) and h.state_of(o) in (HP_FREE, HP_SEATED, HP_QUEUED):
             if o.hall_to is c:                      # (each challenged the other: that is a yes)
                 op = H_ACCEPT
             elif c.hall_to is not o:
                 c.hall_to, c.hall_to_at, changed = o, now, True
                 self.say("hall %s: %s challenges %s" % (h.code, c.name, o.name))
-        if op == H_ACCEPT and o is not None and o.hall_to is c and h.state_of(c) in (HP_FREE, HP_SEATED) and h.state_of(o) in (HP_FREE, HP_SEATED):
+        if op == H_ACCEPT and o is not None and o.hall_to is c and h.state_of(c) in (HP_FREE, HP_SEATED, HP_QUEUED) and h.state_of(o) in (HP_FREE, HP_SEATED, HP_QUEUED):
             n = next((i for i in range(1, HALL_STATIONS + 1) if i not in h.stations or
                       (len(h.stations[i].players) == 1 and h.stations[i].players[0] in (c, o))), 0)
             if n:
@@ -2198,15 +2306,54 @@ class Lobby(TourneyMixin):
                 changed = True
         elif op == H_STAND:
             changed = self.hall_stand(h, c, "stood up")
+        elif op == H_QUEUE:                         # 2.2: in line at a full station (a free seat: sits there)
+            st = h.stations.get(arg & 0xff)
+            if st is not None and c not in st.players and c not in st.queue:
+                if not st.full():
+                    changed = self.hall_sit(h, c, st.n, now)
+                elif len(st.queue) < HALL_LINE_MOST:
+                    self.hall_unqueue(h, c, "to another line")
+                    self.hall_stand(h, c, "in line at station %d" % st.n)
+                    c.hall_to = None
+                    st.queue.append(c)
+                    c.hall_back = True                  # (2.3: not in the match on)
+                    self.say("hall %s: %s in line at station %d (place %d)" % (h.code, c.name, st.n, len(st.queue)))
+                    changed = True
+        elif op == H_UNQUEUE:
+            changed = self.hall_unqueue(h, c, "left the line")
+        elif op == H_BACK:                          # 2.3: its game is back in the hall (its results are over)
+            if not c.hall_back:
+                c.hall_back, changed = True, True
+                st_ = h.station_of(c) or h.line_of(c)
+                left = [x.name for x in (list(st_.players) + list(st_.queue)) if not x.hall_back] if st_ is not None else []
+                self.say("hall %s: %s is back%s" % (h.code, c.name, (": waiting for " + ", ".join(left)) if left else (": everyone is back" if st_ is not None else "")))
+                if st_ is not None and not left:
+                    self.hall_try_pair(st_, now)
+        elif op in (H_READY, H_NOT_READY) and h.station_of(c) is not None and (op == H_READY) != c.hall_ready:
+            c.hall_ready, changed = op == H_READY, True
+            self.say("hall %s: %s is %sready" % (h.code, c.name, "" if c.hall_ready else "not "))
+            st_ = h.station_of(c)
+            if c.hall_ready and st_.full() and all(x.hall_ready for x in st_.players) and self.hall_gate(st_):
+                self.hall_try_pair(st_, now)
         if changed:
             return self.hall_changed(h, now)
         self.hall_send(c, now)
+
+    @staticmethod
+    def hall_gate(st):
+        """2.3 (2026-12-04, owner: "everyone waits for everyone, some PCs are much slower"): the station's next match starts
+        only when the games of its two players and of everyone in its line are back in the hall after the last one"""
+        return all(x.hall_back for x in list(st.players) + list(st.queue))
 
     def hall_playing(self, hc, g, now):
         h = hc.hall
         st = h.station_of(hc) if h is not None else None
         if st is not None and st.full() and g in st.players and not st.playing:
             st.playing, st.at = True, now
+            for x in st.players:                    # (2.1: the next match is asked for again, by + or the rematch word)
+                x.hall_ready = False
+            for x in list(st.players) + [q for q in st.queue if q.rb_group == st.gid]:      # 2.3: away (in the match) until their game says it is back
+                x.hall_back, x.hall_back_at = False, now
             self.say("hall %s: station %d: %s and %s are playing" % (h.code, st.n, st.players[0].name, st.players[1].name))
             self.hall_changed(h, now)
 
@@ -2222,13 +2369,36 @@ class Lobby(TourneyMixin):
         if seed == st.last_seed or peer != other.ip or slot > 1:
             return
         st.last_seed, st.playing, st.at = seed, False, now
+        st.new_match()
         win = 0 if s0 > s1 else 1 if s1 > s0 else 0 if d0 < d1 else 1 if d1 < d0 else None
         if not flags & 2 and win is not None:
             w = c if win == slot else other
             st.wins[w] = st.wins.get(w, 0) + 1
             self.say("hall %s: station %d: %s beat %s (%d-%d)" % (h.code, st.n, w.name, (other if w is c else c).name,
                                                                  st.wins.get(st.players[0], 0), st.wins.get(st.players[1], 0)))
+            if st.queue:                            # 2.2: the winner stays (player 1), the loser to the back of the line
+                loser = other if w is c else c
+                st.players.remove(loser)
+                loser.hall_ready = False
+                st.players.remove(w)
+                st.players.insert(0, w)
+                st.queue.append(loser)
+                self.say("hall %s: station %d: %s stays, %s to the back of the line" % (h.code, st.n, w.name, loser.name))
+                self.hall_line_in(h, st, now)
+                st.wins = {}
         self.hall_changed(h, now)
+
+    def hall_try_pair(self, st, now):
+        """2.3: everyone of the station is back: its two players, both searching already, are paired now"""
+        if not st.full() or st.playing or not all(x.hall_ready for x in st.players) or not self.hall_gate(st):
+            return
+        p = [x for x in st.players if x.search_since is not None and x.match is None]
+        if len(p) < 2:
+            return
+        c = max(p, key=lambda x: x.search_since)    # (the later one's search, made again)
+        sid, kind, key = c.search_id, c.kind, getattr(c, "match_key", 0)
+        c.search_id = None
+        self.on_match(c, kind, sid, now, key)
 
     def hall_sweep(self, now):
         for key, h in list(self.halls.items()):
@@ -2236,6 +2406,30 @@ class Lobby(TourneyMixin):
             for x in h.members:
                 if x.hall_to is not None and now - x.hall_to_at > HALL_CHALLENGE_FOR:
                     x.hall_to, changed = None, True
+            for x in h.members:                     # 2.3: a game that never says it is back (an older build) after HALL_BACK_FOR
+                if not x.hall_back and now - x.hall_back_at > HALL_BACK_FOR and not any(x in s_.players and s_.playing for s_ in h.stations.values()):
+                    x.hall_back, changed = True, True
+                    self.say("hall %s: %s taken as back (no word in %d s)" % (h.code, x.name, HALL_BACK_FOR))
+                    st_ = h.station_of(x) or h.line_of(x)
+                    if st_ is not None and self.hall_gate(st_):
+                        self.hall_try_pair(st_, now)
+            for st in list(h.stations.values()):       # 2.3: + within HALL_READY_FOR s once everyone is back (only with a line: someone waits)
+                waits = st.full() and not st.playing and bool(st.queue) and self.hall_gate(st) and not all(x.hall_ready for x in st.players)
+                if not waits:
+                    st.ready_since = None
+                elif st.ready_since is None:
+                    st.ready_since, changed = now, True
+                elif now - st.ready_since > HALL_READY_FOR:
+                    idle = [x for x in st.players if not x.hall_ready]
+                    for x in idle:
+                        st.players.remove(x)
+                        x.hall_ready = False
+                        st.queue.append(x)
+                        self.say("hall %s: station %d: %s did not press + in %d s: to the back of the line" % (h.code, st.n, x.name, HALL_READY_FOR))
+                    st.ready_since, st.wins = None, {}
+                    st.new_match()
+                    self.hall_line_in(h, st, now)
+                    changed = True
             for st in list(h.stations.values()):
                 if st.full() and st.playing and now - st.at > HALL_PLAY_FOR:
                     st.playing, st.at, changed = False, now, True      # (no result came: the pair may play again)
