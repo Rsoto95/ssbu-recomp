@@ -295,7 +295,9 @@ static void pilot_tick(void) {                           /* once per poll of pla
     if (!g_pilot_state) return;
     if (g_pilot_hold > 0 && --g_pilot_hold == 0) g_pilot_vk = 0;
     if (rbn_hs_waiting()) { pilot_end("the game waits for the hall's match", 0); return; }
-    if (!gfx_hall() || !net_hall_member()) { pilot_end("in no hall any more", 0); return; }
+    {   long long net_tourney_over_ms(void);          /* (2026-12-05) a tournament game's results (the set's last one too): the pilot runs outside a hall */
+        long long tov = net_tourney_over_ms();
+        if ((!gfx_hall() || !net_hall_member()) && !(g_pilot_state == PL_RESULTS && tov >= 0 && tov < 90000)) { pilot_end("in no hall any more", 0); return; } }
     if (GetTickCount64() - g_pilot_t0 > 75000) { pilot_end("time limit", 1); return; }
     LONG d = g_frame_draws_seen;
     int st = g_pilot_state, n = ++g_pilot_n, gap = d <= 60;

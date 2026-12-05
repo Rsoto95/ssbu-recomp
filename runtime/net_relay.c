@@ -278,8 +278,8 @@ static int ladder_machine(void) {
     if (g_ld_have_machine >= 0) return g_ld_have_machine;
     g_ld_have_machine = 0;
     {   /* (tests) two games on one PC: each its own "PC" for the ladder, so each is its own account */
-        const char *tm = getenv("SSBU_LADDER_MACHINE");
-        if (tm && *tm) {
+        const char *tm = getenv("SSBU_LADDER_MACHINE"), *lob = getenv("SSBU_ONLINE");
+        if (tm && *tm && lob && !strncmp(lob, "127.", 4)) {     /* (only against a lobby on this PC: never a second account on the real one) */
             Sha256 s;
             uint8_t h[32];
             sha256_init(&s); sha256_add(&s, (const uint8_t *)"ssbu-machine:", 13); sha256_add(&s, (const uint8_t *)tm, strlen(tm)); sha256_end(&s, h);
