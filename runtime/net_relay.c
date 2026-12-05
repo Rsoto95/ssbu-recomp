@@ -2632,6 +2632,9 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
             o += 5 + len;
         }
     }
+    h.total = h.nmembers;
+    if (o + 3 <= n && p[o] == 'N' && p[o + 1] == 'M') { h.total = p[o + 2]; o += 3; }      /* (lobby 2.4) everyone in the hall */
+    if (h.total < h.nmembers) h.total = h.nmembers;
     if (!g_hall_in && h.status == NET_HALL_IN) return;  /* (a state of the hall this game just left) */
     AcquireSRWLockExclusive(&g_hall_lock);
     old = g_hall;

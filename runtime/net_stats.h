@@ -172,6 +172,7 @@ typedef struct {
     uint32_t from; char from_name[33];      /* who challenges this player (0 nobody) */
     uint32_t to;                            /* whom this player challenges (0 nobody) */
     int nmembers; NetHallMember members[30];
+    int total;                              /* (lobby 2.4) everyone in the hall (members[] holds the ones that matter to this player first) */
     int nstations; NetHallStation stations[16];
     int ready_me, ready_opp;                /* (lobby 2.1) this player / the other one of its station ready to start; -1: an older lobby (+ starts at once) */
     int sp_watch;                           /* (2.2) this player was in line before that match started: it watches it (a match already on: the next one) */

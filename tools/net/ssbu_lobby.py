@@ -171,7 +171,7 @@ except (ImportError, OSError):
     tournament_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "2.3"
+LOBBY_VERSION = "2.4"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -202,7 +202,14 @@ HALL_BACK_FOR = 180                           # 2.3: s after its match started t
 HS_OUT, HS_IN, HS_NONE, HS_FULL = range(4)   # HALL_STATE status: not in a hall, in one, no hall with that code, no room (hall / halls full)
 HP_FREE, HP_SEATED, HP_MATCHED, HP_PLAYING, HP_QUEUED = range(5)   # a player in a hall: free, alone at a station, its station is full (go and fight), playing
 HALL_CODE = "ABCDEFGHJKLMNPQRSTUVWXY0123456789"
-HALL_MEMBERS, HALL_STATIONS, HALLS_MOST = 30, 16, 64
+HALL_MEMBERS, HALL_STATIONS, HALLS_MOST = 100, 16, 64
+# 2.4 (2026-12-05, owner: "one Custom Room for everyone, always open, joined at once, up to 100 people"): every hall request
+# (make one, or enter any code) puts the player in THE hall of its build and lobby code, of this code; it is never closed.
+# Empty = the old way (halls made by players, each its own code). HALL_STATE then carries at most HALL_STATE_BYTES (one
+# packet: no IP fragments): the members that matter to this player first, the rest as far as they fit, and "NM" + the
+# whole count u8 at its end.
+HALL_ONE = os.environ.get("SSBU_LOBBY_HALL_ONE", "SMASH").strip().upper()[:5]
+HALL_STATE_BYTES = 1400
 HALL_CHALLENGE_FOR, HALL_IDLE_FOR, HALL_PLAY_FOR, HALL_EMPTY_FOR = 30.0, 300.0, 900.0, 600.0
 ARENA_TURN_FOR, ARENA_PLAY_FOR, ARENA_WATCH_FOR, ARENA_LIST = 120.0, 900.0, 3.0, 16
 TOURNEY, TOURNEY_STATE, TOURNEY_DOC = 29, 30, 31   # 1.7 tournaments (tournament.py; 26 is the games' own RB_DIRECT, net_relay.c)
@@ -2110,8 +2117,7 @@ class Lobby(TourneyMixin):
         out += bytes((h.state_of(c), st.n if st is not None else 0)) + struct.pack(">I", opp.ip if opp else 0) + nm(opp)
         out += struct.pack(">H", max(0, min(int(now - st.at), 65535)) if st is not None else 0)
         out += struct.pack(">I", frm.ip if frm else 0) + nm(frm) + struct.pack(">I", c.hall_to.ip if c.hall_to is not None else 0)
-        out += bytes((len(h.members),)) + b"".join(struct.pack(">I", x.ip) + nm(x) + bytes((h.state_of(x), (h.station_of(x).n if h.station_of(x) else 0)))
-                                                  for x in h.members)
+        head, out = out, b""
         rows = sorted(h.stations.values(), key=lambda s_: s_.n)
         out += bytes((len(rows),))
         for s_ in rows:
@@ -2143,7 +2149,31 @@ class Lobby(TourneyMixin):
             pl = (s_.players + [None, None])[:2]
             left = 0 if s_.ready_since is None else max(1, min(254, int(HALL_READY_FOR - (now - s_.ready_since) + 0.999)))
             out += bytes((s_.n,) + tuple(fl(x, s_) if x is not None else 0 for x in pl) + (len(s_.queue),) + tuple((2 if (s_.gid and x.rb_group == s_.gid) else 0) | (0 if x.hall_back else 4) for x in s_.queue) + (left,))
-        self.send(out, c.at)
+        out += b"NM" + bytes((min(len(h.members), 255),))   # 2.4: the whole count (the list below may hold fewer)
+        # 2.4: the members, the ones that matter to this player first: itself, its rival, its challenges, its station's line,
+        # the players at stations, the ones in lines, then the rest in the order they came; as many as fit in one packet
+        order, seen = [], set()
+        def add(x):
+            if x is not None and x in h.members and id(x) not in seen:
+                seen.add(id(x)); order.append(x)
+        for x in (c, opp, frm, c.hall_to):
+            add(x)
+        if ws is not None:
+            for x in ws.players + ws.queue:
+                add(x)
+        for s_ in rows:
+            for x in s_.players:
+                add(x)
+        for s_ in rows:
+            for x in s_.queue:
+                add(x)
+        for x in h.members:
+            add(x)
+        room = max(1, (HALL_STATE_BYTES - len(head) - len(out) - 1) // (4 + NAME_LEN + 2))
+        order = order[:min(room, 255)]
+        mem = bytes((len(order),)) + b"".join(struct.pack(">I", x.ip) + nm(x) + bytes((h.state_of(x), (h.station_of(x).n if h.station_of(x) else 0)))
+                                              for x in order)
+        self.send(head + mem + out, c.at)
 
     def hall_changed(self, h, now):
         h.version += 1
@@ -2225,7 +2255,9 @@ class Lobby(TourneyMixin):
 
     def hall_list_send(self, c):
         """2.1: HALL_LIST to c: the open halls of its build and lobby code, the fullest first"""
-        hs = sorted((h for k, h in self.halls.items() if k[0] == c.part and 0 < len(h.members) < HALL_MEMBERS),
+        if HALL_ONE:
+            self.hall_one(c.part, time.monotonic())
+        hs = sorted((h for k, h in self.halls.items() if k[0] == c.part and (0 < len(h.members) or h.code == HALL_ONE) and len(h.members) < HALL_MEMBERS),
                     key=lambda h: (-len(h.members), h.made))[:HALL_LIST_MOST]
         out = hdr(HALL_LIST) + bytes((len(hs),))
         for h in hs:
@@ -2234,6 +2266,15 @@ class Lobby(TourneyMixin):
             out += h.code.encode("ascii")[:5].ljust(5, b"\0") + bytes((len(h.members), playing, len(name))) + name
         self.send(out, c.at)
 
+    def hall_one(self, part, now):
+        """2.4: THE hall of this build and lobby code (made the first time it is asked for)"""
+        h = self.halls.get((part, HALL_ONE))
+        if h is None:
+            h = self.halls[(part, HALL_ONE)] = Hall(HALL_ONE, part, now)
+            h.owner = "Everyone"
+            self.say("hall %s: the Custom Room of everyone opened" % HALL_ONE)
+        return h
+
     def on_hall(self, c, op, arg, code, now):
         """HALL from a game (see the top of this file)."""
         h = c.hall
@@ -2241,6 +2282,9 @@ class Lobby(TourneyMixin):
             return self.hall_list_send(c)
         if op == H_LEAVE:
             return self.hall_leave(c, "left the hall", now) if h is not None else self.hall_send(c, now)
+        if HALL_ONE and h is None and (op == H_MAKE or (op == H_STAY and code)):
+            op, code = H_STAY, HALL_ONE                 # 2.4: every request -> the one hall
+            self.hall_one(c.part, now)
         if op == H_MAKE and h is None:
             if sum(1 for k in self.halls if k[0] == c.part) >= HALLS_MOST:
                 return self.hall_send(c, now, HS_FULL)
@@ -2439,7 +2483,7 @@ class Lobby(TourneyMixin):
                     changed = True
             if changed:
                 self.hall_changed(h, now)
-            if not h.members and h.empty_since is not None and now - h.empty_since > HALL_EMPTY_FOR:
+            if not h.members and h.empty_since is not None and now - h.empty_since > HALL_EMPTY_FOR and h.code != HALL_ONE:
                 del self.halls[key]
                 self.say("hall %s closed (empty for %d s)" % (h.code, HALL_EMPTY_FOR))
 

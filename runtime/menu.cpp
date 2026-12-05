@@ -2342,7 +2342,7 @@ static int sec_hall(void) {
         ImGui::SameLine();
         if (ImGui::Button("Enter the hall") && strlen(typed) == 5) { net_hall_op(NET_HALL_ENTER, 0, typed); printf("menu: hall %s asked for\n", typed); fflush(stdout); }
         ImGui::SameLine();
-        if (ImGui::Button("Make a hall")) { net_hall_op(NET_HALL_MAKE, 0, ""); printf("menu: a new hall asked for\n"); fflush(stdout); }
+        if (ImGui::Button("Join the Custom Room")) { net_hall_op(NET_HALL_MAKE, 0, ""); printf("menu: the Custom Room asked for\n"); fflush(stdout); }
         help("A hall is a room where everyone plays at once: sit at a station and a rival sits in front of you, or challenge a player. "
              "Matches are Smash (versus) with rollback, 1-on-1. Make one and give its code to your friends, or type a friend's code.");
         ImGui::Separator();
@@ -2412,7 +2412,7 @@ static int sec_hall(void) {
         }
         ImGui::EndTable();
     }
-    ImGui::TextDisabled("Players (%d)", h.nmembers);
+    ImGui::TextDisabled("Players (%d)", h.total);
     if (ImGui::BeginTable("hmembers", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 190.0f);
@@ -2590,6 +2590,9 @@ static void room_page_tick(const NetHall *h, uint64_t down) {
         else if (!g_open) {
             if (!gfx_hall()) { gfx_set_hall(1); printf("menu: custom room: halls turned on for this session\n"); fflush(stdout); }
             g_room_row = 0; g_room_list = 0; g_room_asked_t = 0; room_page_show(1, "the Custom Room button"); down = 0;
+            /* (2026-12-05, owner: "one Custom Room for everyone, always open: Join Custom Room puts you in it at once") lobby 2.4
+             * puts every "make" in that room; the page only shows "Joining..." (A tries again, B back) */
+            net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: custom room: joining the Custom Room%c", 10); fflush(stdout);
         }
     }
     if (!g_room_open) return;
@@ -2618,8 +2621,8 @@ static void room_page_tick(const NetHall *h, uint64_t down) {
         if (down & BIT(B_B)) { g_room_list = 0; g_room_asked_t = 0; }
         return;
     }
-    if (down & (BIT(B_UP) | BIT(B_DOWN))) g_room_row = !g_room_row;
-    if (down & BIT(B_A)) {
+    if (down & BIT(B_A)) { net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: custom room: joining the Custom Room again%c", 10); fflush(stdout); }
+    if (0) {
         if (g_room_row == 0) { net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: custom room: a new room asked for\n"); fflush(stdout); }
         else { g_room_list = 1; g_room_list_row = 0; g_room_look_t = 0; g_room_asked_t = 0; printf("menu: custom room: the list of open rooms\n"); fflush(stdout); }
     }
@@ -2639,10 +2642,8 @@ static void draw_room_page(void) {
     float ts = H * 0.07f;
     const char *title = "CUSTOM ROOM";
     dl->AddText(f, ts, ImVec2((W - hs_w(f, ts, title)) * 0.5f, H * 0.09f), IM_COL32(210, 160, 255, 255), title);
-    const char *sub = "Play online with rollback: make a room and give its code to your friends, or join theirs.";
+    const char *sub = "Play online with rollback: everyone plays in one room. Sit at a station or get in line.";
     dl->AddText(f, H * 0.028f, ImVec2((W - hs_w(f, H * 0.028f, sub)) * 0.5f, H * 0.19f), white, sub);
-    static const char *rows[2][2] = {{"Create a room", "You get a 5-letter code: give it to your friends."},
-                                     {"Join a room", "Every room is public: choose one from the list."}};
     const float bw = W * 0.5f, bh = H * 0.15f, bx = (W - bw) * 0.5f;
     if (g_room_list) {
         NetHallList l; net_hall_list(&l);
@@ -2660,8 +2661,8 @@ static void draw_room_page(void) {
                 const NetHallListEntry *e = &l.halls[i];
                 snprintf(t, sizeof t, "%s's room", e->owner[0] ? e->owner : "Someone");
                 dl->AddText(f, fs, ImVec2(lx + lw * 0.03f, ty), white, t);
-                if (!e->playing) snprintf(t, sizeof t, "%s    %d / 30 players", e->code, e->members);
-                else snprintf(t, sizeof t, "%s    %d / 30 players    %d playing", e->code, e->members, e->playing);
+                if (!e->playing) snprintf(t, sizeof t, "%s    %d / 100 players", e->code, e->members);
+                else snprintf(t, sizeof t, "%s    %d / 100 players    %d playing", e->code, e->members, e->playing);
                 dl->AddText(f, H * 0.024f, ImVec2(lx + lw * 0.97f - hs_w(f, H * 0.024f, t), y + (rh - H * 0.024f) * 0.5f), sel ? white : dim, t);
             } else dl->AddText(f, fs, ImVec2(lx + lw * 0.03f, ty), white, "Type a room code...");
         }
@@ -2678,25 +2679,24 @@ static void draw_room_page(void) {
         hs_button(dl, f, bs, &x, by, "B", "Back");
         return;
     }
-    for (int r = 0; r < 2; r++) {
-        float y = H * 0.3f + r * (bh + H * 0.04f);
-        int sel = g_room_row == r;
-        dl->AddRectFilled(ImVec2(bx, y), ImVec2(bx + bw, y + bh), sel ? sel_fill : panel);
-        dl->AddRect(ImVec2(bx, y), ImVec2(bx + bw, y + bh), sel ? white : edge, 0.0f, 0, sel ? H * 0.005f : H * 0.0025f);
-        dl->AddText(f, H * 0.045f, ImVec2(bx + bw * 0.06f, y + bh * 0.16f), white, rows[r][0]);
-        dl->AddText(f, H * 0.026f, ImVec2(bx + bw * 0.06f, y + bh * 0.6f), sel ? white : dim, rows[r][1]);
+    {   /* (2026-12-05, lobby 2.4) one Custom Room for everyone: this page only shows the joining (A again, B back) */
+        float y = H * 0.33f;
+        dl->AddRectFilled(ImVec2(bx, y), ImVec2(bx + bw, y + bh), sel_fill);
+        dl->AddRect(ImVec2(bx, y), ImVec2(bx + bw, y + bh), white, 0.0f, 0, H * 0.005f);
+        dl->AddText(f, H * 0.045f, ImVec2(bx + bw * 0.06f, y + bh * 0.16f), white, "Joining the Custom Room");
+        dl->AddText(f, H * 0.026f, ImVec2(bx + bw * 0.06f, y + bh * 0.6f), white, "One room for everyone, up to 100 players.");
     }
     const char *st = "";
     if (g_room_code_busy) st = "Type the code on the keyboard...";
     else if (g_room_asked_t) {
         ULONGLONG el = GetTickCount64() - g_room_asked_t;
-        if (net_online() <= 0) st = "Online play is off: turn it on in F1 > Online, then try again.";
-        else if (el < 8000) st = "Asking the lobby...";
-        else st = h.known ? "The lobby said no: check the code (5 letters) and try again." : "No answer from the lobby: check F1 > Online.";
+        if (net_online() <= 0) st = "Online play is off: turn it on in F1 > Online, then press A.";
+        else if (el < 8000) st = "Joining...";
+        else st = h.known && h.status == NET_HALL_FULL ? "The Custom Room is full (100 players): press A to try again." : h.known ? "Could not join: press A to try again." : "No answer from the lobby: check F1 > Online, then press A.";
     }
     if (st[0]) dl->AddText(f, H * 0.03f, ImVec2((W - hs_w(f, H * 0.03f, st)) * 0.5f, H * 0.72f), amber, st);
     float x = bx, by = H * 0.9f, bs = H * 0.03f;
-    hs_button(dl, f, bs, &x, by, "A", "Choose");
+    hs_button(dl, f, bs, &x, by, "A", "Try again");
     hs_button(dl, f, bs, &x, by, "B", "Back");
 }
 static void hall_screen_tick(uint64_t b, uint64_t down) {
@@ -3009,7 +3009,7 @@ static void draw_hall_screen(void) {
         dl->AddText(F, cs * 1.25f, ImVec2(c0.x + cs * 0.6f, (hy0 + hy1) * 0.5f - cs * 0.66f), IM_COL32(20, 22, 40, 255), t);
         const char *lab = "ROOM ID";
         hs_text(dl, f, cs * 0.8f, ImVec2(c0.x - hs_w(f, cs * 0.8f, lab) - cs * 0.6f, (hy0 + hy1) * 0.5f - cs * 0.4f), IM_COL32(255, 200, 70, 255), lab);
-        snprintf(t, sizeof t, "Players  %d / 30     Matches now  %d", h.nmembers, fights);
+        snprintf(t, sizeof t, "Players  %d / 100     Matches now  %d", h.total, fights);
         float ps_ = H * 0.022f;
         hs_text(dl, f, ps_, ImVec2(W * 0.445f, (hy0 + hy1) * 0.5f - ps_ * 0.5f), IM_COL32(215, 220, 240, 255), t);
     }
@@ -3123,7 +3123,7 @@ static void draw_hall_screen(void) {
     if (nslots > 4) { snprintf(t, sizeof t, "%d - %d of %d", first + 1, first + 4, nslots); dl->AddText(f, H * 0.02f, ImVec2(x0, top + rh * 4 - H * 0.004f), dim, t); }
     /* ---- the players */
     const float x1 = W * 0.515f, mh = H * 0.062f, mgap = H * 0.008f;
-    snprintf(t, sizeof t, "Players in the hall: %d / 30", h.nmembers);
+    snprintf(t, sizeof t, "Players in the room: %d / 100", h.total);
     dl->AddText(f, H * 0.024f, ImVec2(x1 + cw - hs_w(f, H * 0.024f, t), top + H * 0.008f), dim, t);
     int mfirst = 0;
     if (g_hs_row[1] >= 6) mfirst = g_hs_row[1] - 5;
@@ -3430,7 +3430,7 @@ static void draw_hall(void) {
     if (ImGui::Begin("##hallhud", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
         const ImVec4 green(0.45f, 0.9f, 0.45f, 1), amber(1, 0.8f, 0.2f, 1), gold(1.0f, 0.75f, 0.25f, 1);
-        ImGui::TextColored(gold, "Hall %s", h.code); ImGui::SameLine(); ImGui::TextDisabled("  %d player%s", h.nmembers, h.nmembers == 1 ? "" : "s");
+        ImGui::TextColored(gold, "Hall %s", h.code); ImGui::SameLine(); ImGui::TextDisabled("  %d player%s", h.total, h.total == 1 ? "" : "s");
         for (int i = 0; i < h.nstations; i++) {
             const NetHallStation *s = &h.stations[i];
             int mine = s->p1 == h.me || s->p2 == h.me;
