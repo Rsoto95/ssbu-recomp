@@ -50,6 +50,29 @@ def run(t, rnd):
         assert guard < 5000
 
 
+class OwnerRulesTest(unittest.TestCase):
+    """(2026-12-05, owner) best of 3, top 8 and the finals best of 5, 3 stocks, rated, only the game's 8 legal stages"""
+    GAME_STAGES = {"battle_field", "end", "animal_village", "battle_field_s", "poke_stadium2", "poke_kalos", "animal_city", "trail_castle"}
+
+    def test_defaults(self):
+        self.assertEqual((T.RULES["bo"], T.RULES["bo_top8"], T.RULES["bo_finals"], T.RULES["stocks"]), (3, 5, 5, 3))
+        self.assertTrue(T.RULES["rated"])
+        self.assertEqual(len(T.STARTERS), 5)
+        self.assertEqual(set(T.STARTERS) | set(T.COUNTERPICKS), self.GAME_STAGES)
+
+    def test_top8_and_finals_best_of_5(self):
+        t = make(16)
+        t.start()
+        for s in t.sets:
+            bo = t.best_of(s)
+            same = sum(1 for x in t.sets if x["br"] == s["br"] and x["round"] == s["round"])
+            last = max(x["round"] for x in t.sets if x["br"] == s["br"])
+            want = 5 if s["br"] == "G" or s["round"] == last or same <= 2 else 3
+            self.assertEqual(bo, want, s)
+        self.assertIn(3, [t.best_of(s) for s in t.sets])          # (the early rounds of 16 are best of 3)
+        self.assertEqual(t.best_of([s for s in t.sets if s["br"] == "W" and s["round"] == 1][0]), 3)
+
+
 class BracketTest(unittest.TestCase):
     def test_every_size_to_the_end(self):
         for n in range(2, 65):
@@ -297,6 +320,99 @@ class SeedingTest(unittest.TestCase):
     def test_too_few(self):
         with self.assertRaises(T.Error):
             make(1).start()
+
+
+class FailureTest(unittest.TestCase):
+    """(2026-12-05, owner: "a game is cut, the internet drops, or it cannot be reported") the set never gets stuck"""
+    def setUp(self):
+        self.clock = [1000.0]
+        self.t = T.Tournament(1, "F", "org", None, salt=1, now=lambda: self.clock[0])
+        for i in range(2):
+            self.t.sign_up("p%d" % i, "P%d" % i, 1500 - i)
+        self.t.start()
+        self.sid = next(i for i, v in enumerate(self.t.view) if v["state"] == "ready")
+
+    def to_playing(self):
+        t, sid = self.t, self.sid
+        p = t.proc(sid)
+        a, b = t.view[sid]["p"]
+        while p["phase"] in ("strike", "ban", "pick"):
+            t.stage_step(sid, (a, b)[p["turn"]], [s for s in p["pool"] if s not in p["struck"]][0])
+        first = t.first_pick(sid)
+        for side in ([first, 1 - first] if first is not None else [0, 1]):
+            t.ready(sid, (a, b)[side], 0xc100000000000000 + side, confirm=True)
+        self.assertTrue(t.go(sid))
+        self.assertTrue(t.playing(sid))
+
+    def test_disconnect_then_back_replays(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        self.assertEqual(t.disconnect(sid, 1)[0], "replay")
+        self.assertEqual(t.proc(sid)["phase"], "chars")
+        self.assertEqual(t.dc_left(sid), (1, 300))
+        self.assertTrue(t.back(sid, 1))
+        self.assertIsNone(t.dc_left(sid))
+        self.assertEqual(t.score(sid), [0, 0])
+
+    def test_disconnect_not_back_gives_the_game(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.disconnect(sid, 1)
+        self.clock[0] += 301
+        t.sweep()
+        self.assertEqual(t.score(sid), [1, 0])
+        self.assertIn("did not come back", t.results[str(sid)]["log"][-1][1])
+
+    def test_second_disconnect_loses_the_game(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.disconnect(sid, 0)
+        t.back(sid, 0)
+        self.to_playing()
+        self.assertEqual(t.disconnect(sid, 0)[0], "lost")
+        self.assertEqual(t.score(sid), [0, 1])
+
+    def test_dispute_waits_for_the_organizer(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.dispute(sid, {"why": "the two games disagree"})
+        self.assertEqual(t.proc(sid)["phase"], "review")
+        a = t.view[sid]["p"][0]
+        with self.assertRaises(T.Error):
+            t.ready(sid, a, 0xc100000000000000)
+        self.assertFalse(t.go(sid))
+        self.assertEqual([x[0] for x in t.flags()], [sid])
+        t.sweep()
+        self.assertEqual(t.proc(sid)["phase"], "review")             # (no clock decides it)
+        t.decide(sid, 1)
+        self.assertEqual(t.score(sid), [0, 1])
+        self.assertEqual(t.flags(), [])
+
+    def test_decide_replay_and_hold(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.hold(sid)
+        self.assertEqual(t.proc(sid)["phase"], "review")
+        t.decide(sid, -1)
+        self.assertEqual(t.proc(sid)["phase"], "chars")
+        self.to_playing()
+
+    def test_problem_flags_and_goes_on(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.problem(sid, 0, 0)
+        self.assertEqual(t.flags(), [(sid, 0, "P0 reported a problem: lag")])
+        self.assertEqual(t.proc(sid)["phase"], "playing")
+
+    def test_the_clock_survives_a_restart(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.disconnect(sid, 1)
+        t2 = T.Tournament.from_dict(t.to_dict(), now=lambda: self.clock[0])
+        self.assertEqual(t2.dc_left(sid), (1, 300))
+        self.clock[0] += 301
+        t2.sweep()
+        self.assertEqual(t2.score(sid), [1, 0])
 
 
 class StoreTest(unittest.TestCase):

@@ -171,7 +171,7 @@ except (ImportError, OSError):
     tournament_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "2.5"
+LOBBY_VERSION = "2.6"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -219,7 +219,9 @@ HALL_CHALLENGE_FOR, HALL_IDLE_FOR, HALL_PLAY_FOR, HALL_EMPTY_FOR = 30.0, 300.0, 
 ARENA_TURN_FOR, ARENA_PLAY_FOR, ARENA_WATCH_FOR, ARENA_LIST = 120.0, 900.0, 3.0, 16
 TOURNEY, TOURNEY_STATE, TOURNEY_DOC = 29, 30, 31   # 1.7 tournaments (tournament.py; 26 is the games' own RB_DIRECT, net_relay.c)
 (T_LOOK, T_SIGNUP, T_WITHDRAW, T_CREATE, T_START, T_CANCEL, T_SEEDMODE, T_MOVE, T_DQ, T_RESULT, T_STAGE, T_READY,
- T_UNREADY, T_CHECKIN, T_OPEN_CHECKIN, T_LADDER_JOIN, T_LADDER_LEAVE) = range(17)
+ T_UNREADY, T_CHECKIN, T_OPEN_CHECKIN, T_LADDER_JOIN, T_LADDER_LEAVE,
+ T_DECIDE, T_PROBLEM, T_HOLD) = range(20)       # 2.6 (2026-12-05): the organizer decides a game (sid u16, side i8: -1 again) / holds a set (sid u16); a player reports a problem (reason u8)
+T_PLAY_FOR = 9 * 60.0            # 2.6: s a game is "playing" with no result from either game (7:00 + 2 min): it is played again
 # (2026-11-03) the ladder queue: a player waits for an opponent; two waiting players of the same build are paired (the
 # closest ratings first) into a ladder match, a one-set tournament (tournament.py kind "ladder") played exactly as a
 # tournament set (stage strikes, fighters, the match starting by itself); when the set is over both ratings change.
@@ -229,7 +231,7 @@ LADDER_RESULT_FOR = 180.0     # s: the game shows the last ladder set's result (
 LADDER_DC_FRAMES = 2 * 60 * 60  # (2026-11-03) a ladder game cut by a disconnection after 2 min of fight (frames):
 LADDER_DC_SILENT = 5.0          #   the player whose game lost the lobby too (gone, or silent this many s) loses the set
 LADDER_GONE_FOR = float(os.environ.get("SSBU_LADDER_GONE_FOR", "180"))   # s: a ladder player's game gone this long: the other wins the set (both gone: no set, no rating)
-T_PLAYER_OPS = (T_STAGE, T_READY, T_UNREADY)        # (they act on the player's own set, whatever tournament it looks at)
+T_PLAYER_OPS = (T_STAGE, T_READY, T_UNREADY, T_PROBLEM)        # (they act on the player's own set, whatever tournament it looks at)
 T_CHUNK, T_LIST, T_REPORT_WAIT, T_ERR_FOR = 1000, 8, 60.0, 8.0
 LD_UNRANKED, LD_RANKED, LD_UNKNOWN = 0, 1, 2
 LD_COPIED = 3       # (2026-11-09) the identity belongs to another PC (a copied game folder): the game makes a new one and joins again
@@ -776,6 +778,9 @@ class TourneyMixin:
                 if sid2 != sid:
                     return "that set is over"
                 t.stage_step(sid, e, args[3:3 + n].decode("ascii", "replace"))
+            elif op == T_PROBLEM:
+                t.problem(sid, t.view[sid]["p"].index(e), args[0] if args else 3)
+                self.say("tournament %d: set %d: %s reported a problem" % (t.id, sid, c.ladder_why))
             elif op == T_READY:
                 chara, confirm = struct.unpack_from(">QB", args, 0)
                 t.seen_at_setup(sid, e)
@@ -799,7 +804,7 @@ class TourneyMixin:
         elif op == T_CHECKIN:
             t.check_in(pid)
             self.say("tournament %d: %s checked in" % (t.id, c.ladder_why))
-        elif op in (T_START, T_CANCEL, T_SEEDMODE, T_MOVE, T_DQ, T_RESULT, T_OPEN_CHECKIN):
+        elif op in (T_START, T_CANCEL, T_SEEDMODE, T_MOVE, T_DQ, T_RESULT, T_OPEN_CHECKIN, T_DECIDE, T_HOLD):
             if not org:
                 return "only the organizer (%s) can do that" % t.rules.get("organizer_name", "?")
             if op == T_START:
@@ -820,6 +825,14 @@ class TourneyMixin:
             elif op == T_RESULT:
                 sid, w = struct.unpack_from(">Hb", args, 0)
                 t.override(sid, None if w < 0 else w)
+            elif op == T_DECIDE:
+                sid, w = struct.unpack_from(">Hb", args, 0)
+                t.decide(sid, w)
+                self.say("tournament %d: set %d: the organizer %s" % (t.id, sid, "ordered a replay" if w < 0 else "gave the game to side %d" % w))
+            elif op == T_HOLD:
+                sid = struct.unpack_from(">H", args, 0)[0]
+                t.hold(sid)
+                self.say("tournament %d: set %d: held by the organizer" % (t.id, sid))
         else:
             return "unknown request"
         return self.t_changed(t, now)
@@ -848,6 +861,19 @@ class TourneyMixin:
             lines.append("S %d %s %d %d %d %s %d %d %d %d" % (i, st["br"], st["round"], -2 if v["p"][0] is None else v["p"][0],
                                                             -2 if v["p"][1] is None else v["p"][1], v["state"],
                                                             -1 if v["winner"] in (None, tournament_mod.BYE) else v["winner"], sc[0], sc[1], v["bo"]))
+        # 2.6 (2026-12-05, owner: an interactive bracket): "G <set> <game> <winning side> <stage> <chara side 0 hex> <chara side 1 hex>"
+        # for each game played; "L <set> <game> <phase> <stage>" for a set being played now; "X <set>" a set waiting for the organizer
+        for key, r in sorted(t.results.items(), key=lambda kv: int(kv[0])):
+            for n, g in enumerate(r.get("games") or []):
+                ch = list(g.get("chara") or [None, None]) + [None, None]
+                lines.append("G %s %d %d %s %s %s" % (key, n + 1, g.get("winner") if g.get("winner") is not None else -1, g.get("stage") or "-",
+                                                      "%x" % ch[0] if isinstance(ch[0], int) else "-", "%x" % ch[1] if isinstance(ch[1], int) else "-"))
+        for i, v in enumerate(t.view):
+            p = t.procs.get(str(i))
+            if v["state"] in ("ready", "playing") and p is not None:
+                lines.append("L %d %d %s %s" % (i, p.get("game", 1), p.get("phase", "-"), p.get("stage") or "-"))
+        for sid, _, _ in t.flags():
+            lines.append("X %d" % sid)
         if t.sets:
             for place, e in t.standings():
                 lines.append("R %d %d" % (place, e))
@@ -872,6 +898,11 @@ class TourneyMixin:
                                                  1 if pid == t.organizer else 0, t.name))
         if focus is not None:
             out.append("f %d %d %d" % (focus.id, focus.version, (len(self.t_doc(focus)) + T_CHUNK - 1) // T_CHUNK))
+        # 2.6: "rv <tournament> <set> <in review 0/1> <A> vs <B>: <the set's last line>" for the tournaments this player organizes
+        for t in ts:
+            if pid and pid == t.organizer and t.state == "running":
+                for sid, inrev, text in t.flags()[:6]:
+                    out.append("rv %d %d %d %s vs %s: %s" % (t.id, sid, inrev, t.side_name(sid, 0), t.side_name(sid, 1), text))
         # (2026-11-02) the player's own tournament (its set, check-in, place), whatever tournament the list shows:
         # "mt <id> <state> <checked in 0/1> <name>" then the "me" lines of it
         own = self.lq_ladder_match(c) or next((t for t in mine if t.state == "running"), None) or next((t for t in mine if t.state == "checkin"), None) \
@@ -950,6 +981,14 @@ class TourneyMixin:
         lines.append("ready %d %d %s %s" % (1 if mine else 0, 1 if theirs else 0, "%016x" % theirs["chara"] if reveal else "-",
                                             tournament_mod.chara_name(theirs["chara"]) if reveal else ""))
         lines.append("go %d" % (1 if t.go(sid) else 0))
+        # 2.6: "dcw <the disconnected one: 0 me / 1 the other> <seconds left>", "review <why>", "log <the set's last lines>"
+        dl = t.dc_left(sid)
+        if dl is not None:
+            lines.append("dcw %d %d" % (0 if dl[0] == side else 1, dl[1]))
+        if p.get("phase") == "review":
+            lines.append("review %s" % ((p.get("review") or {}).get("why") or "in review by the organizer"))
+        for _, text in ((t.results.get(str(sid)) or {}).get("log") or [])[-3:]:
+            lines.append("log %s" % text)
         if t.featured(sid):
             lines.append("feature %s" % t.featured(sid))
         return lines
@@ -1008,6 +1047,15 @@ class TourneyMixin:
         if len(rep["by"]) == 2:
             self.t_settle(seed, now)
 
+    def t_dropper(self, t, sid, why, now):
+        """(2026-12-05) the set side whose game also lost the lobby (gone, or silent LADDER_DC_SILENT s) in a game cut by a
+        disconnection / a player leaving / one result missing; None: both still there (only the link between them broke)
+        or both gone: nobody is blamed"""
+        if not any(k in why for k in ("disconnection", "left the match", "only one")):
+            return None
+        gone = [k for k, e in enumerate(t.view[sid]["p"]) if (lambda x: x is None or now - x.seen > LADDER_DC_SILENT)(self.t_client(t, e))]
+        return gone[0] if len(gone) == 1 else None
+
     def t_settle(self, seed, now):
         rep = self.t_reports.pop(seed)
         self.t_counted.add(seed)
@@ -1020,16 +1068,35 @@ class TourneyMixin:
         counted = False
         if why and t.is_ladder() and self.lq_dc_loser(t, sid, by, why, now):
             counted = True                          # (the player who lost the connection lost the set: lq_dc_loser)
+        elif why and self.t_dropper(t, sid, why, now) is not None:      # 2.6: who lost the connection is known
+            side = self.t_dropper(t, sid, why, now)
+            names = [t.side_name(sid, 0), t.side_name(sid, 1)]
+            res, _ = t.disconnect(sid, side)           # (its own clock: wall time, not the lobby's monotonic one)
+            counted = res == "lost"
+            stay = self.t_client(t, t.view[sid]["p"][1 - side])
+            if stay is not None:
+                stay.t_err, stay.t_err_at = ("%s lost the connection a second time: the game is yours" % names[side] if counted else
+                                             "%s lost the connection: if not back in %d:%02d the game is yours" % (names[side], t.rules.get("dc_back", 300) // 60, t.rules.get("dc_back", 300) % 60)), now
+            self.say("tournament %d: set %d: %s lost the connection (%s)" % (t.id, sid, names[side], "the game is the other's" if counted else "played again once back"))
+        elif why == "the two games disagree":                          # 2.6: the organizer decides
+            t.dispute(sid, {"why": why, "reports": [{"side": k, "win": r["win"], "frames": r.get("frames")} for k, r in rep["by"].items()]})
+            for e in t.view[sid]["p"]:
+                x = self.t_client(t, e)
+                if x is not None:
+                    x.t_err, x.t_err_at = "the two games disagree on the winner: in review by the organizer", now
+            self.say("tournament %d: set %d: the two games disagree: in review" % (t.id, sid))
         elif why:
-            p = t.proc(sid)
-            if p is not None:
-                p["ready"], p["phase"] = [None, None], "chars"
+            if "desync" in why:                      # 2.6: two desyncs in a set: the organizer is told
+                r = t.results.setdefault(str(sid), {"players": t.view[sid]["p"], "games": [], "winner": None, "by": "games"})
+                r["desyncs"] = r.get("desyncs", 0) + 1
+                if r["desyncs"] == 2:
+                    t.problem(sid, -1, 0)
+            t.replay(sid, why)
             for e in t.view[sid]["p"]:
                 x = self.t_client(t, e)
                 if x is not None:
                     x.t_err, x.t_err_at = "the last game was not counted (%s): play it again" % why, now
             self.say("tournament %d: set %d: a game was not counted (%s)" % (t.id, sid, why))
-            t.changed()
         else:
             counted = True
             w = wins.pop()
@@ -1053,6 +1120,31 @@ class TourneyMixin:
         T_REPORT_WAIT s: it counts when the other player's game is gone (it closed), else the game is played again"""
         if self.tourneys is None:
             return
+        for t in list(self.tourneys.all.values()):      # 2.6: a disconnected player back; a game with no result at all
+            if t.state != "running":
+                continue
+            moved = False
+            for sid, v in enumerate(t.view):
+                if v["state"] not in ("ready", "playing"):
+                    continue
+                dl = t.dc_left(sid)
+                if dl is not None:
+                    x = self.t_client(t, v["p"][dl[0]])
+                    if x is not None and now - x.seen < 3.0 and t.back(sid, dl[0]):
+                        moved = True
+                p = t.procs.get(str(sid)) or {}
+                key = (t.id, sid, p.get("game"))
+                if p.get("phase") == "playing":
+                    at = self.t_play_at.setdefault(key, now)
+                    if now - at > T_PLAY_FOR and not any(r["tid"] == t.id and r["sid"] == sid for r in self.t_reports.values()):
+                        self.t_play_at.pop(key, None)
+                        t.replay(sid, "no result from either game")
+                        self.say("tournament %d: set %d: no result in %d min: played again" % (t.id, sid, T_PLAY_FOR // 60))
+                        moved = True
+                else:
+                    self.t_play_at.pop(key, None)
+            if moved:
+                self.t_changed(t, now)
         for t in list(self.tourneys.all.values()):
             done = t.sweep()
             for sid, what in done:
@@ -1061,15 +1153,17 @@ class TourneyMixin:
                 self.t_changed(t, now)
         for seed, rep in list(self.t_reports.items()):
             t0 = self.tourneys.get(rep["tid"])
-            quick = (t0 is not None and t0.is_ladder() and len(rep["by"]) == 1 and now - rep["at"] > 1.0
-                     and self.t_client(t0, t0.view[rep["sid"]]["p"][1 - next(iter(rep["by"]))]) is None)   # (its game left the lobby)
+            other = self.t_client(t0, t0.view[rep["sid"]]["p"][1 - next(iter(rep["by"]))]) if t0 is not None and len(rep["by"]) == 1 else None
+            quick = (t0 is not None and len(rep["by"]) == 1 and now - rep["at"] > 1.0
+                     and (other is None or (not t0.is_ladder() and now - other.seen > LADDER_DC_SILENT)))   # (its game left the lobby; 2.6: a tournament's, or went silent)
             if quick or now - rep["at"] > T_REPORT_WAIT:
                 t = self.tourneys.get(rep["tid"])
                 if t is not None and len(rep["by"]) == 1:
                     missing = 1 - next(iter(rep["by"]))
                     e = t.view[rep["sid"]]["p"][missing]
-                    if e not in (None, tournament_mod.BYE) and self.t_client(t, e) is not None:
-                        rep["why"] = "only one of the two games sent its result"
+                    only = next(iter(rep["by"].values()))
+                    if e not in (None, tournament_mod.BYE) and self.t_client(t, e) is not None and (only["bad"] or only["win"] is None):
+                        rep["why"] = "only one of the two games sent its result"     # (2.6: a complete fight, one report: it counts)
                 self.t_settle(seed, now)
 
     # ---- (2026-11-02) the organizer's web page: log in with the account code, then the same actions as F1 > Tournament
@@ -1256,6 +1350,7 @@ class Lobby(TourneyMixin):
         self.ladder_admin_tokens = {}   # token -> until
         self.t_reports = {}       # match seed -> {"at", "tid", "sid", "by": {side: report}}
         self.t_counted = set()    # match seeds already counted (both games send their RESULT)
+        self.t_play_at = {}       # 2.6: (tournament, set, game) -> since when it is "playing" (no result at all: T_PLAY_FOR)
         self.lq = {}              # (2026-11-03) the ladder queue: client -> when it began waiting (monotonic)
         self.open_arenas = {}     # (2026-12-01) gid -> {"code", "members", "most", "ip", "since", "seen"}: ARENA_INFO
         self.lq_last = {}         # account id hex -> its last ladder set's result (the game shows it a few minutes)

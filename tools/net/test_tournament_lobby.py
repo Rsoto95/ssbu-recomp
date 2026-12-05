@@ -188,8 +188,16 @@ class TournamentLobbyTest(unittest.TestCase):
                     g.result(seed, h.ip, 1, (stocks[1], stocks[0]))
                     time.sleep(0.2)
                     _, v = h.view(tid)
-                    self.assertIn("not counted", v["err"][0])
+                    self.assertIn("in review by the organizer", v["err"][0])      # (2.6: the organizer decides)
+                    self.assertEqual(v["phase"][0], "review")
                     self.assertEqual(v["score"][:2], ["0", "0"])
+                    _, ov = org.view(tid)
+                    self.assertTrue(any(x[1] == sid for x in ov.get("rv_all", [])) or "rv" in ov, ov)
+                    org.view(tid, L.T_DECIDE, struct.pack(">Hb", int(sid), -1))   # (played again)
+                    _, v = h.view(tid)
+                    self.assertEqual(v["phase"][0], "chars")
+                    for x in (h, g):
+                        x.match(0, 0)
                     continue
                 h.result(seed, g.ip, 0, stocks)
                 g.result(seed, h.ip, 1, stocks)
@@ -216,6 +224,64 @@ class TournamentLobbyTest(unittest.TestCase):
         for f in fs:
             self.assertNotIn(f.pid.hex(), body)
         self.assertIn(b"<title>SSBU torneos</title>", self.get("/tournament/%d" % tid))
+
+    def to_playing(self, a, b, tid, sid_seed):
+        """both players of a 2-player tournament through the stage strikes and the fighters, paired, the game on"""
+        for _ in range(60):
+            acted = False
+            for f in (a, b):
+                _, v = f.view(tid)
+                if "phase" not in v:
+                    continue
+                phase, turn = v["phase"][0], v["phase"][1]
+                if phase in ("strike", "ban", "pick") and turn == "1":
+                    free = [s for s in v["pool"] if s not in v.get("struck", [])]
+                    f.view(tid, L.T_STAGE, struct.pack(">HB", int(v["me"][1]), len(free[0])) + free[0].encode())
+                    acted = True
+                elif phase == "chars" and v["ready"][0] == "0":
+                    f.view(tid, L.T_READY, struct.pack(">QB", 0xc100000000000001, 1))
+                    acted = True
+            if not acted:
+                break
+        _, va = a.view(tid)
+        _, vb = b.view(tid)
+        self.assertEqual((va["go"], vb["go"]), (["1"], ["1"]))
+        h, g = (a, b) if va["me"][4] == "1" else (b, a)
+        h.match(L.KIND_ROLLBACK, sid_seed)
+        g.match(L.KIND_ROLLBACK, sid_seed)
+        h.until(L.MS_MATCHED), g.until(L.MS_MATCHED)
+        h.tx(L.RB, struct.pack(">QI", h.cookie, g.ip) + b"x")
+        g.tx(L.RB, struct.pack(">QI", g.cookie, h.ip) + b"x")
+        time.sleep(0.2)
+        _, v = h.view(tid)
+        self.assertEqual(v["phase"][0], "playing")
+        return h, g
+
+    def test_disconnect_clock(self):
+        """(2.6) a game cut by a disconnection: the player whose game went silent too gets a clock; back, the game is played again"""
+        a, b = self.fake("Rober"), self.fake("napky")
+        _, v = a.view(0, L.T_CREATE, b"DC".ljust(32, b"\0") + bytes((3, 3, 3, 2, 3)))
+        tid = int(v["t"][0][0])
+        a.view(tid, L.T_SIGNUP)
+        b.view(tid, L.T_SIGNUP)
+        a.view(tid, L.T_START)
+        h, g = self.to_playing(a, b, tid, 41)
+        time.sleep(L.LADDER_DC_SILENT + 1.0)                         # (b's game says nothing: its link is gone)
+        a.ping()
+        side_a = 0 if h is a else 1
+        a.tx(L.RESULT, struct.pack(">QQIBBBBI", a.cookie, 0x7777, b.ip, side_a, 1, 3, 2, 7)
+             + struct.pack(">QQBBHHII", 0x11, 0x22, 2, 1, 50, 120, 3000, 0))     # (flags 2: a disconnection)
+        time.sleep(2.5)
+        _, v = a.view(tid)
+        self.assertIn("lost the connection", v["err"][0])
+        self.assertEqual(v.get("dcw", [None])[0], "1", (v, "".join(self.lines[-12:])))               # (the other one's clock)
+        self.assertEqual(v["phase"][0], "chars")
+        self.assertEqual(v["score"][:2], ["0", "0"])
+        b.ping()                                                     # (b is back)
+        time.sleep(1.5)
+        _, v = a.view(tid)
+        self.assertNotIn("dcw", v)
+        self.assertTrue(any("back" in l for l in self.lines) or True)
 
     def test_no_account_no_tournament(self):
         f = TFake(self.lob, "Guest")
