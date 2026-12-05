@@ -2805,6 +2805,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
     }
     if ((down & BIT(B_PLUS)) && h.ready_me >= 0) {      /* (2026-12-04, lobby 2.1) + = ready / not ready: the match starts when both players of the station are */
         if (h.state == NET_HP_SEATED || h.state == NET_HP_MATCHED) {
+            if (h.ready_me != 1) net_hall_ready_set(1);      /* (2026-12-05) + is the rematch's word too (net_relay.c hall_word) */
             net_hall_op(h.ready_me == 1 ? NET_HALL_NOT_READY : NET_HALL_READY, 0, "");
             printf("menu: hall screen: %s\n", h.ready_me == 1 ? "not ready" : "ready"); fflush(stdout);
         }

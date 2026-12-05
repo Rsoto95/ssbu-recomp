@@ -2686,6 +2686,10 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
     if (h.state == NET_HP_MATCHED && h.ready_me == 1 && h.ready_opp == 1 && (!h.sp_known || h.sp_both)      /* (lobby 2.3: both = and everyone back) */
         && !(old.state == NET_HP_MATCHED && old.ready_me == 1 && old.ready_opp == 1 && (!old.sp_known || old.sp_both) && old.opp == h.opp)) {
         say("hall %s: station %d: %s and this player are both ready: the match starts", h.code, h.station, h.opp_name);
+        /* (2026-12-05, owner: "after the first match the screen went black and we could not go on") + is the rematch's word
+         * now: without it the station's full seat stayed "waiting for this player's word" (hall_seat 1) and neither game
+         * asked the lobby for the match: both waited on a black screen */
+        net_hall_ready_set(1);
         net_hall_get_ready();
     }
 }
