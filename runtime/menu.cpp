@@ -110,6 +110,8 @@ extern "C" int menu_is_open(void) { return g_enabled > 0 && g_open; }
 static volatile LONG g_hall_open, g_hall_req, g_room_open;   /* (g_room_open: the Custom Room page, below) */         /* (2026-11-21) the hall's own screen is shown; F3 / Capture asked to open or close it */
 extern "C" int menu_input_blocked(void) { return g_enabled > 0 && (g_open || g_guard || g_hall_open || g_room_open); }
 extern "C" int menu_hall_screen_open(void) { return g_enabled > 0 && g_hall_open; }
+extern "C" void match_start_home(void);                /* match_start.c: (2026-12-05) after leaving the room: back to the main menu */
+static void hall_leave_all(const char *code);
 extern "C" void rbn_hs_stop(void);                      /* net_session.c: (2026-12-05) the wait in a match's handshake ends now (the room was left) */
 extern "C" int rbn_hs_waiting(void);                   /* net_session.c: the game waits in a match's handshake */
 extern "C" void menu_request_toggle(void) { InterlockedIncrement(&g_toggle_req); }
@@ -2343,7 +2345,7 @@ static int sec_hall(void) {
         ImGui::SameLine();
         if (ImGui::Button("Enter the hall") && strlen(typed) == 5) { net_hall_op(NET_HALL_ENTER, 0, typed); printf("menu: hall %s asked for\n", typed); fflush(stdout); }
         ImGui::SameLine();
-        if (ImGui::Button("Join the Custom Room")) { net_hall_op(NET_HALL_MAKE, 0, ""); printf("menu: the Custom Room asked for\n"); fflush(stdout); }
+        if (ImGui::Button("Join the Ranked Room")) { net_hall_op(NET_HALL_MAKE, 0, ""); printf("menu: the Ranked Room asked for\n"); fflush(stdout); }
         help("A hall is a room where everyone plays at once: sit at a station and a rival sits in front of you, or challenge a player. "
              "Matches are Smash (versus) with rollback, 1-on-1. Make one and give its code to your friends, or type a friend's code.");
         ImGui::Separator();
@@ -2356,11 +2358,11 @@ static int sec_hall(void) {
     if (ImGui::Button("Copy##hall")) { ImGui::SetClipboardText(h.code); printf("menu: hall code copied\n"); fflush(stdout); }
     ImGui::SameLine();
     {   static int sure;                                /* (2026-12-05, owner) asked first: nobody leaves by mistake */
-        if (!sure) { if (ImGui::Button("Leave the Custom Room")) sure = 1; }
+        if (!sure) { if (ImGui::Button("Leave the Ranked Room")) sure = 1; }
         else {
             ImGui::TextColored(gold, "Are you sure you want to leave?");
             ImGui::SameLine();
-            if (ImGui::Button("Yes, leave")) { sure = 0; net_hall_op(NET_HALL_LEAVE, 0, ""); printf("menu: hall %s left (confirmed)\n", h.code); fflush(stdout); }
+            if (ImGui::Button("Yes, leave")) { sure = 0; hall_leave_all(h.code); }
             ImGui::SameLine();
             if (ImGui::Button("No, stay")) sure = 0;
         }
@@ -2449,7 +2451,13 @@ static int sec_hall(void) {
  *   A challenge waiting: A accepts, B declines. */
 static int g_hs_col, g_hs_row[2];
 static ULONGLONG g_hs_leave_t;
-static int g_hs_ask_leave;                             /* (2026-12-05, owner) "are you sure you want to leave the Custom Room?" shown */
+static int g_hs_ask_leave;
+static void hall_leave_all(const char *code) {          /* (2026-12-05, owner: "leaving the Custom Room clears everything and goes to the main menu") */
+    net_hall_op(NET_HALL_LEAVE, 0, "");
+    if (rbn_hs_waiting()) { rbn_hs_stop(); printf("menu: hall: the wait for a rival stopped (the game leaves that match)%c", 10); }
+    match_start_home();
+    printf("menu: hall %s left (confirmed)%c", code, 10); fflush(stdout);
+}                             /* (2026-12-05, owner) "are you sure you want to leave the Custom Room?" shown */
 /* the fighters one can choose in the hall's screen: internal name (ui_chara_<name>), shown name. Not here: the Mii
  * fighters and Random (how the match's set-up takes them is not known) and the Pokemon Trainer's three alone. The last
  * twelve are add-on fighters: only with that content installed. */
@@ -2587,13 +2595,13 @@ static void room_page_tick(const NetHall *h, uint64_t down) {
     int in = h->known && h->status == NET_HALL_IN;
     if (InterlockedExchange(&g_hall_open_ask, 0) && in) hall_screen_show(1, "a spectator's view differed from the fight: back to the hall");
     if (InterlockedExchange(&g_room_req, 0) > 0) {
-        if (in) hall_screen_show(1, "the Custom Room button");
+        if (in) hall_screen_show(1, "the Ranked Room button");
         else if (!g_open) {
             if (!gfx_hall()) { gfx_set_hall(1); printf("menu: custom room: halls turned on for this session\n"); fflush(stdout); }
-            g_room_row = 0; g_room_list = 0; g_room_asked_t = 0; room_page_show(1, "the Custom Room button"); down = 0;
+            g_room_row = 0; g_room_list = 0; g_room_asked_t = 0; room_page_show(1, "the Ranked Room button"); down = 0;
             /* (2026-12-05, owner: "one Custom Room for everyone, always open: Join Custom Room puts you in it at once") lobby 2.4
              * puts every "make" in that room; the page only shows "Joining..." (A tries again, B back) */
-            net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: custom room: joining the Custom Room%c", 10); fflush(stdout);
+            net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: custom room: joining the Ranked Room%c", 10); fflush(stdout);
         }
     }
     if (!g_room_open) return;
@@ -2622,7 +2630,7 @@ static void room_page_tick(const NetHall *h, uint64_t down) {
         if (down & BIT(B_B)) { g_room_list = 0; g_room_asked_t = 0; }
         return;
     }
-    if (down & BIT(B_A)) { net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: custom room: joining the Custom Room again%c", 10); fflush(stdout); }
+    if (down & BIT(B_A)) { net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: custom room: joining the Ranked Room again%c", 10); fflush(stdout); }
     if (0) {
         if (g_room_row == 0) { net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: custom room: a new room asked for\n"); fflush(stdout); }
         else { g_room_list = 1; g_room_list_row = 0; g_room_look_t = 0; g_room_asked_t = 0; printf("menu: custom room: the list of open rooms\n"); fflush(stdout); }
@@ -2641,7 +2649,7 @@ static void draw_room_page(void) {
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(8, 7, 20, 232));
     for (int i = -6; i < 30; i++) dl->AddLine(ImVec2(W * 0.05f * i, H), ImVec2(W * 0.05f * i + H * 0.55f, 0), IM_COL32(120, 90, 220, 14), H * 0.012f);
     float ts = H * 0.07f;
-    const char *title = "CUSTOM ROOM";
+    const char *title = "RANKED ROOM";
     dl->AddText(f, ts, ImVec2((W - hs_w(f, ts, title)) * 0.5f, H * 0.09f), IM_COL32(210, 160, 255, 255), title);
     const char *sub = "Play online with rollback: everyone plays in one room. Sit at a station or get in line.";
     dl->AddText(f, H * 0.028f, ImVec2((W - hs_w(f, H * 0.028f, sub)) * 0.5f, H * 0.19f), white, sub);
@@ -2684,7 +2692,7 @@ static void draw_room_page(void) {
         float y = H * 0.33f;
         dl->AddRectFilled(ImVec2(bx, y), ImVec2(bx + bw, y + bh), sel_fill);
         dl->AddRect(ImVec2(bx, y), ImVec2(bx + bw, y + bh), white, 0.0f, 0, H * 0.005f);
-        dl->AddText(f, H * 0.045f, ImVec2(bx + bw * 0.06f, y + bh * 0.16f), white, "Joining the Custom Room");
+        dl->AddText(f, H * 0.045f, ImVec2(bx + bw * 0.06f, y + bh * 0.16f), white, "Joining the Ranked Room");
         dl->AddText(f, H * 0.026f, ImVec2(bx + bw * 0.06f, y + bh * 0.6f), white, "One room for everyone, up to 100 players.");
     }
     const char *st = "";
@@ -2693,7 +2701,7 @@ static void draw_room_page(void) {
         ULONGLONG el = GetTickCount64() - g_room_asked_t;
         if (net_online() <= 0) st = "Online play is off: turn it on in F1 > Online, then press A.";
         else if (el < 8000) st = "Joining...";
-        else st = h.known && h.status == NET_HALL_FULL ? "The Custom Room is full (100 players): press A to try again." : h.known ? "Could not join: press A to try again." : "No answer from the lobby: check F1 > Online, then press A.";
+        else st = h.known && h.status == NET_HALL_FULL ? "The Ranked Room is full (100 players): press A to try again." : h.known ? "Could not join: press A to try again." : "No answer from the lobby: check F1 > Online, then press A.";
     }
     if (st[0]) dl->AddText(f, H * 0.03f, ImVec2((W - hs_w(f, H * 0.03f, st)) * 0.5f, H * 0.72f), amber, st);
     float x = bx, by = H * 0.9f, bs = H * 0.03f;
@@ -2743,8 +2751,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         return;
     }
     if (g_hs_ask_leave && !h.from) {                     /* (2026-12-05, owner: "a warning people accept, so nobody leaves by mistake") A = leave, B = stay */
-        if (down & BIT(B_A)) { g_hs_ask_leave = 0; net_hall_op(NET_HALL_LEAVE, 0, "");
-                               if (rbn_hs_waiting()) { rbn_hs_stop(); printf("menu: hall screen: the wait for a rival stopped (the game leaves that match)%c", 10); } printf("menu: hall screen: hall %s left (confirmed)\n", h.code); fflush(stdout); }
+        if (down & BIT(B_A)) { g_hs_ask_leave = 0; hall_leave_all(h.code); }
         else if (down & (BIT(B_B) | BIT(B_MINUS) | BIT(B_ZR))) g_hs_ask_leave = 0;
         return;
     }
@@ -2843,7 +2850,14 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         for (int i = 0; id[0] && i < HALL_FIGHTERS; i++) if (!strcmp(k_hall_fighters[i].id, id)) g_hs_pick_at = i;
     }
     if (down & (BIT(B_MINUS) | BIT(B_ZR))) g_hs_ask_leave = 1;      /* (2026-12-04, owner: a GameCube controller has no -: its Z (= ZR) too; 2026-12-05: asked first) */
-    if (down & BIT(B_B)) g_hs_ask_leave = 1;            /* (2026-12-05, owner: "B gave no warning and left me on a black screen": B leaves the room, asked first) */
+    if (down & BIT(B_B)) {                               /* (2026-12-05, owner: "B takes you out of the battle and makes you free") */
+        if (h.state == NET_HP_FREE) g_hs_ask_leave = 1;  /* (free already: B asks to leave the room) */
+        else {
+            net_hall_op(h.state == NET_HP_QUEUED ? NET_HALL_UNQUEUE : NET_HALL_STAND, 0, "");
+            if (rbn_hs_waiting()) { rbn_hs_stop(); match_start_home(); }      /* (the game waited for that match: it leaves it, back to the main menu) */
+            printf("menu: hall screen: B: %s, free now%c", h.state == NET_HP_QUEUED ? "out of the line" : "stood up", 10); fflush(stdout);
+        }
+    }
 }
 static float hs_w(ImFont *f, float size, const char *t) { return f->CalcTextSizeA(size, FLT_MAX, 0.0f, t).x; }
 static void hs_fit(char *out, size_t n, ImFont *f, float size, float width, const char *t) {      /* the text, cut with ".." to fit the width */
@@ -3002,7 +3016,7 @@ static void draw_hall_screen(void) {
         hs_slant(dl, ImVec2(W * 0.40f - k * 0.2f, hy0), ImVec2(W * 0.415f, hy1), k, IM_COL32(255, 200, 70, 255), IM_COL32(230, 140, 20, 255));
         dl->AddLine(ImVec2(0, hy1), ImVec2(W, hy1), IM_COL32(255, 255, 255, 40), H * 0.002f);
         float ts = H * 0.062f;
-        hs_text_outline(dl, F, ts, ImVec2(W * 0.035f, (hy0 + hy1 - ts) * 0.5f), white, IM_COL32(110, 0, 10, 255), "CUSTOM ROOM");
+        hs_text_outline(dl, F, ts, ImVec2(W * 0.035f, (hy0 + hy1 - ts) * 0.5f), white, IM_COL32(110, 0, 10, 255), "RANKED ROOM");
         int fights = 0; for (int i = 0; i < h.nstations; i++) fights += h.stations[i].playing != 0;
         float cs = H * 0.03f, cx = W * 0.965f;
         snprintf(t, sizeof t, "%s", h.code);
@@ -3127,16 +3141,28 @@ static void draw_hall_screen(void) {
                         st && st->playing ? IM_COL32(200, 20, 30, 255) : IM_COL32(70, 50, 160, 255), "VS");
     }
     if (nslots > 4) { snprintf(t, sizeof t, "%d - %d of %d", first + 1, first + 4, nslots); dl->AddText(f, H * 0.02f, ImVec2(x0, top + rh * 4 - H * 0.004f), dim, t); }
-    /* ---- the players */
-    const float x1 = W * 0.515f, mh = H * 0.062f, mgap = H * 0.008f;
-    snprintf(t, sizeof t, "Players in the room: %d / 100", h.total);
+    /* ---- the players (2026-12-05, owner: "every connected player, with their medal and rating, and a scrollbar"; lobby 2.5) */
+    const int MV = 7;                                    /* rows shown at a time */
+    const float x1 = W * 0.515f, mh = H * 0.052f, mgap = H * 0.007f, ly0 = top + H * 0.045f;
+    snprintf(t, sizeof t, "Players in the room: %d / 100", h.total > h.nmembers ? h.total : h.nmembers);
     dl->AddText(f, H * 0.024f, ImVec2(x1 + cw - hs_w(f, H * 0.024f, t), top + H * 0.008f), dim, t);
-    int mfirst = 0;
-    if (g_hs_row[1] >= 6) mfirst = g_hs_row[1] - 5;
-    for (int v = 0; v < 6 && mfirst + v < h.nmembers; v++) {
-        const NetHallMember *m = &h.members[mfirst + v];
-        float y = top + H * 0.045f + (mh + mgap) * v;
-        int sel = g_hs_col == 1 && g_hs_row[1] == mfirst + v && !h.from;
+    static int mtop, last_sel = -1;
+    const int mmax = h.nmembers > MV ? h.nmembers - MV : 0;
+    if (g_hs_row[1] != last_sel) {                       /* (the cursor moved: it stays in view) */
+        last_sel = g_hs_row[1];
+        if (g_hs_row[1] < mtop) mtop = g_hs_row[1];
+        if (g_hs_row[1] >= mtop + MV) mtop = g_hs_row[1] - MV + 1;
+    }
+    {   const float lh = (mh + mgap) * MV;               /* (the mouse wheel over the list scrolls it) */
+        ImVec2 mp = io.MousePos;
+        if (io.MouseWheel != 0.0f && mp.x >= x1 && mp.x <= x1 + cw + H * 0.03f && mp.y >= ly0 && mp.y <= ly0 + lh) mtop -= (int)(io.MouseWheel * 2.0f);
+    }
+    if (mtop > mmax) mtop = mmax;
+    if (mtop < 0) mtop = 0;
+    for (int v = 0; v < MV && mtop + v < h.nmembers; v++) {
+        const NetHallMember *m = &h.members[mtop + v];
+        float y = ly0 + (mh + mgap) * v;
+        int sel = g_hs_col == 1 && g_hs_row[1] == mtop + v && !h.from;
         ImVec2 b0(x1, y), b1(x1 + cw, y + mh);
         ImU32 tab = m->state == NET_HP_PLAYING || m->state == NET_HP_MATCHED ? accent[0] : m->state == NET_HP_SEATED || m->state == NET_HP_QUEUED ? accent[2] : green;
         const float km = mh * 0.3f;
@@ -3145,20 +3171,45 @@ static void draw_hall_screen(void) {
         hs_slant_edge(dl, b0, b1, km, sel ? white : m->ip == h.me ? hs_alpha(gold, 0.8f) : IM_COL32(90, 100, 170, 160), sel ? H * 0.004f : H * 0.0018f);
         {   char ini[4] = {(char)toupper((unsigned char)m->name[0]), 0}; if (!ini[0] || (unsigned char)ini[0] < 32) ini[0] = '?';
             float is_ = mh * 0.62f; hs_text(dl, F, is_, ImVec2(b0.x + mh * 0.34f - hs_w(F, is_, ini) * 0.5f + km * 0.2f, y + (mh - is_) * 0.5f), white, ini); }
-        float fs = H * 0.028f;
-        snprintf(t, sizeof t, "%s%s", m->name, m->ip == h.me ? "  (you)" : "");
-        hs_fit(cut, sizeof cut, f, fs, cw * 0.5f, t);
+        float fs = H * 0.026f;
+        snprintf(t, sizeof t, "%s%s", m->name, m->ip == h.me ? " (you)" : "");
+        hs_fit(cut, sizeof cut, f, fs, cw * 0.34f, t);
         hs_text(dl, f, fs, ImVec2(x1 + mh * 0.62f + cw * 0.03f, y + (mh - fs) * 0.5f), m->ip == h.me ? gold : white, cut);
+        {   /* the medal and the rating */
+            float es = mh * 0.92f, ex = x1 + cw * 0.475f;
+            int rk = m->rank > NET_RANK_NONE ? m->rank : NET_RANK_NONE;
+            if (rk > NET_RANK_NONE) draw_emblem(dl, ImVec2(ex + es * 0.5f, y + mh * 0.5f), es, rk);
+            float rs = H * 0.024f;
+            if (rk >= NET_RANK_FIRST && m->rating > 0) snprintf(t, sizeof t, "%d", m->rating);
+            else if (rk == NET_RANK_PLACEMENT) snprintf(t, sizeof t, "Placement");
+            else snprintf(t, sizeof t, "-");
+            hs_text(dl, f, rs, ImVec2(ex + es * 1.05f, y + (mh - rs) * 0.5f), rk > NET_RANK_NONE ? rank_color(rk) : dim, t);
+        }
         ImU32 sc = dim;
         if (m->ip == h.to) { snprintf(t, sizeof t, "Challenged..."); sc = amber; }
         else if (m->state == NET_HP_PLAYING) { snprintf(t, sizeof t, "%d  In battle", m->station); sc = accent[0]; }
         else if (m->state == NET_HP_MATCHED) { snprintf(t, sizeof t, "%d  About to play", m->station); sc = accent[0]; }
-        else if (m->state == NET_HP_SEATED) { snprintf(t, sizeof t, "%d  Waiting for a rival", m->station); sc = accent[2]; }
+        else if (m->state == NET_HP_SEATED) { snprintf(t, sizeof t, "%d  Waiting", m->station); sc = accent[2]; }
+        else if (m->state == NET_HP_QUEUED) { snprintf(t, sizeof t, "%d  In line", m->station); sc = accent[2]; }
         else { snprintf(t, sizeof t, "Free"); sc = green; }
-        float ss = H * 0.024f;
-        dl->AddText(f, ss, ImVec2(x1 + cw * 0.96f - hs_w(f, ss, t), y + (mh - ss) * 0.5f), sc, t);
+        float ss = H * 0.022f;
+        dl->AddText(f, ss, ImVec2(x1 + cw * 0.97f - hs_w(f, ss, t), y + (mh - ss) * 0.5f), sc, t);
     }
-    if (h.nmembers > 6) { snprintf(t, sizeof t, "%d - %d of %d", mfirst + 1, mfirst + 6 > h.nmembers ? h.nmembers : mfirst + 6, h.nmembers); dl->AddText(f, H * 0.02f, ImVec2(x1, top + H * 0.045f + (mh + mgap) * 6), dim, t); }
+    if (h.nmembers > MV) {                               /* the scrollbar: drag it, click its track, or the wheel */
+        const float tx = x1 + cw + H * 0.012f, tw = H * 0.009f, th = (mh + mgap) * MV - mgap;
+        dl->AddRectFilled(ImVec2(tx, ly0), ImVec2(tx + tw, ly0 + th), IM_COL32(20, 20, 44, 220), tw * 0.5f);
+        float kh = th * (float)MV / (float)h.nmembers; if (kh < H * 0.03f) kh = H * 0.03f;
+        float ky = ly0 + (th - kh) * (mmax ? (float)mtop / (float)mmax : 0.0f);
+        ImVec2 mp = io.MousePos;
+        int over = mp.x >= tx - tw && mp.x <= tx + tw * 2.0f && mp.y >= ly0 && mp.y <= ly0 + th;
+        static int drag;
+        if (over && io.MouseClicked[0]) drag = 1;
+        if (!io.MouseDown[0]) drag = 0;
+        if (drag && th > kh) { float r = (mp.y - ly0 - kh * 0.5f) / (th - kh); if (r < 0) r = 0; if (r > 1) r = 1; mtop = (int)(r * (float)mmax + 0.5f); }
+        dl->AddRectFilled(ImVec2(tx, ky), ImVec2(tx + tw, ky + kh), drag || over ? white : IM_COL32(150, 140, 230, 255), tw * 0.5f);
+        snprintf(t, sizeof t, "%d - %d of %d   Up / Down: more", mtop + 1, mtop + MV > h.nmembers ? h.nmembers : mtop + MV, h.nmembers);
+        dl->AddText(f, H * 0.02f, ImVec2(x1, ly0 + (mh + mgap) * MV), dim, t);
+    }
     /* ---- the box: a challenge to answer, or what to do next */
     ImVec2 i0(x1, H * 0.655f), i1(x1 + cw, H * 0.895f);
     {   const float ki = H * 0.03f;
@@ -3307,7 +3358,7 @@ static void draw_hall_screen(void) {
         hs_slant(dl, p0, p1, H * 0.035f, IM_COL32(70, 20, 28, 252), IM_COL32(30, 8, 12, 252));
         hs_slant(dl, p0, ImVec2(p1.x, p0.y + H * 0.008f), H * 0.001f, accent[0], accent[0]);
         hs_slant_edge(dl, p0, p1, H * 0.035f, hs_alpha(accent[0], 0.7f + 0.3f * hs_pulse(4)), H * 0.005f);
-        const char *q = "Are you sure you want to leave the Custom Room?";
+        const char *q = "Are you sure you want to leave the Ranked Room?";
         float qs = H * 0.032f; hs_fit(cut, sizeof cut, f, qs, (p1.x - p0.x) * 0.9f, q);
         hs_text(dl, f, qs, ImVec2((W - hs_w(f, qs, cut)) * 0.5f, p0.y + H * 0.035f), gold, cut);
         const char *t2 = h.state == NET_HP_QUEUED ? "You lose your place in line, and your station." : h.state != NET_HP_FREE ? "You leave your station too." : "You can come back with the room's code.";
@@ -3414,7 +3465,7 @@ static void draw_hall_screen(void) {
         hs_button(dl, f, bs, &bx, by, "A", rematch ? "Rematch" : g_hs_col == 0 ? aw : "Challenge");
         if (h.ready_me >= 0) { if (h.state == NET_HP_SEATED || h.state == NET_HP_MATCHED) hs_button(dl, f, bs, &bx, by, "+", h.ready_me == 1 ? "Not ready" : "Ready"); }
         else if (!rbn_hs_waiting() && !nnhid_pilot_on() && h.state != NET_HP_PLAYING) hs_button(dl, f, bs, &bx, by, "+", "Get ready");
-        hs_button(dl, f, bs, &bx, by, "B", "Leave the room");
+        hs_button(dl, f, bs, &bx, by, "B", h.state == NET_HP_FREE ? "Leave the room" : h.state == NET_HP_QUEUED ? "Leave the line" : "Stand up");
         if (h.state == NET_HP_QUEUED) hs_button(dl, f, bs, &bx, by, "Y", "Leave the line"); else if (h.state != NET_HP_FREE) hs_button(dl, f, bs, &bx, by, "Y", "Stand up");
         hs_button(dl, f, bs, &bx, by, "X", "Fighter");
         hs_button(dl, f, bs, &bx, by, "R", "Stage");

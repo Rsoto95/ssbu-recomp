@@ -2287,6 +2287,7 @@ void net_arena_kick(const char *name) {
  * when it arrives twice. An older lobby never answers: `known` stays 0 and F1 says so. */
 #define T_HALL 41
 #define T_HALL_STATE 42
+#define T_HALL_ROSTER 46                                /* (2026-12-05, lobby 2.5) the whole room: page u8, pages u8, members u8, n u8, n x {address u32, name[32], state u8, station u8, rank u8, rating u16} */
 #define T_HALL_LIST 45                                  /* (2026-12-04, lobby 2.1) the open halls: n u8 + n x {code[5], members u8, playing u8, name length u8, name} */
 static SRWLOCK g_hall_lock = SRWLOCK_INIT;
 static NetHall g_hall;                                  /* (g_hall_lock) the lobby's last HALL_STATE */
@@ -2471,9 +2472,40 @@ const char *net_hall_name(const NetHall *h, uint32_t ip) {
     for (int i = 0; ip && i < h->nmembers; i++) if (h->members[i].ip == ip) return h->members[i].name;
     return "";
 }
+/* (2026-12-05, owner: "every connected player with their medal and rating, with a scrollbar") lobby 2.5 HALL_ROSTER: the
+ * whole room in pages of 30; once all pages of a set came it replaces the short member list (this player first) */
+static void hall_name(char *out, const uint8_t *p);
+static NetHallMember g_ro_stage[NET_HALL_MEMBERS], g_ro[NET_HALL_MEMBERS];
+static int g_ro_n, g_ro_stage_n, g_ro_mask, g_ro_pages;
+static uint64_t g_ro_at;
+static void hall_roster(const uint8_t *p, int n) {     /* (client thread) */
+    if (n < 4) return;
+    int page = p[0], pages = p[1], total = p[2], k = p[3];
+    if (pages < 1 || pages > 8 || page >= pages) return;
+    if (page == 0 || pages != g_ro_pages) { g_ro_mask = 0; g_ro_pages = pages; g_ro_stage_n = total > NET_HALL_MEMBERS ? NET_HALL_MEMBERS : total; memset(g_ro_stage, 0, sizeof g_ro_stage); }
+    for (int i = 0, o = 4; i < k && o + 41 <= n; i++, o += 41) {
+        int at = page * 30 + i;
+        if (at >= g_ro_stage_n) break;
+        NetHallMember *m = &g_ro_stage[at];
+        m->ip = g32(p + o); hall_name(m->name, p + o + 4); m->state = p[o + 36]; m->station = p[o + 37]; m->rank = p[o + 38]; m->rating = g16(p + o + 39);
+    }
+    g_ro_mask |= 1 << page;
+    if (g_ro_mask != (1 << pages) - 1) return;
+    AcquireSRWLockExclusive(&g_hall_lock);
+    g_ro_n = 0;
+    for (int i = 0; i < g_ro_stage_n; i++) if (g_ro_stage[i].ip == g_ip) g_ro[g_ro_n++] = g_ro_stage[i];       /* (this player first) */
+    for (int i = 0; i < g_ro_stage_n; i++) if (g_ro_stage[i].ip != g_ip && g_ro_n < NET_HALL_MEMBERS) g_ro[g_ro_n++] = g_ro_stage[i];
+    g_ro_at = GetTickCount64();
+    ReleaseSRWLockExclusive(&g_hall_lock);
+    g_ro_mask = 0;
+}
 void net_hall_get(NetHall *o) {
     AcquireSRWLockShared(&g_hall_lock);
     *o = g_hall;
+    if (g_ro_n && GetTickCount64() - g_ro_at < 25000 && g_hall.status == NET_HALL_IN) {       /* (the whole room, newer lobby) */
+        o->nmembers = g_ro_n; memcpy(o->members, g_ro, sizeof g_ro[0] * (size_t)g_ro_n);
+        if (o->total < g_ro_n) o->total = g_ro_n;
+    }
     ReleaseSRWLockShared(&g_hall_lock);
     o->asked = (int)g_hall_in;
     o->me = g_ip;
@@ -2525,6 +2557,10 @@ void net_hall_op(int op, uint32_t arg, const char *code) {
     } else if (op == NET_HALL_LEAVE) {
         InterlockedExchange(&g_hall_in, 0);
         AcquireSRWLockExclusive(&g_hall_lock); memset(g_hall_want, 0, sizeof g_hall_want); g_hall.status = NET_HALL_OUT; ReleaseSRWLockExclusive(&g_hall_lock);
+        /* (2026-12-05, owner: "leaving clears everything") no rematch word, rival, parked game or pilot left over */
+        InterlockedExchange(&g_hall_ready, 1); InterlockedExchange(&g_hall_played, 0); InterlockedExchange(&g_hall_playing_opp, 0);
+        InterlockedExchange(&g_hall_parked, 0); InterlockedExchange(&g_hall_by_pilot, 0);
+        nnhid_pilot(-1);
         say("hall: leaving");
     }
     g_hall_arg = arg;
@@ -2587,7 +2623,7 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
     h.state = p[10]; h.station = p[11]; h.opp = g32(p + 12); hall_name(h.opp_name, p + 16); h.secs = g16(p + 48);
     h.from = g32(p + 50); hall_name(h.from_name, p + 54); h.to = g32(p + 86);
     int o = 91, k = p[90];
-    for (int i = 0; i < k && o + 38 <= n; i++, o += 38) if (h.nmembers < 30) {
+    for (int i = 0; i < k && o + 38 <= n; i++, o += 38) if (h.nmembers < NET_HALL_MEMBERS) {
         NetHallMember *m = &h.members[h.nmembers++];
         m->ip = g32(p + o); hall_name(m->name, p + o + 4); m->state = p[o + 36]; m->station = p[o + 37];
     }
@@ -3441,6 +3477,9 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_HALL_LIST:
             if (g_joined) hall_list(buf + 4, n - 4);
+            break;
+        case T_HALL_ROSTER:
+            if (g_joined) hall_roster(buf + 4, n - 4);
             break;
         case T_ARENA_STATE:
             if (g_joined) arena_state(buf + 4, n - 4);

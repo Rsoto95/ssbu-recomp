@@ -82,6 +82,7 @@ static uint64_t g_root_owner, g_root_requests;        /* seen when BootSequenceS
 static enum { MS_OFF, MS_WAITING, MS_COUNTING, MS_ASKED, MS_JUMPED, MS_DONE } g_state;
 static volatile long long g_count, g_wait = 120;
 static volatile int g_again;                          /* the hall's rematch: Smash's next Stage screen is skipped too */
+static volatile int g_home, g_home_now;               /* (2026-12-05) the room was left: at Smash's next Stage screen, back to the main menu */
 static int g_trace, g_hooks_on;
 static char g_last_scene[64];                         /* the last scene asked for (game thread) */
 
@@ -125,7 +126,7 @@ static void trace_request(Ctx *c, const char *how) {
 static void on_request(Ctx *c) {
     char to[64]; name_read(c->x[1], to, sizeof to);
     memcpy(g_last_scene, to, sizeof g_last_scene);
-    if (!strcmp(to, "MainMenuScene")) g_again = 0;
+    if (!strcmp(to, "MainMenuScene")) { g_again = 0; g_home = 0; g_home_now = 0; }
     if (g_trace && !strcmp(to, "MeleeScene")) { uint64_t sel = GA(0x71053097c0ULL); uint32_t cur = 0, sid = 0; uint64_t ui = 0; safe_read(GA(0x7105309968ULL), &cur, 4); if (cur > 2) cur = 0;
         safe_read(sel + 0x20ull * cur, &ui, 8); safe_read(MATCH_BLOCK + 0x420, &sid, 4);      /* (trace) the stage of this fight: its ui_stage choice and the stage id the game made of it */
         printf("[scene] the fight's stage: ui_stage %016llx, stage id 0x%x (match block + 0x420)%c", (unsigned long long)ui, sid, 10);
@@ -178,6 +179,14 @@ static void sequence_update_hook(Ctx *c, void *user) {
     (void)user;
     g_orig_sequence_update(c);
     if (g_state == MS_COUNTING && ++g_count >= g_wait) start_smash(c);
+    if (g_home_now && g_root_owner) {                   /* (2026-12-05) the room was left: Smash ends, the menu queued behind it comes back */
+        g_home_now = 0;
+        if (!sr64(g_root_requests + LIST_COUNT)) ask_root(c, "MenuSequenceScene", 0);
+        Ctx k = *c; k.x[31] = (c->x[31] - 0x800) & ~15ull; k.x[0] = g_root_owner; k.x[1] = 0;
+        call_guest(&k, GA(FN_SCENE_END));
+        g_state = MS_DONE;
+        printf("[match start] the Custom Room was left: Smash ended, back to the main menu\n"); fflush(stdout);
+    }
 }
 
 static void smash_step_hook(Ctx *c, void *user) {
@@ -191,6 +200,8 @@ static void smash_step_hook(Ctx *c, void *user) {
             if (g_state == MS_ASKED && asked == SMASH_RULES) {
                 wr32(slot, SMASH_INGAME_CALL); asked = SMASH_INGAME_CALL; g_state = MS_JUMPED;
                 printf("[match start] Smash's Rules / Stage / Character screens skipped: straight to the fight\n"); fflush(stdout);
+            } else if (g_home && asked == SMASH_STAGE) {           /* (2026-12-05) the room was left: not this screen, the main menu */
+                g_home = 0; g_home_now = 1;
             } else if (g_again && asked == SMASH_STAGE) {          /* after the results: the hall's rematch */
                 wr32(slot, SMASH_INGAME_CALL); asked = SMASH_INGAME_CALL; g_again = 0; g_state = MS_JUMPED;
                 printf("[match start] rematch: Smash's Stage / Character screens skipped: straight to the next fight\n"); fflush(stdout);
@@ -249,6 +260,16 @@ int match_start_now(void) {
 }
 /* The hall, after a match: when Smash leaves the results for its Stage screen, it goes straight to the next fight (and
  * its handshake) instead. 1 = taken. */
+/* (2026-12-05, owner: "leaving the Custom Room must clear everything and take you to the main menu") any thread: no rematch;
+ * a game away from the main menu (in Smash: its fight, results or screens) goes back to it at Smash's next Stage screen.
+ * SSBU_HALL_HOME=0: off (the Stage screen shows, as before). */
+void match_start_home(void) {
+    g_again = 0;
+    const char *e = getenv("SSBU_HALL_HOME");
+    if ((e && e[0] == '0') || !g_hooks_on || !g_root_owner || !strcmp(g_last_scene, "MainMenuScene")) return;
+    g_home = 1;
+    printf("[match start] the Custom Room was left: back to the main menu after this fight\n"); fflush(stdout);
+}
 int match_start_again(void) {
     if (!g_hooks_on) return 0;
     g_again = 1;
