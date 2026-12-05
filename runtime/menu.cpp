@@ -3825,6 +3825,7 @@ static void gc_pro_notice(void) {
     }
 }
 
+#include "tourney_screen.inc"                  /* (2026-12-05) the Tournament screen (every platform) */
 #ifdef _WIN32
 /* (fork, 2026-11-01) a newer version found while playing: "Play SSBU.bat" (run.py update_watch) asks GitHub every 10 minutes
  * and writes SSBU_UPDATE_FLAG (the new commit's first 7 characters). Here: a message (again every 20 minutes) and, at the top
@@ -3864,7 +3865,6 @@ static const char k_fw_text[] =
     "El Firewall de Windows bloquea el juego: tus partidas van por el servidor (mas ping). Cierra el juego, abrelo con\n"
     "\"Play SSBU.bat\" y presiona SI cuando Windows pida permiso.";
 #ifdef _WIN32
-#include "tourney_screen.inc"                  /* (2026-12-05) the Tournament screen */
 extern "C" int rbn_started(void);
 extern "C" int net_rb_direct(void);
 #endif
