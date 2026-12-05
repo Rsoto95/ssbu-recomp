@@ -382,7 +382,7 @@ static int rbs_popc(LONG v) { int n = 0; while (v) { n += (int)(v & 1); v >>= 1;
 int rbn_spectating(void) { return g_spec != 0; }
 /* Esc (this game's window in front) or B on any controller, held 0.3 s; SSBU_RB_NET_TEST_CANCEL=<s>: as if pressed after s seconds (test) */
 static volatile LONG g_hs_stop_req;                     /* (2026-12-05) the hall was left from its screen: the wait ends (menu.cpp) */
-void rbn_hs_stop(void) { if (g_hs_waiting) InterlockedExchange(&g_hs_stop_req, 1); }
+void rbn_hs_stop(void) { if (g_hs_waiting || g_rbs_wait) InterlockedExchange(&g_hs_stop_req, 1); }      /* (2026-12-05: a spectator's wait too) */
 static int hs_stop_pressed(double waited_ms) {
     if (InterlockedExchange(&g_hs_stop_req, 0)) return 1;
     static ULONGLONG since; static double test = -2;
@@ -423,6 +423,28 @@ static void hs_stage_rule(RbhMatch *m, const RbhMatch *peer) {
     fflush(stdout);
 }
 int rbn_hs_waiting(void) { return g_hs_waiting != 0; }     /* (menu.cpp: the hall's screen opens while the game waits here) */
+/* (2026-12-05, owner: "B cancels the start for one game only, and leaving puts you in a match with a CPU you cannot
+ * control") a hall's match not agreed yet is never given up for B: both games go back to waiting in the hall (its screen
+ * opens), not ready; the other game is told (REFUSE) and does the same; the lobby frees the station (NOT_READY with 1).
+ * Only leaving the room ends the wait the old way (a match on this PC only, player 1 walks off). */
+static void hs_hall_unpair(long round, const char *why, int tell) {
+    void menu_hall_screen_open_now(void);
+    NetMatch mm; net_match_get(&mm);
+    if (mm.kind == 2 && (mm.state == MM_ASKING || mm.state == MM_SEARCHING || mm.state == MM_MATCHED)) net_match_cancel();
+    AcquireSRWLockExclusive(&g_hs_lock);
+    uint32_t echo = g_hs_peer_nonce;
+    do g_hs_nonce = (uint32_t)hs_rand(); while (!g_hs_nonce);
+    g_hs_peer_nonce = 0; g_hs_have_peer = g_hs_have_prop = 0; g_hs_accepted = g_hs_refused = 0; g_hs_why[0] = 0;
+    ReleaseSRWLockExclusive(&g_hs_lock);
+    if (tell && echo) for (int k = 0; k < 3; k++) { hs_refuse(echo, "hall: the start was cancelled"); Sleep(20); }
+    if (g_rbs_gid) rbs_native("hall: the fighters cancelled the start", -1);      /* (the line's games stop waiting to watch: back to the hall) */
+    AcquireSRWLockExclusive(&g_rbs_lock); g_rbs_gid = 0; g_rbs_seats = 0; g_rbs_bad = 0; ReleaseSRWLockExclusive(&g_rbs_lock);
+    InterlockedExchange(&g_rbs_need, 0); InterlockedExchange(&g_rbs_loose, 0);
+    net_hall_op(NET_HALL_NOT_READY, 1, "");
+    menu_notice(NULL);
+    menu_hall_screen_open_now();
+    printf("[rbnet] handshake %ld: hall: %s: no match now; this game waits in the hall again (both press + again)\n", round, why); fflush(stdout);
+}
 int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
     if (!rbn_handshake_wanted() || rbn_on() <= 0 || g_loop) return 0;
     LONG round = InterlockedIncrement(&g_hs_round);
@@ -567,8 +589,18 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
            (unsigned long long)mine->chara[0], mine->colour[0], limit / 1000.0, g_hs_nonce);
     fflush(stdout);
     NetMatch mm; memset(&mm, 0, sizeof mm);
+    uint64_t b_quiet = 0;                               /* (2026-12-05) after a B in a hall: B is not read again for a moment */
+hs_loop:
     for (;;) {
         uint64_t now = GetTickCount64();
+        if (hall && g_hs_refused == 2 && !g_hs_have_prop) {      /* (2026-12-05) the other fighter cancelled the start (or gave up): back to waiting, not a CPU match */
+            hs_hall_unpair(round, "the other player cancelled the start", 0);
+            phase = 0; ar_wait = 1; t0 = now; b_quiet = now + 1500; continue;
+        }
+        if (hall && phase == 1 && !g_hs_have_prop) {    /* (the lobby says the other one left before the games met) */
+            net_match_get(&mm);
+            if (mm.kind == 2 && mm.state == MM_PEER_LEFT) { hs_hall_unpair(round, "the other player left before the match", 0); phase = 0; ar_wait = 1; t0 = now; b_quiet = now + 1500; continue; }
+        }
         if (g_hs_refused) break;
         {   uint64_t hc = find ? net_hall_chara() : 0;      /* (2026-11-21) a hall: the fighter chosen in its screen, until the match is agreed */
             if (hc && hc != mine->chara[0] && !g_hs_have_prop) { ((RbhMatch *)mine)->chara[0] = hc; printf("[rbnet] handshake %ld: hall: this player's fighter is the one chosen in the hall's screen (ui_chara %016llx)\n", (long)round, (unsigned long long)hc); fflush(stdout); } }
@@ -584,7 +616,19 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
         if (hall && phase == 0 && !ar_wait && (double)(now - t0) > limit) { t0 = now; net_match_find_rb(); printf("[rbnet] handshake %ld: hall: the rival's game is not searching yet: asking the lobby again\n", (long)round); fflush(stdout); }
         if (hall && phase == 1 && g_hs_have_peer && !g_hs_have_prop && (double)(now - t0) <= 310000.0) { }      /* (2026-12-04) a hall: both fighters are here; player 1 waits for its line (above, 5 min at most): no 2-min limit */
         else if (!ar_wait && (double)(now - t0) > limit) { snprintf(g_hs_why, sizeof g_hs_why, phase ? "no answer from the other player after %.0f s" : "no opponent found in %.0f s", limit / 1000.0); break; }
-        if (hs_stop_pressed((double)(now - t0))) { snprintf(g_hs_why, sizeof g_hs_why, "stopped waiting (Esc / B) after %.0f s", (now - t0) / 1000.0); stopped = 1; break; }
+        {   int leave = g_hs_stop_req != 0;             /* (2026-12-05) the room was left (menu.cpp): the only way out of a hall's wait */
+            if (now >= b_quiet && hs_stop_pressed((double)(now - t0))) {
+                if (hall && !leave && !g_hs_have_prop) {
+                    b_quiet = now + 1500;
+                    if (phase == 1) { hs_hall_unpair(round, "B: this player cancelled the start", 1); phase = 0; ar_wait = 1; t0 = now; continue; }
+                    { void menu_hall_screen_open_now(void); menu_hall_screen_open_now(); }      /* (waiting in the hall: B shows its screen) */
+                } else {
+                    if (leave) snprintf(g_hs_why, sizeof g_hs_why, "you left the Ranked Room");
+                    else snprintf(g_hs_why, sizeof g_hs_why, "stopped waiting (Esc / B) after %.0f s", (now - t0) / 1000.0);
+                    stopped = 1; break;
+                }
+            }
+        }
         if (phase == 0 && !ar_wait) {                   /* (R3 net3) the lobby's opponent search */
             net_match_get(&mm);
             if (mm.kind == 2 && (mm.state == MM_MATCHED || mm.state == MM_TOGETHER) && mm.peer) {
@@ -728,6 +772,12 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
         printf("[rbnet] handshake %ld: hall: the match of this player's station starts (match id %08x): this game watches it from place %d in the line\n", (long)round, watch_gid, watch_seat - 1); fflush(stdout);
         InterlockedExchange(&g_spec_hall, 1);
         int r = rbs_spectate(round, watch_gid, 2 + watch_nq, watch_seat, sor, mine, out);
+        if (r < 0) {                                    /* (2026-12-05) a hall's line: not watched (B, or the fighters cancelled): back to waiting in the hall, no CPU match */
+            InterlockedExchange(&g_spec_hall, 0);
+            AcquireSRWLockExclusive(&g_hs_lock); g_hs_waiting = 1; ReleaseSRWLockExclusive(&g_hs_lock);
+            spec_now = 0; ar_wait = 1; t0 = GetTickCount64(); b_quiet = t0 + 1500; phase = 0;
+            goto hs_loop;
+        }
         if (!r) InterlockedExchange(&g_spec_hall, 0);
         else g_hs_lwr = 1;
         return r;
@@ -1615,12 +1665,13 @@ static int rbs_spectate(long round, uint32_t gid, int players, int seat, const i
     printf("[rbnet] spectator: handshake %ld: a Battle Arena's match (arena %u, %d members, fighting seats %d and %d; this game is seat %d and watches): HELLO to the arena's group every 100 ms, waiting for player 1's MATCH (at most %.0f s)\n",
            round, gid, players, sor[0], sor[1], seat, limit / 1000.0);
     fflush(stdout);
-    uint64_t t0 = GetTickCount64(), last_tx = 0, last_note = 0, last_log = t0, last_redraw = 0, presents_at = t0; long long presents = nvn_front_presents(), hellos = 0; int stopped = 0;
+    uint64_t t0 = GetTickCount64(), last_tx = 0, last_note = 0, last_log = t0, last_redraw = 0, presents_at = t0; long long presents = nvn_front_presents(), hellos = 0; int stopped = 0, left_room = 0;
     for (;;) {
         uint64_t now = GetTickCount64();
         if (g_rbs_got) break;
         if ((double)(now - t0) > limit) break;
-        if (hs_stop_pressed((double)(now - t0))) { stopped = 1; break; }
+        {   int lv = g_hs_stop_req != 0;
+            if (hs_stop_pressed((double)(now - t0))) { stopped = 1; left_room = lv; break; } }
         if (now - last_tx >= 100) { last_tx = now; rbs_send(&h, sizeof h); hellos++; }
         if (now - last_note >= 250) { last_note = now; char t[400];
             if (g_spec_hall) snprintf(t, sizeof t, "You are in line: you watch this match.\nWaiting for the fighters to start it (%.0f s).\nPress Esc or hold B to stop waiting.", (now - t0) / 1000.0);
@@ -1641,6 +1692,15 @@ static int rbs_spectate(long round, uint32_t gid, int players, int seat, const i
     else if (got != 1) snprintf(why, sizeof why, "no MATCH from player 1 in %.0f s", limit / 1000.0);
     else if (!mm.m.seed || mm.match_id != mid) snprintf(why, sizeof why, "the MATCH message is damaged (match id %08x, %08x from its seed)", mm.match_id, mid);
     else if (mm.seat_of_rank[0] != sor[0] || mm.seat_of_rank[1] != sor[1]) snprintf(why, sizeof why, "player 1 says seats %d and %d fight, this game sees %d and %d", mm.seat_of_rank[0], mm.seat_of_rank[1], sor[0], sor[1]);
+    if (why[0] && g_spec_hall && !left_room) {                        /* (2026-12-05, owner: "a spectator's B takes him out so he does not watch") out of the line, the fighters'
+                                                           match goes on (no refusing HELLO: it ended theirs); this game waits in the hall again */
+        void menu_hall_screen_open_now(void);
+        if (stopped) net_hall_op(NET_HALL_UNQUEUE, 0, "");
+        menu_hall_screen_open_now();
+        printf("[rbnet] spectator: handshake %ld: hall: %s after %.1f s: %s, back to waiting in the hall\n", round, why, (GetTickCount64() - t0) / 1000.0, stopped ? "out of the line" : "not watched");
+        fflush(stdout);
+        return -1;
+    }
     if (why[0]) {
         if (got != 2) rbs_native(why, seat);           /* (player 1, if it still waits for this HELLO, gives up at once) */
         if (g_spec_hall) {                              /* (2026-12-04) a hall's line: no fight of its own (it had CPUs): this one is left at once, back to the hall */

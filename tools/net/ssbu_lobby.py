@@ -2403,6 +2403,16 @@ class Lobby(TourneyMixin):
                 self.say("hall %s: %s is back%s" % (h.code, c.name, (": waiting for " + ", ".join(left)) if left else (": everyone is back" if st_ is not None else "")))
                 if st_ is not None and not left:
                     self.hall_try_pair(st_, now)
+        elif op == H_NOT_READY and arg == 1 and h.station_of(c) is not None and h.station_of(c).playing and c in h.station_of(c).players:
+            st_ = h.station_of(c)                   # 2.5 (2026-12-05, owner: "B cancels the start for both"): the games met but the fight was
+            st_.playing, st_.both_at, st_.go_told = False, None, False      # not agreed yet: no match; both press + again
+            st_.new_match()                         # (a new match id: the line watches the next one)
+            for x in st_.players:
+                x.hall_ready = False
+            for x in list(st_.players) + list(st_.queue):
+                x.hall_back = True
+            changed = True
+            self.say("hall %s: station %d: %s cancelled the start: both press + again" % (h.code, st_.n, c.name))
         elif op in (H_READY, H_NOT_READY) and h.station_of(c) is not None and (op == H_READY) != c.hall_ready and not (op == H_READY and h.station_of(c).playing):
             c.hall_ready, changed = op == H_READY, True     # (2.5: a + while the station's match is on is late: not taken)
             self.say("hall %s: %s is %sready" % (h.code, c.name, "" if c.hall_ready else "not "))
@@ -2442,6 +2452,9 @@ class Lobby(TourneyMixin):
             return
         st.last_seed, st.playing, st.at = seed, False, now
         st.new_match()
+        for x in list(st.players) + list(st.queue):  # 2.5 (2026-12-05: a match over 180 s long made everyone "back" at its result,
+            if not x.hall_back:                      # and the next one started with a game still on its results): HALL_BACK_FOR counts from the result
+                x.hall_back_at = now
         for x in st.players:                        # 2.5: the next match only after both press + again
             x.hall_ready = False
         st.both_at, st.go_told = None, False

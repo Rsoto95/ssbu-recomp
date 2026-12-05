@@ -2852,9 +2852,11 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
     if (down & (BIT(B_MINUS) | BIT(B_ZR))) g_hs_ask_leave = 1;      /* (2026-12-04, owner: a GameCube controller has no -: its Z (= ZR) too; 2026-12-05: asked first) */
     if (down & BIT(B_B)) {                               /* (2026-12-05, owner: "B takes you out of the battle and makes you free") */
         if (h.state == NET_HP_FREE) g_hs_ask_leave = 1;  /* (free already: B asks to leave the room) */
-        else {
+        else if (h.state != NET_HP_QUEUED && h.ready_me == 1) {      /* (2026-12-05, owner: "B by one who is about to play cancels the start") ready: B takes the + back, the match does not start (for both) */
+            net_hall_op(NET_HALL_NOT_READY, 0, "");
+            printf("menu: hall screen: B: the start cancelled (not ready)%c", 10); fflush(stdout);
+        } else {                                         /* (the game keeps waiting in the hall: no CPU match, no main menu) */
             net_hall_op(h.state == NET_HP_QUEUED ? NET_HALL_UNQUEUE : NET_HALL_STAND, 0, "");
-            if (rbn_hs_waiting()) { rbn_hs_stop(); match_start_home(); }      /* (the game waited for that match: it leaves it, back to the main menu) */
             printf("menu: hall screen: B: %s, free now%c", h.state == NET_HP_QUEUED ? "out of the line" : "stood up", 10); fflush(stdout);
         }
     }
@@ -3465,7 +3467,7 @@ static void draw_hall_screen(void) {
         hs_button(dl, f, bs, &bx, by, "A", rematch ? "Rematch" : g_hs_col == 0 ? aw : "Challenge");
         if (h.ready_me >= 0) { if (h.state == NET_HP_SEATED || h.state == NET_HP_MATCHED) hs_button(dl, f, bs, &bx, by, "+", h.ready_me == 1 ? "Not ready" : "Ready"); }
         else if (!rbn_hs_waiting() && !nnhid_pilot_on() && h.state != NET_HP_PLAYING) hs_button(dl, f, bs, &bx, by, "+", "Get ready");
-        hs_button(dl, f, bs, &bx, by, "B", h.state == NET_HP_FREE ? "Leave the room" : h.state == NET_HP_QUEUED ? "Leave the line" : "Stand up");
+        hs_button(dl, f, bs, &bx, by, "B", h.state == NET_HP_FREE ? "Leave the room" : h.state == NET_HP_QUEUED ? "Leave the line" : h.ready_me == 1 ? "Cancel the start" : "Stand up");
         if (h.state == NET_HP_QUEUED) hs_button(dl, f, bs, &bx, by, "Y", "Leave the line"); else if (h.state != NET_HP_FREE) hs_button(dl, f, bs, &bx, by, "Y", "Stand up");
         hs_button(dl, f, bs, &bx, by, "X", "Fighter");
         hs_button(dl, f, bs, &bx, by, "R", "Stage");
