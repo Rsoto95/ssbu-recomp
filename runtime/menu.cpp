@@ -3072,7 +3072,7 @@ static void draw_hall_screen(void) {
                 if (st->nq > 3) snprintf(q + n_, sizeof q - n_, " +%d", st->nq - 3);
                 snprintf(t, sizeof t, "Line: %s", q);
                 hs_fit(cut, sizeof cut, f, H * 0.022f, cw * 0.62f, t); dl->AddText(f, H * 0.022f, ImVec2(x0 + cw - hs_w(f, H * 0.022f, cut), y + H * 0.012f), me_in ? gold : dim, cut);
-            } else { snprintf(t, sizeof t, "Score  %d - %d", st->w1, st->w2); dl->AddText(f, H * 0.024f, ImVec2(x0 + cw - hs_w(f, H * 0.024f, t), y + H * 0.01f), dim, t); }
+            }                                             /* (2026-12-05) the score: under the VS, also with a line */
         }
         ImVec2 b0(x0, y + H * 0.045f), b1(x0 + cw, y + H * 0.165f);
         const float kk = (b1.y - b0.y) * 0.22f;          /* the cards' slant */
@@ -3148,6 +3148,16 @@ static void draw_hall_screen(void) {
         float vs = H * 0.058f * (st && st->playing ? 0.94f + 0.1f * hs_pulse(5) : 1.0f);      /* the big VS, Smash's: white, a red or a purple rim */
         hs_text_outline(dl, F, vs, ImVec2(x0 + (cw - hs_w(F, vs, "VS")) * 0.5f, b0.y + ((b1.y - b0.y) - vs) * 0.5f), st && st->p2 ? IM_COL32(255, 245, 200, 255) : IM_COL32(200, 200, 230, 200),
                         st && st->playing ? IM_COL32(200, 20, 30, 255) : IM_COL32(70, 50, 160, 255), "VS");
+        if (st && st->p2) {                              /* (2026-12-05, owner: "cuando una estacion tiene mas de 2 personas no se mira el score")
+                                                          * the station's score on a dark plate under the VS: its line's names took its
+                                                          * place above the card */
+            float ss = H * 0.026f; snprintf(t, sizeof t, "%d - %d", st->w1, st->w2);
+            float tw = hs_w(F, ss, t), cx = x0 + cw * 0.5f, cy = b0.y + (b1.y - b0.y) * 0.86f;
+            ImVec2 p0(cx - tw * 0.5f - ss * 0.45f, cy - ss * 0.62f), p1(cx + tw * 0.5f + ss * 0.45f, cy + ss * 0.62f);
+            dl->AddRectFilled(p0, p1, IM_COL32(8, 8, 20, 235), ss * 0.3f);
+            dl->AddRect(p0, p1, st->playing ? hs_alpha(accent[0], 0.8f) : IM_COL32(255, 205, 60, 200), ss * 0.3f, 0, H * 0.0022f);
+            dl->AddText(F, ss, ImVec2(cx - tw * 0.5f, cy - ss * 0.5f), IM_COL32(255, 245, 200, 255), t);
+        }
     }
     if (nslots > 4) { snprintf(t, sizeof t, "%d - %d of %d", first + 1, first + 4, nslots); dl->AddText(f, H * 0.02f, ImVec2(x0, top + rh * 4 - H * 0.004f), dim, t); }
     /* ---- the players (2026-12-05, owner: "every connected player, with their medal and rating, and a scrollbar"; lobby 2.5) */
