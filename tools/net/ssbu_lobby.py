@@ -156,6 +156,9 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ratelimit import Bucket, no_control      # noqa: E402  (2026-12-05, security: next to this file)
+
 try:                         # ladder.py from this file's own directory (python -I leaves that directory out of sys.path)
     import importlib.util
     _spec = importlib.util.spec_from_file_location("ladder", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ladder.py"))
@@ -264,7 +267,9 @@ def hdr(kind):
 
 
 def text(raw):
-    return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+    """a NUL-ended string from a packet, without control characters (2026-12-05: a name with a newline forged log lines,
+    and the WhatsApp bot reads the log)"""
+    return no_control(raw.split(b"\0", 1)[0].decode("utf-8", "replace"))
 
 
 def vip_text(ip):
@@ -1230,6 +1235,9 @@ class TourneyMixin:
     def web_nonce(self, now):
         """a one-use challenge for the login (valid 2 minutes)"""
         self.web_nonces = {n: t for n, t in getattr(self, "web_nonces", {}).items() if t > now}
+        if len(self.web_nonces) >= 5000:               # (2026-12-05, security: never without end; the oldest go)
+            for k in sorted(self.web_nonces, key=self.web_nonces.get)[:2500]:
+                del self.web_nonces[k]
         n = secrets.token_hex(16)
         self.web_nonces[n] = now + 120.0
         return {"nonce": n}
@@ -1429,6 +1437,7 @@ class Lobby(TourneyMixin):
         self.lq_gone = {}         # (ladder match id, entrant) -> since when its game is gone (lq_guard)
         self.web_q = queue.Queue()   # (2026-11-02) the web page's organizer actions, done on the lobby's own thread
         self.web_tokens = {}      # token -> (account id hex, name, until): an organizer logged in on the web page
+        self.join_limit = Bucket(rate=1 / 3.0, burst=20)    # (2026-12-05, security) new games per address
         self.live = None          # (2026-12-04) live.Watcher: who streams now (main starts it with the ladder)
         self.arenas = {}          # 1.6: part (build, code) -> Arena
         self.halls = {}           # 1.9: (part, code) -> Hall
@@ -1665,6 +1674,8 @@ class Lobby(TourneyMixin):
                     other.at = at
                     self.by_at[at] = c = other
                     break
+        if c is None and not at[0].startswith("127.") and not self.join_limit.allow(at[0]):     # (2026-12-05, security) new games per address: a flood of
+            return                                             # JOINs can't take every virtual address (or make accounts)
         if c is None:
             ip = self.new_ip()
             if ip is None:
@@ -2959,7 +2970,7 @@ def overlay_json(lobby, name, now):
 def status_json(lobby, started, now):
     """The /status document: counts only. Never addresses, names, lobby codes or builds."""
     return json.dumps({"up": True, "players": len(lobby.by_at), "rooms": len(lobby.rooms),
-                       "searching": sum(1 for c in lobby.by_at.values() if c.search_since is not None),
+                       "searching": sum(1 for c in list(lobby.by_at.values()) if c.search_since is not None),
                        "version": "%s (protocol SU %d)" % (LOBBY_VERSION, PROTO), "uptime_s": int(now - started)})
 
 
@@ -3964,9 +3975,50 @@ def rank_picture(name):
 def start_status_server(lobby, bind, port, started):
     """Serve GET /status (and, with a ladder, /ladder, /ladder.json, /player/<name>.json) on a daemon thread. Returns the
     server (its .server_address has the real port)."""
+    login_limit = Bucket(rate=1 / 4.0, burst=20)       # (2026-12-05, security) per address: logins and nonces
+    post_limit = Bucket(rate=2.0, burst=60)            # every POST
+    get_limit = Bucket(rate=20.0, burst=200)           # every GET (an overlay polls once a second)
+    yt_limit = Bucket(rate=1 / 30.0, burst=4)          # the YouTube look-up fetches from YouTube
+    cache, cache_lock = {}, threading.Lock()           # GET JSON documents, kept 1 s (many overlays ask the same thing)
+    busy = threading.BoundedSemaphore(64)              # requests at once
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "ssbu-lobby-status"
         sys_version = ""
+        timeout = 10                                   # (2026-12-05, security) a slow client is dropped after 10 s
+
+        def caller(self):
+            """(2026-12-05) the caller's address: behind this server's own proxy (Caddy on loopback) the one it forwards;
+            None for this machine itself (the tests, MediaMTX): never limited, never cached"""
+            ip = self.client_address[0]
+            if ip in ("127.0.0.1", "::1"):
+                fwd = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+                return fwd or None
+            return ip
+
+        def limited(self, bucket):
+            """429 when the caller's address asks too fast (sent here); True then"""
+            ip = self.caller()
+            if ip is None or bucket.allow(ip):
+                return False
+            body = b'{"error":"too many requests: wait a moment"}'
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Retry-After", "5")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
+        def handle_one_request(self):
+            if not busy.acquire(timeout=5):            # (2026-12-05) at most 64 at once; the rest wait a little, then go
+                self.close_connection = True
+                return
+            try:
+                super().handle_one_request()
+            finally:
+                busy.release()
 
         def head(self, code, body, ctype):
             self.send_response(code)
@@ -4095,7 +4147,23 @@ def start_status_server(lobby, bind, port, started):
             return 404, b'{"error":"not found"}', "application/json"
 
         def do_GET(self):
-            code, body, ctype = self.route()
+            if self.limited(get_limit):
+                return
+            key = self.path.split("?", 1)[0].rstrip("/")
+            if key.endswith(".json") and self.caller() is not None:    # (2026-12-05) the JSON documents: built at most once a second
+                t = time.monotonic()
+                with cache_lock:
+                    hit = cache.get(key)
+                if hit is not None and t - hit[0] < 1.0:
+                    code, body, ctype = hit[1]
+                else:
+                    code, body, ctype = self.route()
+                    with cache_lock:
+                        if len(cache) > 500:
+                            cache.clear()
+                        cache[key] = (t, (code, body, ctype))
+            else:
+                code, body, ctype = self.route()
             self.head(code, body, ctype)
             self.wfile.write(body)
 
@@ -4104,9 +4172,12 @@ def start_status_server(lobby, bind, port, started):
             "proof": HMAC-SHA256(account key, nonce)} -> {"token", "name", "admin"};
             POST /api/tournament/<id|new>/<action> {args} with "Authorization: Bearer <token>" -> {"ok"} or {"error"}"""
             path = self.path.split("?", 1)[0].rstrip("/")
+            if self.limited(post_limit) or (path in ("/api/nonce", "/api/login", "/api/ladder_login") and self.limited(login_limit)) \
+                    or (path == "/api/stream/youtube" and self.limited(yt_limit)):
+                return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
-                if n > 8192:
+                if n > 8192 or n < 0:                  # (2026-12-05: a negative length read until the client closed)
                     raise ValueError("too big")
                 a = json.loads(self.rfile.read(n) or b"{}") if n else {}
                 if not isinstance(a, dict):
@@ -4120,7 +4191,7 @@ def start_status_server(lobby, bind, port, started):
             code, out = 404, {"error": "not found"}
             if path == "/api/stream_auth":                  # (2026-12-04) MediaMTX on this machine: may it publish / read?
                 ok = False
-                if self.client_address[0] in ("127.0.0.1", "::1") and lobby.ladder is not None and live_mod is not None:
+                if self.caller() is None and lobby.ladder is not None and live_mod is not None:     # (not via the proxy)
                     try:
                         ok, who = live_mod.stream_auth(lobby.ladder.path, a)
                     except sqlite3.Error:

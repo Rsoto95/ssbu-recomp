@@ -28,6 +28,8 @@ import struct
 import threading
 import time
 
+from ratelimit import Bucket, InUse, capped_add      # (2026-12-05, security: next to this file)
+
 WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 # PRUDP
@@ -1031,11 +1033,14 @@ def arena_query_listener(host, log, socks=None):
             data, addr = u.recvfrom(256)
         except OSError:
             continue
+        def reply(out):                                 # (2026-12-05, security) at most UDP_REPLY bytes a second to an
+            if UDP_REPLY.allow(addr[0], len(out)):      # address: a spoofed source can't make this an amplifier
+                u.sendto(out, addr)
         if data[:5] == b"SALA?" and len(data) >= 21:
-            u.sendto(sala_datagram(data, log), addr)
+            reply(sala_datagram(data, log, addr))
             continue
         if data[:7] == b"STATUS?" and len(data) >= 16 and data[7] == 2:
-            u.sendto(status_v2(struct.unpack_from("<Q", data, 8)[0]), addr)
+            reply(status_v2(struct.unpack_from("<Q", data, 8)[0]))
             continue
         if data[:7] == b"STATUS?":
             # (2026-11-02, F1 > Experimental) "STATUS!" + players online u16 + arenas u8 + per arena: code[5] (ASCII, NUL
@@ -1047,7 +1052,7 @@ def arena_query_listener(host, log, socks=None):
             out = b"STATUS!" + struct.pack("<HB", online, len(rows))
             for code, members, most in rows:
                 out += code.encode("ascii", "replace")[:5].ljust(5, b"\0") + struct.pack("<BB", min(members, 255), min(most, 255))
-            u.sendto(out, addr)
+            reply(out)
             continue
         if len(data) == 16 and socks is not None and PUBLIC_IP[0]:   # a NAT check sent to the virtual nncs2:10025
             out, via = nat_answer(data, addr, ("nncs2", 10025), socks)
@@ -1068,11 +1073,18 @@ def arena_query_listener(host, log, socks=None):
             for p in players:
                 by_seat[seats[p]] = p
             players = by_seat
-        u.sendto(b"ARENA!" + struct.pack("<IB", gid, len(players)) + b"".join(struct.pack("<Q", x) for x in players), addr)
+        reply(b"ARENA!" + struct.pack("<IB", gid, len(players)) + b"".join(struct.pack("<Q", x) for x in players))
         log("arena query from %s:%d: pid %d -> arena %d, players %s" % (addr[0], addr[1], pid, gid, players))
 
 
-def sala_datagram(data, log=None):
+def pid_elsewhere(pid, ip):
+    """(2026-12-05, security) the pid has a live Online-menu session, and none of them from this address: a SALA?
+    claiming it (join, leave, make) is someone else's (the UDP source can be forged; a pid is not a secret)"""
+    mine = [c for c in list(CLIENTS_BY_CID.values()) if getattr(c, "pid", None) == pid]
+    return bool(mine) and all(c.who.rsplit(":", 1)[0] != ip for c in mine)
+
+
+def sala_datagram(data, log=None, addr=None):
     """(2026-11-21) SALA? on the arena query port, from the game (runtime online_menu.inc), little-endian:
         "SALA?" + version u8 (1) + op u8 + pid u64 + code[5] (ASCII, NUL padded) + name length u8 + name (UTF-8, <= 32)
     op 0: still here (every 30 s; with a code: still a member of it) / 1: enter the sala `code` / 2: leave / 3: make a sala.
@@ -1085,6 +1097,10 @@ def sala_datagram(data, log=None):
     n = min(data[20], 32)
     name = data[21:21 + n].decode("utf-8", "replace").strip()
     status = 2
+    if op in (1, 2, 3) and addr is not None and pid_elsewhere(pid, addr[0]):
+        if log:
+            log("sala: op %d for pid %d from %s refused: that pid is online from another address" % (op, pid, addr[0]))
+        return b"SALA!" + bytes((1, 2)) + b"\0" * 5 + bytes((0, 0))
     with ARENAS_LOCK:
         if pid and name:
             if len(NAMES) > 4096:
@@ -1193,8 +1209,7 @@ def sinkhole(host, port, log):
                 c.pia, c.pia_cid = addr, cid
                 log("reachability %s:%d <- %s:%d: the new Pia socket of pid %s (was %s:%d, station id %s; now station id %s)"
                     % (host, port, addr[0], addr[1], getattr(c, "pid", "?"), old[0][0], old[0][1], old[1], cid))
-        if addr not in seen:
-            seen.add(addr)
+        if capped_add(seen, addr):
             log("reachability %s:%d <- %s:%d %d bytes (not answered, as it should be): %s" % (host, port, addr[0], addr[1], len(data), hexdump(data[:48])))
 
 
@@ -1280,6 +1295,8 @@ class Client:
             ln = int.from_bytes(self.recv_exact(2), "big")
         elif ln == 127:
             ln = int.from_bytes(self.recv_exact(8), "big")
+        if ln > WS_FRAME_MOST:                          # (2026-12-05, security: a huge length filled the VM's memory)
+            raise ConnectionError("a WebSocket frame of %d bytes (at most %d)" % (ln, WS_FRAME_MOST))
         mask = self.recv_exact(4) if masked else b"\0\0\0\0"
         return op, bytes(b ^ mask[i & 3] for i, b in enumerate(self.recv_exact(ln)))
 
@@ -1293,6 +1310,8 @@ class Client:
     def handshake(self):
         req = b""
         while b"\r\n\r\n" not in req:
+            if len(req) > HEADER_MOST:                  # (2026-12-05, security: an endless header filled the memory)
+                raise ConnectionError("a request header of more than %d bytes" % HEADER_MOST)
             k = self.s.recv(4096)
             if not k:
                 raise ConnectionError("closed before the upgrade")
@@ -1433,8 +1452,9 @@ class Client:
     def run(self):
         self.log("%s connected" % self.who)
         try:
-            self.s.settimeout(300)
+            self.s.settimeout(20)                       # (2026-12-05: the upgrade must come soon; then the game's 300 s)
             self.handshake()
+            self.s.settimeout(300)
             while True:
                 op, data = self.ws_read()
                 if op == 8:
@@ -1481,6 +1501,9 @@ def log_upload(client, hdr, body):
         length = int(hdr.get("content-length", "0"))
     except ValueError:
         length = 0
+    if not LOG_UPLOADS.allow(client.who.rsplit(":", 1)[0]):       # (2026-12-05, security: per address)
+        client.s.sendall(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
+        return
     if not LOG_DIR[0] or hdr.get("x-ssbu-key") != "ssbu-logs-1" or not 0 < length <= LOG_MAX_BYTES:
         client.s.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
         return
@@ -1519,6 +1542,12 @@ def log_upload(client, hdr, body):
 
 
 LOG_SESSIONS = {}              # (id, session) -> [path, raw bytes received so far]
+LOG_SESSIONS_MOST = 2000       # (2026-12-05) past this, the oldest half is forgotten (its next piece gets 409: sent whole again)
+LOG_UPLOADS = Bucket(rate=1 / 10.0, burst=60)         # (2026-12-05) uploads per address: 60 at once, then one each 10 s
+WS_FRAME_MOST = 256 << 10      # (2026-12-05, security) the biggest WebSocket frame taken from a game
+HEADER_MOST = 16 << 10         # the biggest HTTP request header
+CONNS = InUse(per_key=16, total=300)                  # (2026-12-05) open connections: per address / all
+UDP_REPLY = Bucket(rate=4000, burst=12000)            # (2026-12-05) UDP 39599 reply bytes per address a second: no amplifier
 LOG_KEEP_DAYS = 14             # day folders older than this are deleted
 
 
@@ -1559,6 +1588,9 @@ def log_upload_part(client, hdr, body, clean):
         return
     with open(path, mode) as f:
         f.write(body)
+    if len(LOG_SESSIONS) >= LOG_SESSIONS_MOST:                 # (2026-12-05) never without end: the oldest half goes
+        for k in list(LOG_SESSIONS)[:LOG_SESSIONS_MOST // 2]:
+            LOG_SESSIONS.pop(k, None)
     LOG_SESSIONS[key] = [path, end]
     client.s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
     client.log("%s log piece: %s (%s, bytes %d..%d of the log, %d sent)" % (client.who, os.path.basename(path),
@@ -1646,8 +1678,7 @@ def nat_listener(here, socks, log):
             log("NAT check %s:%d <- %s:%d %d bytes: %s: NOT ANSWERED" % (here[0], here[1], addr[0], addr[1], len(data), hexdump(data)))
             continue
         via.sendto(out, addr)
-        if key not in seen:     # (each type is resent ~5 times: logged once per client socket)
-            seen.add(key)
+        if capped_add(seen, key):     # (each type is resent ~5 times: logged once per client socket)
             src = via.getsockname()
             log("NAT check %s:%d <- %s:%d type %s: answered from %s:%d with %s" % (here[0], here[1], addr[0], addr[1],
                 hexdump(data[:4]), src[0], src[1], hexdump(out)))
@@ -1708,9 +1739,20 @@ def main():
     for host in NAT_HOSTS:
         for port in (33334, 33335):
             threading.Thread(target=sinkhole, args=(host, port, log), daemon=True).start()
+    def serve(s, addr):
+        try:
+            Client(s, addr, log).run()
+        finally:
+            CONNS.give(addr[0])
+    refused = set()
     while True:
         s, addr = srv.accept()
-        threading.Thread(target=Client(s, addr, log).run, daemon=True).start()
+        if not CONNS.take(addr[0]):                     # (2026-12-05, security: one address can't hold every thread)
+            if capped_add(refused, addr[0], 1000):
+                log("%s:%d refused: too many connections from that address (or in all)" % addr)
+            s.close()
+            continue
+        threading.Thread(target=serve, args=(s, addr), daemon=True).start()
 
 
 if __name__ == "__main__":
