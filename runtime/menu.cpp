@@ -2534,8 +2534,8 @@ static const char *hall_pick_name(void) {
 static int hall_slot_count(const NetHall *h) {
     int top = 0;
     for (int i = 0; i < h->nstations; i++) if (h->stations[i].number > top) top = h->stations[i].number;
-    int n = top + 1;
-    return n < 4 ? 4 : n > NET_HALL_STATIONS ? NET_HALL_STATIONS : n;      /* (lobby 2.4: 30) */
+    (void)top;
+    return NET_HALL_STATIONS;                           /* (2026-12-05, owner: "I don't see the other stations") every station of the room, 30 */
 }
 static const NetHallStation *hall_slot(const NetHall *h, int number) {
     for (int i = 0; i < h->nstations; i++) if (h->stations[i].number == number) return &h->stations[i];
@@ -3021,6 +3021,9 @@ static void draw_hall_screen(void) {
     int nslots = hall_slot_count(&h), first = 0;
     if (g_hs_row[0] >= 4) first = g_hs_row[0] - 3;
     if (first > nslots - 4) first = nslots - 4;
+    {   int busy = 0; for (int i = 0; i < h.nstations; i++) if (h.stations[i].p1 || h.stations[i].p2) busy++;
+        snprintf(t, sizeof t, "Stations %d - %d of %d  (%d in use)   Up / Down: more", first + 1, first + 4 > nslots ? nslots : first + 4, nslots, busy);
+        float ss_ = H * 0.02f; dl->AddText(f, ss_, ImVec2(x0 + cw - hs_w(f, ss_, t), top - H * 0.03f), IM_COL32(200, 205, 225, 230), t); }
     for (int v = 0; v < 4 && first + v < nslots; v++) {
         int number = first + v + 1;
         const NetHallStation *st = hall_slot(&h, number);
