@@ -532,6 +532,9 @@ class RankedFake(Fake):
         if len(b) == 20:
             return None
         assert b[20:22] == b"LD", b[20:]
+        if b[33:65].rstrip(b"\0") == b"signing up":          # (2026-12-05) a new account: after the first PING
+            self.tx(L.PING, struct.pack(">QQB", self.cookie, 1234, 0))
+            b = self.rx(L.WELCOME)
         return (b[22],) + struct.unpack_from(">HHHHH", b, 23) + (b[33:65].rstrip(b"\0").decode(),)
 
     def result(self, seed, peer, slot, stocks, dmg=(300, 900), desyncs=0):

@@ -198,5 +198,63 @@ class NexServerTest(unittest.TestCase):
         self.assertLessEqual(got, 12000 + 4000 * 2)
 
 
+class AccountTest(unittest.TestCase):
+    """(phase 2) accounts: a forged source makes none; a PC id alone takes no account away from its home"""
+    def setUp(self):
+        import tempfile
+        import ladder as LD
+        self.dir = tempfile.mkdtemp()
+        self.ld = LD.Ladder(os.path.join(self.dir, "l.db"), open_signup=True)
+
+    def tearDown(self):
+        self.ld.db.close()
+
+    def test_far_from_home(self):
+        import ladder as LD
+        pid, key, machine = os.urandom(16), os.urandom(32), os.urandom(16)
+        acc, name = self.ld.identify(pid, "Kaine", key=key, machine=machine, ip="198.51.100.20")
+        self.assertEqual(acc, pid)
+        n2 = os.urandom(8)
+        got, why = self.ld.identify(pid, "Kaine", n2, LD.join_proof(key, n2), machine=machine, ip="198.51.100.20")
+        self.assertEqual(got, pid)
+        thief, tkey = os.urandom(16), os.urandom(32)
+        got, why = self.ld.identify(thief, "x", key=tkey, machine=machine, ip="203.0.113.7")
+        self.assertIsNone(got)
+        self.assertEqual(why, "a new game far from home")
+        again, akey = os.urandom(16), os.urandom(32)        # (a reinstall at home, another address of the same /24)
+        got, why = self.ld.identify(again, "Kaine", key=akey, machine=machine, ip="198.51.100.77")
+        self.assertEqual(got, pid)
+
+    def test_no_account_from_a_forged_join(self):
+        import hashlib
+        import hmac as H
+        port = free_port()
+        sport = free_tcp_port()
+        db = os.path.join(self.dir, "lobby.db")
+        p = subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "ssbu_lobby.py"), "--bind", "127.0.0.1", "--port", str(port), "--stats", "0",
+                              "--status-port", str(sport), "--ladder-db", db, "--ladder-open"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            time.sleep(1.0)
+            from test_ladder import RankedFake
+            lob = ("127.0.0.1", port)
+            f = RankedFake(lob, "Forged")
+            blk = b"LD\1" + f.pid + H.new(f.key, f.nonce, hashlib.sha256).digest() + b"\1" + f.key + b"\0"
+            f.tx(L.JOIN, f.nonce + f.code.ljust(32, b"\0") + b"Forged".ljust(32, b"\0") + f.build.ljust(40, b"\0")
+                 + struct.pack(">IHB", 0x7F000001, f.s.getsockname()[1], 1) + b"MS" + f.mods + blk)
+            b = f.rx(L.WELCOME)
+            self.assertEqual(b[33:43], b"signing up")
+            time.sleep(0.5)                                  # (no PING: a forged source never answers)
+            import sqlite3
+            c = sqlite3.connect(db)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
+            c.close()
+            g = RankedFake(lob, "Real")                      # (a real game answers: its account is made)
+            self.assertEqual(g.join_ld()[0], L.LD_RANKED)
+        finally:
+            p.kill()
+            p.wait()
+            p.stdout.close()
+
+
 if __name__ == "__main__":
     unittest.main()
