@@ -51,6 +51,7 @@ static int tt_in(const NetTourney *t) {                 /* this player is in a t
     return t->known && (t->set >= 0 || (t->own_id && strcmp(t->own_state, "done") && strcmp(t->own_state, "cancelled")));
 }
 extern "C" int match_start_on_main_menu(void);           /* match_start.c */
+extern "C" int nnro_fighter_modules(void);               /* nnro.c: the fighters' script modules loaded now */
 
 /* ---- small helpers */
 static uint64_t tt_chara_value(const char *id) {       /* "mario" -> its ui_chara value (as net_hall_pick_set) */
@@ -216,7 +217,9 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
     static int peek_n;
     if (g_t_open) net_tourney_get(&g_ts); else if ((++peek_n % 15) == 0) net_tourney_peek(&g_ts);
     NetTourney &t = g_ts;
-    int fight = rbg_score_slot() >= 0 || dm_fight_on();
+    /* (2026-12-06, Fumino) the FighterManager's ready-go stays set after a local fight left from the pause menu: the screen
+     * closed at once ("a fight began") on every Tournament press. A fight needs its fighters' script modules loaded too. */
+    int fight = rbg_score_slot() >= 0 || (dm_fight_on() && nnro_fighter_modules() > 0);
     int asked = InterlockedExchange(&g_tt_req, 0) > 0, ask_now = InterlockedExchange(&g_t_open_ask, 0) != 0, toggle = 0;
     for (LONG k = InterlockedExchange(&g_tt_toggle, 0); k > 0; k--) toggle ^= 1;
     if (asked && !g_open) { if (g_hall_open) hall_screen_show(0, "the Tournament button"); tourney_screen_show(1, "the Tournament button"); down = 0; }

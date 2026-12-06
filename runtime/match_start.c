@@ -168,7 +168,14 @@ static int tourney_button(Ctx *c) {
     printf("[match start] the Local Wireless item: the Tournament screen instead (Local Wireless not started)%c", 10); fflush(stdout);
     return 1;
 }
-static void ask_next_hook(Ctx *c, void *user) { (void)user; trace_request(c, "next"); on_request(c); if (!custom_room_button(c) && !tourney_button(c)) g_orig_ask_next(c); }
+/* (2026-12-06) a button taken over (Spirits -> Custom Room, Local Wireless -> Tournament) leaves the main menu up: the scene
+ * it asked for is forgotten, or match_start_on_main_menu() said no ("Go back to the main menu first" on a Tournament Ready) */
+static void ask_next_hook(Ctx *c, void *user) {
+    char was[sizeof g_last_scene]; memcpy(was, g_last_scene, sizeof was);
+    (void)user; trace_request(c, "next"); on_request(c);
+    if (custom_room_button(c) || tourney_button(c)) { memcpy(g_last_scene, was, sizeof g_last_scene); return; }
+    g_orig_ask_next(c);
+}
 static void ask_last_hook(Ctx *c, void *user) { (void)user; trace_request(c, "last"); on_request(c); g_orig_ask_last(c); }
 
 /* a request of ours on the root list, made on a stack area below the game's live frames */
