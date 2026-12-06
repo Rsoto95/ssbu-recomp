@@ -88,7 +88,10 @@ int rpl_play_start_again(char *err, int n);
 long long rpl_play_seeking(void);
 int rpl_play_hidden(long long i);
 int rpl_play_seek_reached(long long i);
-long long rpl_play_countdown_ms(void);           /* (2026-12-06) taken over: the 3-2-1 left (ms), 0 none */
+long long rpl_play_countdown_ms(void);
+void rpl_fadv_note(int entry, int actionable, int status);      /* (2026-12-06) the frame advantage (fighter_host.c, every frame) */
+void rpl_fadv_reset(void);
+int rpl_fadv_get(int *adv, int *attacker, int *kind);           /* (2026-12-06) taken over: the 3-2-1 left (ms), 0 none */
 int rpl_play_go_shown(void);
 int rpl_play_take_go(void);
 int rpl_play_taken(void);                        /* 0: watching; 1 / 2: taken over */

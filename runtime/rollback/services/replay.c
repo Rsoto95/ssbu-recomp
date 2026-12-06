@@ -162,6 +162,9 @@ static volatile LONG g_rp_rewind, g_rp_ring;             /* frames to go back (a
 static volatile LONG g_rp_tk_want, g_rp_tk, g_rp_tk_relatch;
 static volatile LONG64 g_rp_tk_at, g_rp_seek;            /* (2026-12-06) the frame it was taken at; a seek: hidden passes up to that frame, then paused */
 static volatile LONG g_rp_back;
+/* (2026-12-06) the frame advantage (rpl_fadv_note, below) */
+static int g_fa_seen, g_fa_act[2], g_fa_st[2], g_fa_count, g_fa_n, g_fa_at[2], g_fa_def, g_fa_kind;
+static volatile LONG g_fa_seq; static int g_fa_adv, g_fa_att, g_fa_shown_kind;
 static volatile LONG64 g_rp_cd_until, g_rp_go_until;    /* (2026-12-06) taken over: the 3-2-1 before the fighter is this pad's (GetTickCount64 ms); GO! shown until */
 static volatile LONG g_rp_go;                            /* the countdown is over: the pad held now is the next frame's */                          /* back to the frame it was taken at, asked for */
 static char g_rp_again[600]; static long long g_rp_again_at;      /* the replay played again from its start up to that frame (too far back for the ring) */              /* (2026-12-06) the takeover: asked for (player + 1), taken (player + 1) */
@@ -210,6 +213,7 @@ int rpl_play_start(const char *path, char *err, int n) {
     InterlockedExchange(&g_rp_tk_want, 0); InterlockedExchange(&g_rp_tk, 0); InterlockedExchange(&g_rp_back, 0);
     InterlockedExchange64(&g_rp_tk_at, 0); InterlockedExchange64(&g_rp_seek, 0); g_rp_again[0] = 0;
     InterlockedExchange64(&g_rp_cd_until, 0); InterlockedExchange64(&g_rp_go_until, 0); InterlockedExchange(&g_rp_go, 0);
+    g_fa_seen = g_fa_count = 0; InterlockedExchange(&g_fa_seq, 0);
     InterlockedExchange(&g_rp_on, 1);
     if (!match_start_now()) {
         InterlockedExchange(&g_rp_on, 0); rp_free();
@@ -342,6 +346,43 @@ int rpl_play_seek_reached(long long i) {                 /* the seek's frame sho
     return 1;
 }
 int rpl_play_taken(void) { return g_rp_on == 2 ? (int)g_rp_tk : 0; }      /* 0: watching; 1 / 2: this PC plays that player */
+/* (2026-12-06, owner: "las frames de ventaja ... al momento de escudar o estar en tumble") THE FRAME ADVANTAGE, as the
+ * Training Modpack counts it (src/training/combo.rs): when either fighter cannot act, a count starts; the frame on which
+ * each can act again is noted; when both can, the advantage is the difference. Shown only when one of them was on shield
+ * (shieldstun) or hit (hitstun, tumble) in that time, from the other's side: "+3 on shield" = the attacker acts 3 frames
+ * before the defender. fighter_host.c gives each fighter's state every frame (both: one step). */
+void rpl_fadv_reset(void) { g_fa_seen = g_fa_count = 0; }
+void rpl_fadv_note(int entry, int actionable, int status) {
+    if (g_rp_on != 2 || entry < 0 || entry > 1) return;
+    g_fa_act[entry] = actionable; g_fa_st[entry] = status; g_fa_seen |= 1 << entry;
+    if (g_fa_seen != 3) return;
+    g_fa_seen = 0;
+    int a0 = g_fa_act[0], a1 = g_fa_act[1];
+    if (!g_fa_count) {
+        if (a0 && a1) return;
+        g_fa_count = 1; g_fa_n = 0; g_fa_at[0] = a0 ? 0 : -1; g_fa_at[1] = a1 ? 0 : -1; g_fa_def = -1; g_fa_kind = 0;
+    } else {
+        g_fa_n++;
+        for (int p = 0; p < 2; p++) if (g_fa_at[p] < 0 && g_fa_act[p]) g_fa_at[p] = g_fa_n;
+    }
+    for (int p = 0; p < 2; p++) {
+        int s = g_fa_st[p];
+        if (s >= 0x47 && s <= 0x4F) { g_fa_def = p; g_fa_kind = 2; }          /* DAMAGE .. DAMAGE_FALL: hitstun, tumble */
+        else if (s == 0x1E && g_fa_kind != 2) { g_fa_def = p; g_fa_kind = 1; }      /* GUARD_DAMAGE: shieldstun */
+    }
+    if (g_fa_n > 60 * 20) { g_fa_count = 0; return; }   /* (20 s: not one exchange) */
+    if (!(a0 && a1)) return;
+    g_fa_count = 0;
+    if (g_fa_def < 0 || g_fa_at[0] < 0 || g_fa_at[1] < 0) return;
+    g_fa_att = 1 - g_fa_def; g_fa_adv = g_fa_at[g_fa_def] - g_fa_at[g_fa_att]; g_fa_shown_kind = g_fa_kind;
+    InterlockedIncrement(&g_fa_seq);
+    if (g_fa_seq <= 300) { printf("[replay] frame advantage: player %d %+d on %s (player %d could act at +%d, player %d at +%d of %d frames)\n", g_fa_att + 1, g_fa_adv, g_fa_kind == 1 ? "shield" : "hit", g_fa_att + 1, g_fa_at[g_fa_att], g_fa_def + 1, g_fa_at[g_fa_def], g_fa_n); fflush(stdout); }
+}
+int rpl_fadv_get(int *adv, int *attacker, int *kind) {   /* menu.cpp: the last one (its number: a new one when it changes); 0 none */
+    if (g_rp_on != 2 || !g_fa_seq) return 0;
+    *adv = g_fa_adv; *attacker = g_fa_att; *kind = g_fa_shown_kind;
+    return (int)g_fa_seq;
+}
 int rpl_rewind_wanted(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_REPLAY_REWIND"); on = !(e && e[0] == '0'); } return on; }
 int rpl_play_info(char names[2][RPL_NAME], long long *frames) {      /* (menu.cpp's bar) 1 = a replay is playing */
     if (g_rp_on != 2) return 0;

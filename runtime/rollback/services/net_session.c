@@ -1966,6 +1966,7 @@ void rbn_replay_seek(long long from, long long target) {
     g_rpl_fed = from - 1; g_rpl_ckfed = 1 << 30;
     InterlockedExchange64(&g_cur, from - 1);
     rpl_feed();
+    rpl_fadv_reset();                                   /* (2026-12-06) a count in progress belonged to the frames left */
     if (g_tk >= 0) {
         for (long long f = from; f <= target; f++) rb_input_remote_put(g_tk, (int)f, tk_pad_at(f));
         if (target + 1 < g_tk_from) g_tk_from = target + 1;      /* (back past the moment it was taken: this PC's from here) */

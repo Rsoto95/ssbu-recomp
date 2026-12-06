@@ -37,6 +37,7 @@ int rpl_play_again_pending(void);
 int rpl_play_start_again(char *err, int n);
 long long rpl_play_seeking(void);
 long long rpl_play_countdown_ms(void);
+int rpl_fadv_get(int *adv, int *attacker, int *kind);
 int rpl_play_go_shown(void);
 int rpl_file_summary(const char *path, char names[2][32], uint32_t *frames, uint64_t *created, int *winner, int stocks[2], uint64_t chara[2]);
 long long rbn_cur_frame(void);
@@ -323,6 +324,26 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
         float s_ = H * 0.03f; hs_text(dl, f, s_, ImVec2((W - hs_w(f, s_, w_)) * 0.5f, y0 - H * 0.042f), IM_COL32(90, 220, 255, 255), w_);
     }
     char sp[16]; snprintf(sp, sizeof sp, "x%d", rpl_play_speed());
+    {   /* (2026-12-06) the frame advantage (replay.c), top left, as the Training Modpack shows it: green +, red -, white 0 */
+        int adv, att, kind, seq = rpl_fadv_get(&adv, &att, &kind);
+        static int seen_seq; static ULONGLONG seen_t;
+        if (seq != seen_seq) { seen_seq = seq; seen_t = GetTickCount64(); }
+        if (seq) {
+            int fresh = GetTickCount64() - seen_t < 1500;
+            const char *an = names[att][0] ? names[att] : att ? "Player 2" : "Player 1", *dn = names[1 - att][0] ? names[1 - att] : att ? "Player 1" : "Player 2";
+            char v_[24], l1[96], l2[96]; snprintf(v_, sizeof v_, "%+d", adv);
+            snprintf(l1, sizeof l1, "%.16s %s", an, kind == 1 ? "on shield" : "on hit");
+            snprintf(l2, sizeof l2, "(%.16s %+d)", dn, -adv);
+            float x0 = W * 0.025f, y0f = H * 0.11f, s1 = H * 0.022f, s2 = H * 0.06f, pw = W * 0.2f, ph = H * 0.135f;
+            dl->AddRectFilled(ImVec2(x0, y0f), ImVec2(x0 + pw, y0f + ph), IM_COL32(0, 0, 0, fresh ? 190 : 120), H * 0.01f);
+            hs_text(dl, f, s1, ImVec2(x0 + W * 0.008f, y0f + H * 0.008f), IM_COL32(255, 205, 60, fresh ? 255 : 170), "FRAME ADVANTAGE");
+            ImU32 vc = adv > 0 ? IM_COL32(40, 210, 60, 255) : adv < 0 ? IM_COL32(230, 40, 40, 255) : IM_COL32(245, 245, 250, 255);
+            if (!fresh) vc = (vc & 0x00ffffff) | (190u << 24);
+            hs_text(dl, f, s2, ImVec2(x0 + W * 0.008f, y0f + H * 0.032f), vc, v_);
+            float tx = x0 + W * 0.016f + hs_w(f, s2, v_);
+            hs_text(dl, f, s1, ImVec2(tx, y0f + H * 0.042f), IM_COL32(245, 245, 250, fresh ? 255 : 170), l1);
+            hs_text(dl, f, s1, ImVec2(tx, y0f + H * 0.07f), IM_COL32(170, 175, 195, fresh ? 255 : 150), l2);
+        } }
     int tk = rpl_play_taken();
     {   long long cd = tk ? rpl_play_countdown_ms() : 0;      /* (2026-12-06) the takeover's 3-2-1, then GO! */
         if (cd > 0 || (tk && rpl_play_go_shown())) {

@@ -1256,6 +1256,20 @@ static void fh_hook(Ctx *c, void *user) {
             fd_call(c, FD_N("25PostureModule__pos_y_impl"), boma, 0, 0, 0, 0, 0, 0, &y);
             fd_call(c, FD_N("25DamageModule__damage_impl") "i", boma, 0, 0, 0, 0, 0, 0, &dmg);
             { void ladder_note_damage(int entry, float dmg); ladder_note_damage(g_fh_f[k].entry, dmg); }
+            {   /* (2026-12-06, owner: "las frames de ventaja que tienen los personajes al momento de escudar o estar en tumble ... el
+                 * training modpack ya hace eso") a replay: whether this fighter can act now, as the Training Modpack decides it
+                 * (src/training/combo.rs is_actionable: airdodge, aerial, shield, roll / spotdodge or getting up from a tech
+                 * allowed, or the move cancelable); replay.c counts the frame advantage. The ids: skyline-smash's lua_const.rs. */
+                int rpl_play_active(void); void rpl_fadv_note(int entry, int actionable, int status);
+                if (rpl_play_active() == 2) {
+                    static int fa_entry[8] = {-2, -2, -2, -2, -2, -2, -2, -2}; static uint64_t fa_boma[8];
+                    if (fa_boma[k] != boma) { fa_boma[k] = boma; fa_entry[k] = (int)fd_call(c, FD_N("24WorkModule__get_int_impl") "i", boma, 0x10000000ull /* FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID */, 0, 0, 0, 0, 0, NULL); }
+                    static const uint32_t terms[] = { 0x1E00003D /* CONT_ESCAPE_AIR */, 0x1E000062 /* CONT_ATTACK_AIR */, 0x1E000029 /* CONT_GUARD_ON */, 0x1E000026 /* CONT_ESCAPE */, 0x1E00000F /* DOWN_STAND */ };
+                    int act = 0;
+                    for (int t = 0; t < 5 && !act; t++) act = (int)(fd_call(c, FD_N("42WorkModule__is_enable_transition_term_impl") "i", boma, terms[t], 0, 0, 0, 0, 0, NULL) & 1);
+                    if (!act) act = (int)(fd_call(c, FD_N("35CancelModule__is_enable_cancel_impl"), boma, 0, 0, 0, 0, 0, 0, NULL) & 1);
+                    rpl_fadv_note(fa_entry[k], act, st);
+                } }
             uint64_t rb = fh_rng_base(), rh = 0xcbf29ce484222325ull; uint32_t rc = 0, w[45];
             if (rb) { for (int i = 0; i < 45; i++) w[i] = rd32(rb + 4ull * i); for (int i = 0; i < 9; i++) rc += w[i * 5 + 4]; rh = fh_fnv(rh, w, sizeof w); }
             struct { long long f; int k, st; uint64_t mot; float mf, x, y, dmg; uint64_t rh; } rec;
