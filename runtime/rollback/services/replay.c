@@ -159,7 +159,7 @@ void rpl_rec_end(int agreed) {
 static volatile LONG g_rp_on;                            /* 1: loaded, its fight asked for; 2: playing (its handshake taken) */
 static volatile LONG g_rp_paused, g_rp_speed = 1, g_rp_quit, g_rp_done, g_rp_desync;
 static volatile LONG g_rp_rewind, g_rp_ring;             /* frames to go back (asked, not done yet); the snapshot ring keeps points to go back to */
-static volatile LONG g_rp_tk_want, g_rp_tk;              /* (2026-12-06) the takeover: asked for (player + 1), taken (player + 1) */
+static volatile LONG g_rp_tk_want, g_rp_tk, g_rp_tk_relatch;              /* (2026-12-06) the takeover: asked for (player + 1), taken (player + 1) */
 static RplHead g_rp_h; static RplMatch g_rp_m;
 static RbPad (*g_rp_pads)[2]; static RplCheck *g_rp_ck;
 static char g_rp_file[600];
@@ -247,7 +247,8 @@ void rpl_play_over(void) {
 }
 int rpl_play_take_done(void) { return (int)InterlockedExchange(&g_rp_done, 0); }
 /* the controls (menu.cpp's replay bar): pause, speed 1..4, leave */
-void rpl_play_pause(int on) { InterlockedExchange(&g_rp_paused, on ? 1 : 0); }
+void rpl_play_pause(int on) { if (!on && g_rp_paused && g_rp_tk) InterlockedExchange(&g_rp_tk_relatch, 1); InterlockedExchange(&g_rp_paused, on ? 1 : 0); }
+int rpl_play_take_relatch(void) { return (int)InterlockedExchange(&g_rp_tk_relatch, 0); }      /* (2026-12-06) taken over and the pause over: the buttons held count once let go */
 void rpl_play_set_speed(int k) { InterlockedExchange(&g_rp_speed, k < 1 ? 1 : k > 4 ? 4 : k); }
 void rpl_play_quit(void) { if (g_rp_on) { InterlockedExchange(&g_rp_quit, 1); InterlockedExchange(&g_rp_paused, 0); } }
 int rpl_play_paused(void) { return g_rp_on == 2 && g_rp_paused && !g_rp_quit; }

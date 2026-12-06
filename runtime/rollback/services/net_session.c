@@ -1975,25 +1975,28 @@ void rbn_replay_seek(long long from, long long target) {
         printf("[rbnet] replay: taken over: back to frame %lld (player %d's pads up to there as they were; this PC's pad from frame %lld)\n", target, g_tk + 1, target + 1); fflush(stdout);
     }
 }
-/* (2026-12-06) rollback_controller.c, at the safe point after frame i: player p is this PC's from frame i + 2 on (frame i + 1
- * is the file's: it is put already, and the next pass reads this PC's pad and puts it as frame i + 2's). The checksums are
- * no longer compared (the fight is not the recorded one any more). */
+/* (2026-12-06) rollback_controller.c, at the safe point after frame i (the frame on the screen; paused: the one paused at):
+ * player p is this PC's from frame i + 1 on. (owner: "tiene que ser exactamente en la frame que lo tengo pausado") Frame
+ * i + 1 gets no button (nothing of the file's after the frame shown; the pass of frame i + 1 reads this PC's pad and puts it
+ * as frame i + 2's). The checksums are no longer compared (the fight is not the recorded one any more). */
 void rbn_replay_takeover(int p, long long i) {
     if (!g_spec || rpl_play_active() != 2 || p < 0 || p > 1 || g_tk >= 0) return;
     RbPad f0[2], f1[2]; memset(f0, 0, sizeof f0); memset(f1, 0, sizeof f1); rpl_play_pads(i, f0); rpl_play_pads(i + 1, f1);
-    g_tk = p; g_tk_from = i + 2; g_tk_put = i + 1; g_tk_latch = 1; memset(&g_tk_live, 0, sizeof g_tk_live);
-    memset(g_tk_histf, 0, sizeof g_tk_histf);
+    (void)f1;
+    g_tk = p; g_tk_from = i + 1; g_tk_put = i + 1; g_tk_latch = 1; memset(&g_tk_live, 0, sizeof g_tk_live);
+    memset(g_tk_histf, 0, sizeof g_tk_histf); tk_keep(i + 1, g_tk_live);
     rb_input_remote_rewind(p, (int)(i + 2));
-    rb_input_remote_put(p, (int)i, f0[p]); rb_input_remote_put(p, (int)(i + 1), f1[p]);      /* (frame i: final only after this safe point) */
+    rb_input_remote_put(p, (int)i, f0[p]); rb_input_remote_put(p, (int)(i + 1), g_tk_live);      /* (frame i: final only after this safe point) */
     g_rpl_ckfed = 1 << 30; memset(g_spec_ck_f, 0, sizeof g_spec_ck_f);
     rpl_play_set_taken(p);
-    printf("[rbnet] replay: TAKEN OVER at frame %lld: player %d is this PC's pad from frame %lld (the other fighter: the file's pads; checksums no longer compared)\n", i, p + 1, i + 2); fflush(stdout);
+    printf("[rbnet] replay: TAKEN OVER at frame %lld: player %d is this PC's from frame %lld (the other fighter: the file's pads; checksums no longer compared)\n", i, p + 1, i + 1); fflush(stdout);
 }
 /* (2026-12-06) rollback_controller.c rbg_pad, port 1 read in the real pass of frame f: a taken player's pad of frame f + 1.
  * The buttons held when it was taken (the Y / X that took it) count only once let go; + and - never reach the game (+ is
  * the replay's pause). */
 void rbn_replay_takeover_pad(long long f, RbPad raw) {
     if (g_tk < 0 || !g_spec || rpl_play_active() != 2 || f + 1 <= g_tk_put) return;
+    {   int rpl_play_take_relatch(void); if (rpl_play_take_relatch()) g_tk_latch = 1; }      /* (the A / + that ended a pause: not the fighter's) */
     if (g_tk_latch) { g_tk_latch = 0; g_tk_mask = raw.buttons; }
     g_tk_mask &= raw.buttons;
     {   static const char *tp; static int tp_r; if (!tp_r) { tp_r = 1; tp = getenv("SSBU_REPLAY_TEST_TKPAD"); }      /* (TEST ONLY) left / right: the stick held that way */

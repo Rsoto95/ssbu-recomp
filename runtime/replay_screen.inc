@@ -180,6 +180,8 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
                 else if (ac[0] == 'r') rpl_play_rewind(atoi(ac + 1));
                 else if (ac[0] == 'q') rpl_play_quit();
                 else if (ac[0] == 't') rpl_play_takeover(atoi(ac + 1) - 1);      /* t1 / t2: the takeover */
+                else if (ac[0] == 'P') rpl_play_pause(1);       /* P / g: pause until g (acts go on while paused) */
+                else if (ac[0] == 'g') rpl_play_pause(0);
                 printf("replay test: %s at frame %lld\n", ac, cur); fflush(stdout);
             }
         }
