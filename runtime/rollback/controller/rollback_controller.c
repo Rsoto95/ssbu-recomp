@@ -640,6 +640,7 @@ static void rbg_step_body(Ctx *c) {
             g_rbg_stall_ms += now_ms() - ts; stalled = 0;
             LOG("r1: RB NET: no moves from the other player for 10 s at frame %lld while it still answers: the two games no longer show the same fight; leaving the match (player 1 walks off)\n", i);
             rbn_give_up("the other game stopped sending its moves for 10 s (the two games no longer showed the same fight)");
+            { void ladder_note_peer_stalled(void); ladder_note_peer_stalled(); }      /* (2026-12-06, lobby 2.9) the other game caused the cut */
             g_rbg_in_match = 2; g_rbg_quit_t0 = now_ms();
             break;
         }

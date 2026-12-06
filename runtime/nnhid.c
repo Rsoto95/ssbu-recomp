@@ -641,7 +641,7 @@ static int x_present(int slot) {
     if (g_x[slot].present) {
         if (now != g_x[slot].read) {
             g_x[slot].read = now;
-            if (x_get_state((DWORD)slot, &g_x[slot].st) != 0) { g_x[slot].present = 0; g_x[slot].checked = now; printf("nn::hid: pad %d disconnected\n", slot + 1); }
+            if (x_get_state((DWORD)slot, &g_x[slot].st) != 0) { g_x[slot].present = 0; g_x[slot].checked = now; printf("nn::hid: pad %d disconnected\n", slot + 1); { void ladder_note_pad_lost(void); ladder_note_pad_lost(); } }
         }
     } else if (!g_x[slot].checked || now - g_x[slot].checked >= 1000) {
         g_x[slot].checked = now;

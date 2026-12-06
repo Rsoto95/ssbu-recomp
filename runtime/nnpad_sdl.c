@@ -463,6 +463,7 @@ static void dev_remove(Dev *d) {
     if (d->used && !d->ignored) {
         if (d->gp) { SDL_RumbleGamepad(d->gp, 0, 0, 0); SDL_CloseGamepad(d->gp); } else if (d->js) SDL_CloseJoystick(d->js);
         say("nn::pad: disconnected \"%s\" (player %d)\n", d->name, d->slot + 1);
+        { void ladder_note_pad_lost(void); ladder_note_pad_lost(); }      /* (2026-12-06) in an online fight: the tournament's lobby is told */
     }
     memset(d, 0, sizeof *d);
 }
