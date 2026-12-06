@@ -163,7 +163,7 @@ static volatile LONG g_rp_tk_want, g_rp_tk, g_rp_tk_relatch;
 static volatile LONG64 g_rp_tk_at, g_rp_seek;            /* (2026-12-06) the frame it was taken at; a seek: hidden passes up to that frame, then paused */
 static volatile LONG g_rp_back;
 /* (2026-12-06) the frame advantage (rpl_fadv_note, below) */
-static int g_fa_seen, g_fa_act[2], g_fa_was[2], g_fa_st[2], g_fa_count, g_fa_n, g_fa_at[2], g_fa_def, g_fa_kind;
+static int g_fa_lost[2], g_fa_seen, g_fa_act[2], g_fa_was[2], g_fa_st[2], g_fa_count, g_fa_n, g_fa_at[2], g_fa_def, g_fa_kind;
 static volatile LONG g_fa_seq; static int g_fa_adv, g_fa_att, g_fa_shown_kind;
 static volatile LONG64 g_rp_cd_until, g_rp_go_until;    /* (2026-12-06) taken over: the 3-2-1 before the fighter is this pad's (GetTickCount64 ms); GO! shown until */
 static volatile LONG g_rp_go;                            /* the countdown is over: the pad held now is the next frame's */                          /* back to the frame it was taken at, asked for */
@@ -361,10 +361,10 @@ void rpl_fadv_note(int entry, int actionable, int status) {
     if (!g_fa_count) {
         g_fa_was[0] = a0; g_fa_was[1] = a1;
         if (a0 && a1) return;
-        g_fa_count = 1; g_fa_n = 0; g_fa_at[0] = a0 ? 0 : -1; g_fa_at[1] = a1 ? 0 : -1; g_fa_def = -1; g_fa_kind = 0;
+        g_fa_count = 1; g_fa_n = 0; g_fa_at[0] = a0 ? 0 : -1; g_fa_at[1] = a1 ? 0 : -1; g_fa_def = -1; g_fa_kind = 0; g_fa_lost[0] = !a0; g_fa_lost[1] = !a1;
     } else {
         g_fa_n++;
-        for (int p = 0; p < 2; p++) { if (!g_fa_was[p] && g_fa_act[p]) g_fa_at[p] = g_fa_n; g_fa_was[p] = g_fa_act[p]; }      /* (as combo.rs: each time it becomes able to act) */
+        for (int p = 0; p < 2; p++) { if (!g_fa_was[p] && g_fa_act[p]) g_fa_at[p] = g_fa_n; if (!g_fa_act[p]) g_fa_lost[p] = 1; g_fa_was[p] = g_fa_act[p]; }      /* (as combo.rs: each time it becomes able to act) */
     }
     for (int p = 0; p < 2; p++) {
         int s = g_fa_st[p];
@@ -374,7 +374,7 @@ void rpl_fadv_note(int entry, int actionable, int status) {
     if (g_fa_n > 60 * 20) { g_fa_count = 0; return; }   /* (20 s: not one exchange) */
     if (!(a0 && a1)) return;
     g_fa_count = 0;
-    if (g_fa_def < 0 || g_fa_at[0] < 0 || g_fa_at[1] < 0) return;
+    if (g_fa_def < 0 || g_fa_at[0] < 0 || g_fa_at[1] < 0 || !g_fa_lost[g_fa_def]) return;      /* (the one hit / on shield could not act at some point) */
     g_fa_att = 1 - g_fa_def; g_fa_adv = g_fa_at[g_fa_def] - g_fa_at[g_fa_att]; g_fa_shown_kind = g_fa_kind;
     InterlockedIncrement(&g_fa_seq);
     if (g_fa_seq <= 300) { printf("[replay] frame advantage: player %d %+d on %s (player %d could act at +%d, player %d at +%d of %d frames)\n", g_fa_att + 1, g_fa_adv, g_fa_kind == 1 ? "shield" : "hit", g_fa_att + 1, g_fa_at[g_fa_att], g_fa_def + 1, g_fa_at[g_fa_def], g_fa_n); fflush(stdout); }
