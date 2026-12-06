@@ -4534,7 +4534,27 @@ extern "C" int menu_osk_ready(void) { return 1; }
 #endif
 
 /* ------------------------------------------------------------------ once per presented frame (render thread) */
+/* (2026-12-05, Suko: frames of 80-270 ms in the present job's "blit recorded" part, CPU idle, in whole refreshes of his
+ * 120 Hz monitor) menu_frame timed in parts: the stamps of the last call; nvn_vk_draw.c prints them with a slow present */
+static LARGE_INTEGER g_mf_t[48];
+static const char *g_mf_l[48];
+static int g_mf_n;
+#define MFS(l) do { if (g_mf_n < 48) { QueryPerformanceCounter(&g_mf_t[g_mf_n]); g_mf_l[g_mf_n++] = (l); } } while (0)
+extern "C" int menu_frame_parts(char *buf, int n, double min_ms) {
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    double k = 1000.0 / (double)f.QuadPart;
+    int o = 0;
+    if (n > 0) buf[0] = 0;
+    for (int i = 1; i < g_mf_n && o < n - 1; i++) {
+        double ms = (double)(g_mf_t[i].QuadPart - g_mf_t[i - 1].QuadPart) * k;
+        if (ms >= min_ms) o += snprintf(buf + o, (size_t)(n - o), " %s %.1f", g_mf_l[i], ms);
+    }
+    if (o >= n) o = n - 1;
+    return g_mf_n > 1 ? (int)((double)(g_mf_t[g_mf_n - 1].QuadPart - g_mf_t[0].QuadPart) * k) : 0;
+}
+
 extern "C" int menu_frame(int width, int height, MenuDraw *out) {
+    g_mf_n = 0; MFS("start");
 #ifdef _WIN32
     if (!menu_enabled() || width <= 0 || height <= 0) return 0;
 #else
@@ -4550,7 +4570,9 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     if (!g_sections_inited) { settings_init(width, height); g_sections_inited = 1; CreateThread(NULL, 0, redraw_thread, NULL, 0, NULL); }
     test_tick();
     rooms_test_tick();
+    MFS("test_ticks");
     uint64_t b = nnhid_menu_buttons(), down = b & ~g_pad_prev;
+    MFS("buttons");
     g_pad_prev = b;
     if (!osk_active()) {
         {   /* U2: - and + held together for 1 s open the menu too: a controller whose Home / Guide button is taken (the Steam
@@ -4575,15 +4597,19 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     }
     if (g_open) capture_tick(down);
     for (LONG t = InterlockedExchange(&g_toggle_req, 0); t > 0; t--) set_open(!g_open);
+    MFS("open_close");
     int rs_took = !osk_active() && replay_screen_tick(b, down);      /* (2026-12-05) the Replays screen / a replay's bar */
+    MFS("replay_tick");
     if (!osk_active() && !rs_took) hall_screen_tick(b, down);
+    MFS("hall_tick");
     if (!osk_active()) tourney_screen_tick(b, down);
+    MFS("tourney_tick");
     if (!g_open && !g_hall_open && !g_t_open && !g_rs_open && g_guard && b == 0 && g_frame - g_closed_at >= 6) InterlockedExchange(&g_guard, 0);      /* closed and every pad button released */
     for (LONG t = InterlockedExchange(&g_stats_req, 0); t > 0; t--) apply_stats(!S.stats);
-    update_check();
-    ver_tick();
-    gc_pro_notice();
-    firewall_notice();
+    update_check(); MFS("update_check");
+    ver_tick(); MFS("ver_tick");
+    gc_pro_notice(); MFS("gc_pro_notice");
+    firewall_notice(); MFS("firewall_notice");
 #ifndef _WIN32
     if (!g_open) InterlockedExchange(&g_text_want, 0);      /* the window thread turns SDL's text input off */
 #endif
@@ -4634,19 +4660,23 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     if (g_open && !capturing() && (down & BIT(B_L))) { g_section = (g_section + SEC_N - 1) % SEC_N; g_section_req = g_section; }
     if (g_open && !capturing() && (down & BIT(B_R))) { g_section = (g_section + 1) % SEC_N; g_section_req = g_section; }
     io.MouseDrawCursor = false;
+    MFS("input");
     game_font_try();                                    /* (2026-12-04) the game's menu font, once it is loaded (between frames) */
-    ImGui::NewFrame();
+    MFS("game_font");
+    ImGui::NewFrame(); MFS("new_frame");
     if (S.overlay) draw_overlay();
-    draw_score();
-    draw_hall();
-    draw_room_score();
-    draw_rank_toast();
-    draw_online_alerts();
-    draw_hall_screen();
-    draw_tourney_screen();
-    draw_room_page();
-    draw_replay_screen();
+    MFS("overlay");
+    draw_score(); MFS("score");
+    draw_hall(); MFS("hall_hud");
+    draw_room_score(); MFS("room_score");
+    draw_rank_toast(); MFS("rank_toast");
+    draw_online_alerts(); MFS("alerts");
+    draw_hall_screen(); MFS("hall_screen");
+    draw_tourney_screen(); MFS("tourney_screen");
+    draw_room_page(); MFS("room_page");
+    draw_replay_screen(); MFS("replay_screen");
     if (S.stats) draw_stats();
+    MFS("stats");
     if (g_notice_on && !g_hall_open && !g_t_open && !g_rs_open) {                   /* R3: the online match's message, in the middle (the hall's screen says it itself) */
         char text[512];
         AcquireSRWLockShared(&g_notice_lock); snprintf(text, sizeof text, "%s", g_notice); ReleaseSRWLockShared(&g_notice_lock);
@@ -4688,11 +4718,13 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         ImGui::TextUnformatted(text);
         ImGui::End();
     }
+    MFS("notices");
     if (g_open && !osk_active()) draw_menu(width, height);
 #ifndef _WIN32
     if (osk_active()) osk_draw_ui(width, height);          /* over the menu and the notices, while the game waits for text */
 #endif
-    ImGui::Render();
+    MFS("settings_menu");
+    ImGui::Render(); MFS("render");
 #ifndef _WIN32
     InterlockedExchange(&g_text_want, g_open && io.WantTextInput ? 1 : 0);      /* a text box is active: SDL's text input on (window thread) */
 #endif
@@ -4714,6 +4746,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
             g_cmd.push_back(m);
         }
     }
+    MFS("lists");
     if (!g_cmd.Size) return 0;
     out->vtx = g_vtx.Data; out->idx = g_idx.Data; out->cmd = g_cmd.Data;
     out->nvtx = g_vtx.Size; out->nidx = g_idx.Size; out->ncmd = g_cmd.Size;

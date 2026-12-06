@@ -3776,6 +3776,7 @@ static int sharpen_present(VkImage src, const VkImageBlit *b, VkImage dst) {
 
 static void overlay_draw(uint32_t index) {
     osk_draw(index);
+    g_tb_osk = tk();
     menu_vk_draw(index);                           /* U1: over the keyboard; returns at once unless SSBU_MENU / graphics.ini menu = on */
     if (g_ovl.on < 0) g_ovl.on = !(getenv("SSBU_VK_PROGRESS") && !atoi(getenv("SSBU_VK_PROGRESS")));
     if ((!g_ovl.on && !g_ovl.screen) || g_ovl.thick <= 0) return;
@@ -3843,6 +3844,7 @@ static void present_flush(void) {
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { LONG64 nowt = tk(); if (g_gap_prev && nowt - g_gap_prev > g_gap_max) g_gap_max = nowt - g_gap_prev; g_gap_prev = nowt; g_wd_beat = nowt; }
 }
 void nvn_vk_present_flush_job(void *arg) { (void)arg; if (V.alive) present_flush(); }
+static LONG64 g_tb_osk, g_tb_mf0, g_tb_mf1;      /* (2026-12-05, Suko's stutter) stamps inside the present's blit step: after the keyboard, around menu_frame */
 #include "nvn_vk_menu.c"                          /* U1: the settings menu over the picture (menu.cpp builds it) */
 #include "nvn_vk_flash.c"                         /* session 13: the white-flash detector (fl_pass, fl_capture, fl_shutdown) */
 /* nvn_vk_m4.c m4_barrier, render thread, g_sh_lock NOT held: the held loading screen once more, with the bar at `frac` */
@@ -4072,11 +4074,14 @@ swap: ;
                 rend = g_sem_img[index];
             }
         }
+        LONG64 tb[4];                              /* (2026-12-05) the blit step in parts: begin, picture copied, flash copy, overlay */
+        g_tb_osk = g_tb_mf0 = g_tb_mf1 = 0;
         cmd_begin();
         int fl_layout = vt ? (int)vt->layout : -1, fl_s4[4] = {0, 0, vt ? vt->w : 0, vt ? vt->h : 0};
         if (vt) vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         cmd_begin();
         image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        tb[0] = tk();
         if (vt && vt->samples == 1 && !(progress && g_ovl.screen)) {      /* the first-run screen is ours: a dark picture, not the game's frame */
             VkImageBlit b;
             int s4[4] = {0, 0, vt->w, vt->h};
@@ -4110,10 +4115,30 @@ swap: ;
             if (!sharpen_present(src->img, &b, V.images[index]))      /* graphics.ini sharpening: the same blit into its own image, sharpened, copied in */
                 vkCmdBlitImage(R.cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);      /* PR #8: src = vt, or the last reduction step */
         } else { VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f; vkCmdClearColorImage(R.cmd, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
+        tb[1] = tk();
         fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
+        tb[2] = tk();
         overlay_draw(index);
+        tb[3] = tk();
         image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         tp[3] = tk();
+        {   /* (2026-12-05, Suko: this step took 80-270 ms in whole refreshes of his 120 Hz monitor, the CPU idle): which part
+             * waits. A line for a step of 30 ms and more, at most 300 a run (SSBU_VK_BLITLOG=<ms>, 0 = off) */
+            static int lim_ = -1, nl_;
+            if (lim_ < 0) { const char *e = getenv("SSBU_VK_BLITLOG"); lim_ = e ? atoi(e) : 30; }
+            LARGE_INTEGER fq_; QueryPerformanceFrequency(&fq_);
+            double k_ = 1000.0 / (double)fq_.QuadPart;
+            if (lim_ > 0 && nl_ < 300 && (double)(tp[3] - tp[7]) * k_ >= (double)lim_) {
+                char mp[512]; int mt = 0;
+                mp[0] = 0;
+                if (g_tb_mf1) mt = menu_frame_parts(mp, sizeof mp, 1.0);
+                LONG64 ov0 = g_tb_osk ? g_tb_osk : tb[2], mf0 = g_tb_mf0 ? g_tb_mf0 : ov0, mf1 = g_tb_mf1 ? g_tb_mf1 : mf0;
+                nl_++;
+                printf("nvn_vk_blitslow: frame %lld (%s): blit step %.2f ms = begin (the command buffer's wait for the GPU) %.2f + picture copy %.2f + flash copy %.2f + keyboard %.2f + before menu_frame %.2f + menu_frame %.2f (its own count %d ms; parts of 1 ms and more:%s) + menu recorded %.2f + after %.2f\n",
+                       (long long)frame, g_in_fight ? "fight" : "no fight", (double)(tp[3] - tp[7]) * k_, (double)(tb[0] - tp[7]) * k_, (double)(tb[1] - tb[0]) * k_, (double)(tb[2] - tb[1]) * k_,
+                       (double)(ov0 - tb[2]) * k_, (double)(mf0 - ov0) * k_, (double)(mf1 - mf0) * k_, mt, mp[0] ? mp : " none", (double)(tb[3] - mf1) * k_, (double)(tp[3] - tb[3]) * k_);
+            }
+        }
         cmd_submit(acq, rend);
         tp[4] = tk();
         VkPresentInfoKHR pr = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};

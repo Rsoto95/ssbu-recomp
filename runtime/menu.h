@@ -34,6 +34,7 @@ typedef struct {
     float disp_w, disp_h;
 } MenuDraw;
 int  menu_frame(int width, int height, MenuDraw *out);      /* 1 = something to draw this frame (out filled, valid until the next call) */
+int  menu_frame_parts(char *buf, int n, double min_ms);      /* (2026-12-05, Suko's stutter) the last menu_frame's parts of min_ms and more, as text; its total in ms */      /* 1 = something to draw this frame (out filled, valid until the next call) */
 const unsigned char *menu_font_rgba(int *w, int *h);         /* the font atlas, after the first menu_frame that returned 1 */
 int  menu_font_gen(void);                                    /* (2026-12-04) changes when the atlas was built again (the game's font came): upload again */
 /* (2026-12-04, the hall screen's pictures) a picture to upload: 1 = *id (2..MENU_IMAGE_MAX-1), *rgba (malloc'd, the renderer
