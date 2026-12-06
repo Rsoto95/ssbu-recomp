@@ -1006,8 +1006,13 @@ def replay_url(gini, env):
         return env['SSBU_REPLAYS_URL'].rstrip('/')
     if env.get('SSBU_ONLINE', '') in ('off', '0', 'no', 'false'):
         return ''
-    host = (env.get('SSBU_ONLINE') or ini_get(gini, 'online_server') or '160.34.219.118').split(':')[0]
-    return 'https://160-34-219-118.sslip.io:8443' if host == '160.34.219.118' else ''
+    # (2026-12-06, owner: "no me salen las replays") run.py --play sets SSBU_ONLINE=lan (PLAY_LOBBY), and the game then
+    # plays on the group's lobby anyway: 'lan' was taken for "another server", so no replay agent ever ran (the server had
+    # 0 replays). Only an explicit other host:port turns replays off now; 'lan', 'on', 'lobby' and nothing = the group's.
+    host = (env.get('SSBU_ONLINE') or '').split(':')[0].strip().lower()
+    if host in ('', 'lan', 'on', '1', 'yes', 'true', 'lobby', 'public'):
+        host = '160.34.219.118'
+    return 'https://160-34-219-118.sslip.io:8443' if host in ('160.34.219.118', '160-34-219-118.sslip.io') else ''
 
 
 def replay_http(url, body=None, timeout=20):
@@ -1035,7 +1040,7 @@ def replay_put(path, data):
     os.replace(tmp, path)
 
 
-def replay_upload_all(rdir, url, quiet=True):
+def replay_upload_all(rdir, url, quiet=True, most=0):
     """(2026-12-05) every replay in <rdir>/outbox to the server: kept (or kept already from the other fighter) -> moved to
     <rdir>/<server id>.ssbr (this PC's copy); refused -> <rdir>/refused; no answer / not in the lobby yet -> tried later.
     Returns how many are still waiting."""
@@ -1046,7 +1051,10 @@ def replay_upload_all(rdir, url, quiet=True):
     except OSError:
         return 0
     left = 0
-    for n in names:
+    for i, n in enumerate(names):
+        if most and i >= most:                        # (2026-12-06) the agent sends one a pass; the rest count as waiting
+            left += len(names) - i
+            break
         p = os.path.join(out, n)
         try:
             with open(p, 'rb') as f:
@@ -1085,8 +1093,6 @@ def replay_agent(rdir, url, stop):
     while not stop.wait(0.3):
         now = time.time()
         try:
-            if now >= next_up:
-                next_up = now + (30 if replay_upload_all(rdir, url) else 5)
             wl = os.path.join(rdir, 'want_list.txt')
             if os.path.exists(wl):
                 try:
@@ -1117,6 +1123,8 @@ def replay_agent(rdir, url, stop):
                             replay_put(os.path.join(rdir, 'get_err.txt'), b'the server did not answer' if not code else b'the server answered %d' % code)
                     except (OSError, EOFError, ValueError):
                         replay_put(os.path.join(rdir, 'get_err.txt'), b'the file came damaged')
+            if now >= next_up:                        # (2026-12-06) after the screen's asks: one fight a pass, so a list waits 20 s at most
+                next_up = now + (30 if replay_upload_all(rdir, url, most=1) else 5)
         except Exception as e:                        # (never ends the launcher)
             print('replays: %s' % e)
 
