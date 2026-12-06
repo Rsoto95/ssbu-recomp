@@ -9,7 +9,7 @@
  *
  * Opened from the Ranked Room's screen (Y, while free). A: watch (the game goes from the main menu to the fight, played
  * from the file: replay.c), Y: search a player's name, B: back to the Ranked Room. Down past the last row: older ones.
- * While a replay plays: + pause, R faster (x2 x3 x4), L slower, left: back 5 s (up to 30 s), hold B: leave. At its end the screen comes back. */
+ * While a replay plays: + pause, R faster (x2 x3 x4), L slower, left: back 15 s, ZL: back 5 s (up to 30 s), hold B: leave. At its end the screen comes back. */
 extern "C" {
 const char *rpl_dir(void);
 int rpl_play_start(const char *path, char *err, int n);
@@ -176,7 +176,8 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
         if (down & BIT(B_PLUS)) { rpl_play_pause(!rpl_play_paused()); printf("menu: replay %s\n", rpl_play_paused() ? "paused" : "goes on"); fflush(stdout); }
         if (down & BIT(B_R)) { rpl_play_set_speed(rpl_play_speed() + 1); printf("menu: replay x%d\n", rpl_play_speed()); fflush(stdout); }
         if (down & BIT(B_L)) { rpl_play_set_speed(rpl_play_speed() - 1); printf("menu: replay x%d\n", rpl_play_speed()); fflush(stdout); }
-        if ((down & BIT(B_LEFT)) && rpl_play_can_rewind()) { rpl_play_rewind(5 * 60); printf("menu: replay: back 5 s\n"); fflush(stdout); }
+        if ((down & BIT(B_LEFT)) && rpl_play_can_rewind()) { rpl_play_rewind(15 * 60); printf("menu: replay: back 15 s\n"); fflush(stdout); }      /* (2026-12-06, owner: "15 s antes") */
+        if ((down & BIT(B_ZL)) && rpl_play_can_rewind()) { rpl_play_rewind(5 * 60); printf("menu: replay: back 5 s\n"); fflush(stdout); }
         if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 800 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)\n"); fflush(stdout); } }
         else g_rs_b_t0 = 0;
         return 0;                                        /* (the game's pads are the file's: nothing to keep from it) */
@@ -262,7 +263,7 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
     hs_button(dl, f, bs, &bx, by, "+", rpl_play_paused() ? "Play" : "Pause");
     hs_button(dl, f, bs, &bx, by, "L", "Slower");
     hs_button(dl, f, bs, &bx, by, "R", "Faster (x2 x3 x4)");
-    if (rpl_play_can_rewind()) hs_button(dl, f, bs, &bx, by, "Left", "Back 5 s");
+    if (rpl_play_can_rewind()) { hs_button(dl, f, bs, &bx, by, "Left", "Back 15 s"); hs_button(dl, f, bs, &bx, by, "ZL", "Back 5 s"); }
     hs_button(dl, f, bs, &bx, by, "B", "Hold to leave");
 }
 static void draw_replay_screen(void) {

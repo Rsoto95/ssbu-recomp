@@ -109,6 +109,7 @@ extern "C" int menu_enabled(void) {
 extern "C" int menu_is_open(void) { return g_enabled > 0 && g_open; }
 static volatile LONG g_hall_open, g_hall_req, g_room_open, g_t_open, g_tt_toggle;   /* (g_t_open: 2026-12-05, the Tournament screen: tourney_screen.inc) */   /* (g_room_open: the Custom Room page, below) */         /* (2026-11-21) the hall's own screen is shown; F3 / Capture asked to open or close it */
 static volatile LONG g_rs_open;                         /* (2026-12-05) the Replays screen is shown (replay_screen.inc) */
+extern "C" int rpl_play_paused(void);                   /* (replay.c) a replay paused: the redraw thread keeps the bar (its keys) alive */
 extern "C" int rpl_play_active(void);                   /* (replay.c) 2: a replay plays */
 static void rs_show(int on, const char *why);
 extern "C" int menu_input_blocked(void) { return g_enabled > 0 && (g_open || g_guard || g_hall_open || g_room_open || g_t_open || g_rs_open); }
@@ -4297,7 +4298,9 @@ static DWORD WINAPI redraw_thread(LPVOID) {
     ULONGLONG at = 0;
     for (;;) {
         Sleep(50);
-        if (!g_open || osk_active()) { seen = -1; continue; }
+        /* (2026-12-06, owner: "cuando le pongo pause se queda trabado") a paused replay presents nothing new either: without
+         * this the bar's keys (read in menu_frame, at a present) were never read again, + could not end the pause */
+        if ((!g_open && !(rpl_play_active() == 2 && rpl_play_paused())) || osk_active()) { seen = -1; continue; }
         long long p = nvn_front_presents();
         ULONGLONG now = GetTickCount64();
         if (p != seen) { seen = p; at = now; continue; }
