@@ -100,7 +100,7 @@ static int om_ours(const char *name) {                     /* a name answered wi
 int menu_online_blocked(void); void menu_online_entered(void);
 static void om_nifm_true(Ctx *c) { RET(menu_online_blocked() ? 0 : 1); }
 static void om_nifm_false(Ctx *c) { RET(0); }
-static void om_nifm_keep(Ctx *c) { (void)c; }
+static void om_nifm_submit(Ctx *c) { (void)c; (void)menu_online_blocked(); }      /* (2026-12-06: the Online button asks for the network here: the Online mode closed, the message) */
 static uint64_t om_nsa_id(void);
 static void om_sala_start(void);
 static void om_nifm_GetCurrentPrimaryIpAddress(Ctx *c) {
@@ -715,7 +715,7 @@ static void online_menu_register(void) {
     g_om_prev_primary_ip = om_prev("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr");
     static const ImportDef defs[] = {
         {"_ZN2nn4nifm18IsNetworkAvailableEv", om_nifm_true}, {"_ZN2nn4nifm22IsNetworkRequestOnHoldEv", om_nifm_false},
-        {"_ZN2nn4nifm20SubmitNetworkRequestEv", om_nifm_keep}, {"_ZN2nn4nifm27SubmitNetworkRequestAndWaitEv", om_nifm_keep},
+        {"_ZN2nn4nifm20SubmitNetworkRequestEv", om_nifm_submit}, {"_ZN2nn4nifm27SubmitNetworkRequestAndWaitEv", om_nifm_submit},
         {"_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", om_nifm_GetCurrentPrimaryIpAddress},
         {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE", om_acc_IsNsaAvailable},
         {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE", om_acc_ok},
