@@ -37,6 +37,7 @@ Python 3.8+, standard library only (sqlite3). No game content."""
 import hashlib
 import hmac
 import math
+import os
 import re
 import secrets
 import sqlite3
@@ -235,6 +236,8 @@ CREATE TABLE IF NOT EXISTS games (
     dmg1 INTEGER, dmg2 INTEGER, frames INTEGER, winner INTEGER);
 CREATE TABLE IF NOT EXISTS aliases (id BLOB PRIMARY KEY, key BLOB NOT NULL, account BLOB NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS names (account BLOB NOT NULL, name TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS homes (account BLOB NOT NULL, net BLOB NOT NULL, seen REAL NOT NULL, PRIMARY KEY (account, net));
+CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS season_results (season INTEGER NOT NULL, account BLOB NOT NULL, rank INTEGER NOT NULL,
     rating REAL NOT NULL, place INTEGER NOT NULL, PRIMARY KEY (season, account));
 """
@@ -269,6 +272,11 @@ class Ladder:
         self.db.execute("CREATE INDEX IF NOT EXISTS games_p1 ON games (p1, at)")
         self.db.execute("CREATE INDEX IF NOT EXISTS games_p2 ON games (p2, at)")
         self.db.execute("CREATE INDEX IF NOT EXISTS players_machine ON players (machine)")
+        row = self.db.execute("SELECT value FROM secrets WHERE name = 'net'").fetchone()      # (2026-12-05) for home_net
+        if row is None:
+            self.db.execute("INSERT INTO secrets (name, value) VALUES ('net', ?)", (os.urandom(32),))
+            row = self.db.execute("SELECT value FROM secrets WHERE name = 'net'").fetchone()
+        self.net_secret = bytes(row[0])
         self.db.execute("UPDATE sets SET state = 'void', closed = ? WHERE state = 'open'", (self.now(),))   # (a restarted lobby: those sets' games are lost)
         if self.db.execute("SELECT COUNT(*) FROM seasons WHERE ended IS NULL").fetchone()[0] == 0:
             self.db.execute("INSERT INTO seasons (name, started) VALUES (?, ?)", ("Season 1", self.now()))
@@ -306,7 +314,30 @@ class Ladder:
         row = self.db.execute("SELECT id FROM players WHERE machine = ? ORDER BY wins + losses DESC, created DESC LIMIT 1", (bytes(machine),)).fetchone()
         return bytes(row[0]) if row is not None else None
 
-    def identify(self, pid, name, nonce=None, proof=None, key=None, invite=None, machine=None):
+    def home_net(self, ip):
+        """(2026-12-05, security) a player's network as kept: a keyed hash of its IPv4 /24 (the address itself is never
+        stored). None: not known (an IPv6 or a test address)"""
+        try:
+            a = [int(x) for x in str(ip).split(".")]
+        except ValueError:
+            return None
+        if len(a) != 4 or a[0] == 127:
+            return None
+        return hmac.new(self.net_secret, bytes(a[:3]), hashlib.sha256).digest()[:16]
+
+    def at_home(self, acc, net):
+        """True when acc has no homes yet (older accounts), or net is one of them"""
+        rows = [bytes(r[0]) for r in self.db.execute("SELECT net FROM homes WHERE account = ?", (acc,))]
+        return not rows or net in rows
+
+    def note_home(self, acc, net):
+        if net is None:
+            return
+        self.db.execute("INSERT OR REPLACE INTO homes (account, net, seen) VALUES (?, ?, ?)", (acc, net, self.now()))
+        self.db.execute("DELETE FROM homes WHERE account = ? AND net NOT IN (SELECT net FROM homes WHERE account = ? ORDER BY seen DESC LIMIT 8)",
+                        (acc, acc))
+
+    def identify(self, pid, name, nonce=None, proof=None, key=None, invite=None, machine=None, ip=None):
         """The account of a joining game: (account id, name) if it is ranked, else (None, why). A known id (an account's,
         or an alias) must prove its key (proof = join_proof(key, nonce)). machine: the game's PC id (None: an older game,
         not checked). An unknown id signs up with its key: on a PC with an account it becomes an alias of it, else a new
@@ -315,6 +346,7 @@ class Ladder:
         if len(pid) != ID_LEN:
             return None, "bad id"
         machine = bytes(machine) if machine else None
+        net = self.home_net(ip) if ip is not None else None
         got = self.resolve(pid)
         if got is not None:
             acc, akey = got
@@ -335,6 +367,10 @@ class Ladder:
             if key is None or len(key) != KEY_LEN:
                 return None, "unknown id"
             mine = self.by_machine(machine)
+            if mine is not None and net is not None and not self.at_home(mine, net):
+                # (2026-12-05, security) a new identity naming a PC's id from a network that account was never seen on:
+                # the PC id is no secret (a forged one took over the account); a reinstall at home still gets it back
+                return None, "a new game far from home"
             if mine is not None:                                  # (a reinstalled game: the PC's account)
                 self.db.execute("INSERT OR REPLACE INTO aliases (id, key, account, created) VALUES (?, ?, ?, ?)", (pid, key, mine, self.now()))
                 acc = mine
@@ -366,6 +402,7 @@ class Ladder:
             self.set_name(acc, want)
             cur = want
         self.db.execute("UPDATE players SET seen = ? WHERE id = ?", (self.now(), acc))
+        self.note_home(acc, net)
         self.db.commit()
         return acc, cur
 

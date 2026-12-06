@@ -1100,12 +1100,23 @@ def share_log(path, gini, build, offset=0, quiet=False):
             if not quiet:
                 print('Sending the game log %s (%.1f MB) to the group\'s server so problems can be looked at '
                       '(graphics.ini share_logs = off turns this off)...' % (os.path.basename(path), len(body) / 1e6), flush=True)
-            req = urllib.request.Request('http://%s:443/ssbu-logs' % server, data=body, method='POST', headers={
-                'Content-Type': 'application/gzip', 'X-SSBU-Key': 'ssbu-logs-1', 'X-SSBU-Name': name.encode('ascii', 'replace').decode(),
-                'X-SSBU-Version': version, 'X-SSBU-Id': sid, 'X-SSBU-Session': sess, 'X-SSBU-Offset': str(start),
-                'X-SSBU-End': str(len(data))})
+            hdrs = {'Content-Type': 'application/gzip', 'X-SSBU-Key': 'ssbu-logs-1', 'X-SSBU-Name': name.encode('ascii', 'replace').decode(),
+                    'X-SSBU-Version': version, 'X-SSBU-Id': sid, 'X-SSBU-Session': sess, 'X-SSBU-Offset': str(start),
+                    'X-SSBU-End': str(len(data))}
+            # (2026-12-05, security) the project's server: over https (its proxy on 8443); others, or https failing: plain
+            urls = (['https://%s.sslip.io:8443/ssbu-logs' % server.replace('.', '-')] if server == '160.34.219.118' else []) \
+                + ['http://%s:443/ssbu-logs' % server]
             try:
-                with urllib.request.urlopen(req, timeout=30) as r:
+                for i, url in enumerate(urls):
+                    try:
+                        r = urllib.request.urlopen(urllib.request.Request(url, data=body, method='POST', headers=hdrs), timeout=30)
+                        break
+                    except urllib.error.HTTPError:
+                        raise
+                    except Exception:
+                        if i == len(urls) - 1:
+                            raise
+                with r:
                     if not quiet:
                         print('Log sent.' if r.status == 200 else 'The log was not taken (%d).' % r.status)
                     return len(data) if r.status == 200 else 0

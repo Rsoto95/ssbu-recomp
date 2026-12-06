@@ -156,6 +156,9 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ratelimit import Bucket, no_control      # noqa: E402  (2026-12-05, security: next to this file)
+
 try:                         # ladder.py from this file's own directory (python -I leaves that directory out of sys.path)
     import importlib.util
     _spec = importlib.util.spec_from_file_location("ladder", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ladder.py"))
@@ -264,7 +267,9 @@ def hdr(kind):
 
 
 def text(raw):
-    return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+    """a NUL-ended string from a packet, without control characters (2026-12-05: a name with a newline forged log lines,
+    and the WhatsApp bot reads the log)"""
+    return no_control(raw.split(b"\0", 1)[0].decode("utf-8", "replace"))
 
 
 def vip_text(ip):
@@ -759,7 +764,7 @@ class TourneyMixin:
             self.lq_leave(c, "left by the player")
             return None
         if op == T_CREATE:
-            if self.tourney_admins is not None and c.ladder_why.lower() not in self.tourney_admins:
+            if not self.is_tadmin(c.ladder_id):
                 return "only the lobby's organizers can make tournaments here"
             name = t_text(args[:32]) or "%s's tournament" % c.ladder_why
             bo, b8, bf, bans, stocks = args[32:37]
@@ -888,7 +893,7 @@ class TourneyMixin:
     def t_state(self, c):
         """the player's own view (TOURNEY_STATE text): the list, the tournament it looks at, its set and what it must do"""
         pid = self.t_pid(c)
-        out = ["acct %d %d" % (1 if pid else 0, 1 if (pid and (self.tourney_admins is None or c.ladder_why.lower() in self.tourney_admins)) else 0)]
+        out = ["acct %d %d" % (1 if pid else 0, 1 if (pid and self.is_tadmin(c.ladder_id)) else 0)]
         if self.tourneys is None:
             out.append("off")
         if c.t_err and time.monotonic() - c.t_err_at < T_ERR_FOR:     # (an error is shown a few seconds, then it is gone)
@@ -1204,6 +1209,35 @@ class TourneyMixin:
 
     # ---- (2026-11-02) the organizer's web page: log in with the account code, then the same actions as F1 > Tournament
     WEB_LOGIN_FOR = 12 * 3600.0
+    WEB_ADMIN_FOR = 2 * 3600.0         # (2026-12-05, security) an organizer's or the admin's login
+
+    def is_tadmin(self, acc):
+        """(2026-12-05, security) may this account (id bytes) organize tournaments? By account id, never by name (a
+        look-alike name, or a renamed account, took the name)"""
+        if self.tourney_admins is None:
+            return acc is not None
+        if acc is not None and bytes(acc) not in self.tourney_admin_ids and getattr(self, "tadmin_pending", None):
+            self.resolve_tadmins(self.tadmin_pending)    # (a name not made yet when the lobby started: once it exists)
+        return acc is not None and bytes(acc) in self.tourney_admin_ids
+
+    def resolve_tadmins(self, names=None):
+        """--tournament-admins: account ids (32 hex digits) or names; a name is turned into its account's id now (the
+        exact name as it is today); one not found is said, and is no organizer"""
+        if names is None:
+            self.tourney_admin_ids = set()
+        self.tadmin_pending = []
+        for x in (self.tourney_admins or ()) if names is None else list(names):
+            if re.fullmatch(r"[0-9a-f]{32}", x):
+                self.tourney_admin_ids.add(bytes.fromhex(x))
+                continue
+            row = self.ladder.db.execute("SELECT id, name FROM players WHERE name = ?", (x,)).fetchone() if self.ladder is not None else None
+            if row is None:
+                self.tadmin_pending.append(x)
+                if names is None:
+                    self.say("tournaments: organizer %r: no account with that name yet" % x)
+            else:
+                self.tourney_admin_ids.add(bytes(row[0]))
+                self.say("tournaments: organizer %s = account %s" % (row[1], bytes(row[0]).hex()))
 
     def web_call(self, fn, timeout=5.0):
         """from an HTTP thread: run fn(now) on the lobby's thread (the main loop drains web_q), and return its result"""
@@ -1230,6 +1264,9 @@ class TourneyMixin:
     def web_nonce(self, now):
         """a one-use challenge for the login (valid 2 minutes)"""
         self.web_nonces = {n: t for n, t in getattr(self, "web_nonces", {}).items() if t > now}
+        if len(self.web_nonces) >= 5000:               # (2026-12-05, security: never without end; the oldest go)
+            for k in sorted(self.web_nonces, key=self.web_nonces.get)[:2500]:
+                del self.web_nonces[k]
         n = secrets.token_hex(16)
         self.web_nonces[n] = now + 120.0
         return {"nonce": n}
@@ -1261,7 +1298,9 @@ class TourneyMixin:
         tok = secrets.token_hex(16)
         self.web_tokens[tok] = (pid.hex(), row[1], now + self.WEB_LOGIN_FOR)
         self.say("web: %s logged in as organizer" % row[1])
-        return {"token": tok, "name": row[1], "admin": self.tourney_admins is None or row[1].lower() in self.tourney_admins}
+        if self.is_tadmin(pid) and self.tourney_admins is not None:          # (2026-12-05) an organizer's login: 2 h
+            self.web_tokens[tok] = (pid.hex(), row[1], now + self.WEB_ADMIN_FOR)
+        return {"token": tok, "name": row[1], "admin": self.is_tadmin(pid)}
 
     def web_ladder_login(self, a, now):
         """(2026-12-01) the ladder's admin panel: the page signs the nonce with the admin key (--ladder-admin-key; the key
@@ -1277,7 +1316,7 @@ class TourneyMixin:
             raise tournament_mod.Error("wrong admin key")
         self.ladder_admin_tokens = {t: u for t, u in self.ladder_admin_tokens.items() if u > now}
         tok = secrets.token_hex(16)
-        self.ladder_admin_tokens[tok] = now + self.WEB_LOGIN_FOR
+        self.ladder_admin_tokens[tok] = now + self.WEB_ADMIN_FOR      # (2026-12-05: the admin's login lasts 2 h)
         self.say("web: ladder admin logged in")
         return {"token": tok}
 
@@ -1311,7 +1350,18 @@ class TourneyMixin:
         v = self.web_tokens.get(token or "")
         if v is None or v[2] < now:
             raise tournament_mod.Error("log in again (paste your account code)")
+        if self.ladder is not None:                   # (2026-12-05) a banned account's logins end at once
+            row = self.ladder.db.execute("SELECT banned FROM players WHERE id = ?", (bytes.fromhex(v[0]),)).fetchone()
+            if row is None or row[0]:
+                self.web_tokens.pop(token, None)
+                raise tournament_mod.Error("log in again (paste your account code)")
         return v
+
+    def web_logout(self, token):
+        """(2026-12-05) /api/logout: that login ends now"""
+        self.web_tokens.pop(token or "", None)
+        self.ladder_admin_tokens.pop(token or "", None)
+        return {"ok": True}
 
     def web_stream(self, token, action, a, now):
         """(2026-12-04) a player's stream settings on /live (logged in with its account code): me (the settings, made the
@@ -1337,9 +1387,9 @@ class TourneyMixin:
             raise tournament_mod.Error("this lobby has no tournaments")
         pid, name, _ = self.web_who(token, now)
         if action == "me":
-            return {"name": name, "admin": self.tourney_admins is None or name.lower() in self.tourney_admins}
+            return {"name": name, "admin": self.is_tadmin(bytes.fromhex(pid))}
         if action == "create":
-            if self.tourney_admins is not None and name.lower() not in self.tourney_admins:
+            if not self.is_tadmin(bytes.fromhex(pid)):
                 raise tournament_mod.Error("only the lobby's organizers can make tournaments here")
             game = next((x for x in self.by_at.values() if x.ladder_id is not None and x.ladder_id.hex() == pid), None)
             if game is None:
@@ -1418,6 +1468,7 @@ class Lobby(TourneyMixin):
         self.tourneys = tournament_mod.Store(ladder.db) if ladder is not None and tournament_mod is not None else None
         self.icons_dir = ""           # (2026-11-03) the tournament pages' fighter icons (main: --icons-dir)
         self.tourney_admins = {x.lower() for x in tourney_admins} if tourney_admins else None   # (None: any account may organize)
+        self.tourney_admin_ids = set()                # (2026-12-05) their account ids: resolve_tadmins
         self.ladder_admin_key = b""  # (2026-12-01) --ladder-admin-key: the key of the ladder's admin panel on /ladder (none: no panel)
         self.ladder_admin_tokens = {}   # token -> until
         self.t_reports = {}       # match seed -> {"at", "tid", "sid", "by": {side: report}}
@@ -1429,6 +1480,7 @@ class Lobby(TourneyMixin):
         self.lq_gone = {}         # (ladder match id, entrant) -> since when its game is gone (lq_guard)
         self.web_q = queue.Queue()   # (2026-11-02) the web page's organizer actions, done on the lobby's own thread
         self.web_tokens = {}      # token -> (account id hex, name, until): an organizer logged in on the web page
+        self.join_limit = Bucket(rate=1 / 3.0, burst=20)    # (2026-12-05, security) new games per address
         self.live = None          # (2026-12-04) live.Watcher: who streams now (main starts it with the ladder)
         self.arenas = {}          # 1.6: part (build, code) -> Arena
         self.halls = {}           # 1.9: (part, code) -> Hall
@@ -1556,6 +1608,10 @@ class Lobby(TourneyMixin):
         if c is None:
             return
         c.seen = now
+        if kind == PING and len(p) >= 21 and struct.unpack_from(">Q", p, 4)[0] == c.cookie and getattr(c, "ld_pending", None):
+            nonce, ld = c.ld_pending                  # (2026-12-05) its address answered: now the new account, and its WELCOME
+            c.ld_pending = None
+            self.send(hdr(WELCOME) + nonce + struct.pack(">IQ", c.ip, c.cookie) + self.ladder_join(c, nonce, ld), c.at)
         if kind == PING and len(p) >= 21 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             same = [x for x in self.by_at.values() if x.part == c.part]
             rooms = [r for r in self.rooms.values() if r.owner.part == c.part]
@@ -1658,6 +1714,7 @@ class Lobby(TourneyMixin):
         if c is not None and c.nonce != nonce:
             self.drop(c, "restarted")
             c = None
+        fresh = c is None                               # (2026-12-05) this address has not answered a WELCOME yet
         if c is None:
             for other in list(self.by_at.values()):   # the same game from a new port (its router remapped it)?
                 if other.nonce == nonce and other.part == part:
@@ -1665,6 +1722,8 @@ class Lobby(TourneyMixin):
                     other.at = at
                     self.by_at[at] = c = other
                     break
+        if c is None and not at[0].startswith("127.") and not self.join_limit.allow(at[0]):     # (2026-12-05, security) new games per address: a flood of
+            return                                             # JOINs can't take every virtual address (or make accounts)
         if c is None:
             ip = self.new_ip()
             if ip is None:
@@ -1682,12 +1741,14 @@ class Lobby(TourneyMixin):
             o = JOIN_LEN + 2 + len(c.mods) if c.mods is not None else len(p)
             if p[o:o + 3] == b"LD\1":                                       # 1.5: the game's ladder id
                 ld = p[o + 3:]
-        tail = self.ladder_join(c, nonce, ld) if ld is not None else b""
+        tail = self.ladder_join(c, nonce, ld, fresh) if ld is not None else b""
         self.send(hdr(WELCOME) + nonce + struct.pack(">IQ", c.ip, c.cookie) + tail, at)
 
     # ---- 1.5 ladder
-    def ladder_join(self, c, nonce, ld):
-        """The 'L''D' block of a JOIN: who c is on the ladder. Returns WELCOME's 'L''D' tail."""
+    def ladder_join(self, c, nonce, ld, fresh=False):
+        """The 'L''D' block of a JOIN: who c is on the ladder. Returns WELCOME's 'L''D' tail. fresh: the game's first
+        JOIN from this address: a NEW account waits for its first PING with the cookie (the address is real: a forged
+        source never sees the WELCOME), then a second WELCOME says it (2026-12-05, security)"""
         status, why = LD_UNRANKED, "no ladder on this lobby"
         if self.ladder is not None and len(ld) >= 16 + 32 + 1:
             pid, proof, flags = bytes(ld[:16]), bytes(ld[16:48]), ld[48]
@@ -1700,7 +1761,11 @@ class Lobby(TourneyMixin):
             # (2026-11-09) 'M''C' + the game's PC id[16] (an older game sends none: not checked)
             machine = bytes(ld[end + 2:end + 18]) if ld[end:end + 2] == b"MC" and len(ld) >= end + 18 else None
             # (2026-12-01) the account is the PC: a reinstalled game (a new id) on a PC with an account is that account
-            got, why = self.ladder.identify(pid, c.name, nonce, proof, key, invite, machine)
+            if fresh and key is not None and self.ladder.resolve(pid) is None:
+                c.ld_pending = (nonce, ld)
+                c.ladder_why = "signing up"
+                return b"LD" + bytes((LD_UNRANKED,)) + self.ladder_numbers(c) + b"signing up".ljust(NAME_LEN, b"\0") + self.rank_block(c)
+            got, why = self.ladder.identify(pid, c.name, nonce, proof, key, invite, machine, c.at[0])
             if got is None and why == "identity of another PC":
                 self.say("ladder: %s uses the identity of another PC (a copied game folder): told to make its own" % c.name)
                 status = LD_COPIED
@@ -2959,7 +3024,7 @@ def overlay_json(lobby, name, now):
 def status_json(lobby, started, now):
     """The /status document: counts only. Never addresses, names, lobby codes or builds."""
     return json.dumps({"up": True, "players": len(lobby.by_at), "rooms": len(lobby.rooms),
-                       "searching": sum(1 for c in lobby.by_at.values() if c.search_since is not None),
+                       "searching": sum(1 for c in list(lobby.by_at.values()) if c.search_since is not None),
                        "version": "%s (protocol SU %d)" % (LOBBY_VERSION, PROTO), "uptime_s": int(now - started)})
 
 
@@ -3964,9 +4029,50 @@ def rank_picture(name):
 def start_status_server(lobby, bind, port, started):
     """Serve GET /status (and, with a ladder, /ladder, /ladder.json, /player/<name>.json) on a daemon thread. Returns the
     server (its .server_address has the real port)."""
+    login_limit = Bucket(rate=1 / 4.0, burst=20)       # (2026-12-05, security) per address: logins and nonces
+    post_limit = Bucket(rate=2.0, burst=60)            # every POST
+    get_limit = Bucket(rate=20.0, burst=200)           # every GET (an overlay polls once a second)
+    yt_limit = Bucket(rate=1 / 30.0, burst=4)          # the YouTube look-up fetches from YouTube
+    cache, cache_lock = {}, threading.Lock()           # GET JSON documents, kept 1 s (many overlays ask the same thing)
+    busy = threading.BoundedSemaphore(64)              # requests at once
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "ssbu-lobby-status"
         sys_version = ""
+        timeout = 10                                   # (2026-12-05, security) a slow client is dropped after 10 s
+
+        def caller(self):
+            """(2026-12-05) the caller's address: behind this server's own proxy (Caddy on loopback) the one it forwards;
+            None for this machine itself (the tests, MediaMTX): never limited, never cached"""
+            ip = self.client_address[0]
+            if ip in ("127.0.0.1", "::1"):
+                fwd = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+                return fwd or None
+            return ip
+
+        def limited(self, bucket):
+            """429 when the caller's address asks too fast (sent here); True then"""
+            ip = self.caller()
+            if ip is None or bucket.allow(ip):
+                return False
+            body = b'{"error":"too many requests: wait a moment"}'
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Retry-After", "5")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
+        def handle_one_request(self):
+            if not busy.acquire(timeout=5):            # (2026-12-05) at most 64 at once; the rest wait a little, then go
+                self.close_connection = True
+                return
+            try:
+                super().handle_one_request()
+            finally:
+                busy.release()
 
         def head(self, code, body, ctype):
             self.send_response(code)
@@ -4095,7 +4201,23 @@ def start_status_server(lobby, bind, port, started):
             return 404, b'{"error":"not found"}', "application/json"
 
         def do_GET(self):
-            code, body, ctype = self.route()
+            if self.limited(get_limit):
+                return
+            key = self.path.split("?", 1)[0].rstrip("/")
+            if key.endswith(".json") and self.caller() is not None:    # (2026-12-05) the JSON documents: built at most once a second
+                t = time.monotonic()
+                with cache_lock:
+                    hit = cache.get(key)
+                if hit is not None and t - hit[0] < 1.0:
+                    code, body, ctype = hit[1]
+                else:
+                    code, body, ctype = self.route()
+                    with cache_lock:
+                        if len(cache) > 500:
+                            cache.clear()
+                        cache[key] = (t, (code, body, ctype))
+            else:
+                code, body, ctype = self.route()
             self.head(code, body, ctype)
             self.wfile.write(body)
 
@@ -4104,9 +4226,12 @@ def start_status_server(lobby, bind, port, started):
             "proof": HMAC-SHA256(account key, nonce)} -> {"token", "name", "admin"};
             POST /api/tournament/<id|new>/<action> {args} with "Authorization: Bearer <token>" -> {"ok"} or {"error"}"""
             path = self.path.split("?", 1)[0].rstrip("/")
+            if self.limited(post_limit) or (path in ("/api/nonce", "/api/login", "/api/ladder_login") and self.limited(login_limit)) \
+                    or (path == "/api/stream/youtube" and self.limited(yt_limit)):
+                return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
-                if n > 8192:
+                if n > 8192 or n < 0:                  # (2026-12-05: a negative length read until the client closed)
                     raise ValueError("too big")
                 a = json.loads(self.rfile.read(n) or b"{}") if n else {}
                 if not isinstance(a, dict):
@@ -4120,7 +4245,7 @@ def start_status_server(lobby, bind, port, started):
             code, out = 404, {"error": "not found"}
             if path == "/api/stream_auth":                  # (2026-12-04) MediaMTX on this machine: may it publish / read?
                 ok = False
-                if self.client_address[0] in ("127.0.0.1", "::1") and lobby.ladder is not None and live_mod is not None:
+                if self.caller() is None and lobby.ladder is not None and live_mod is not None:     # (not via the proxy)
                     try:
                         ok, who = live_mod.stream_auth(lobby.ladder.path, a)
                     except sqlite3.Error:
@@ -4140,6 +4265,9 @@ def start_status_server(lobby, bind, port, started):
                         code = 200
                     elif path == "/api/me":
                         out = lobby.web_call(lambda now: lobby.web_action(tok, 0, "me", a, now))
+                        code = 200
+                    elif path == "/api/logout":                 # (2026-12-05) the login ends now
+                        out = lobby.web_call(lambda now: lobby.web_logout(tok))
                         code = 200
                     elif path == "/api/ladder_login":           # (2026-12-01) the ladder's admin panel
                         out = lobby.web_call(lambda now: lobby.web_ladder_login(a, now))
@@ -4274,6 +4402,7 @@ def main():
     sock.bind((o.bind, o.port))
     admins = [x.strip() for x in o.tournament_admins.split(",") if x.strip()] or None
     lobby = Lobby(sock, o.verbose, o.search_secs, o.match_secs, ladder, o.arena_streak, admins)
+    lobby.resolve_tadmins()                       # (2026-12-05) organizers by account id
     lobby.halls_on = not o.no_halls
     if o.relay_secret:
         with open(o.relay_secret, "rb") as f:

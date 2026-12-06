@@ -57,6 +57,7 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || { echo "python 3
 
 install -d -m 755 /opt/ssbu-lobby
 install -m 644 "$HERE/ssbu_lobby.py" /opt/ssbu-lobby/ssbu_lobby.py
+install -m 644 "$HERE/ratelimit.py" /opt/ssbu-lobby/ratelimit.py        # (2026-12-05, security: its limits)
 LADDER_ARGS=""
 if [ "$LADDER" = auto ] && [ ! -f "$HERE/ladder.py" ]; then
     echo "note: ladder.py is not next to this script: no ranked ladder"; LADDER=off

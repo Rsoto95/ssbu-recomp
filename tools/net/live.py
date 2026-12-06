@@ -514,10 +514,13 @@ document.querySelectorAll(".lang button").forEach(b => {
 /*RANK_JS*/
 const when = t => t ? new Date(t * 1000).toLocaleString(T.locale, {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
 const HOST = location.hostname;
-// the address of a stream: this server's video (WebRTC page :8889, HLS page :8888) or YouTube's player
+// (2026-12-05) over https (the server's proxy) the video comes through it too: /webrtc/ and /hls/; plain http: :8889 / :8888
+const SECURE = location.protocol === "https:";
+const VIDEO = proto => SECURE ? location.origin + (proto === "webrtc" ? "/webrtc/" : "/hls/") : "http://" + HOST + (proto === "webrtc" ? ":8889/" : ":8888/");
+// the address of a stream: this server's video (WebRTC page, HLS page) or YouTube's player
 function src(s) {
   if (s.kind === "youtube") return "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(s.video) + "?autoplay=1&mute=1&playsinline=1";
-  return "http://" + HOST + (s.proto === "webrtc" ? ":8889/" : ":8888/") + encodeURIComponent(s.stream_id) + "/?muted=true&autoplay=true&controls=true";
+  return VIDEO(s.proto) + encodeURIComponent(s.stream_id) + "/?muted=true&autoplay=true&controls=true";
 }
 const frame = s => "<iframe src='" + esc(src(s)) + "' allow='autoplay; encrypted-media; picture-in-picture; fullscreen' referrerpolicy='strict-origin-when-cross-origin' allowfullscreen webkitallowfullscreen scrolling=no></iframe>";
 const pl = (name, rank, rating) => emblem(rank >= 2 ? rank : 1, 30) + "<span class=pn><b>" + esc(name) + "</b><small>" + esc(rank >= 2 ? rankName(rank) : T.unranked) + (rating ? " · " + rating : "") + "</small></span>";
@@ -619,7 +622,7 @@ function draw() {
       "<p><button id=lb>" + T.enter + "</button></p><p class='msg err' id=lmsg></p>";
     document.getElementById("lb").onclick = login; return;
   }
-  const whip = "http://" + HOST + ":8889/" + info.stream_id + "/whip", rtmp = "rtmp://" + HOST + "/" + info.stream_id + "?key=" + info.stream_key;
+  const whip = VIDEO("webrtc") + info.stream_id + "/whip", rtmp = "rtmp://" + HOST + "/" + info.stream_id + "?key=" + info.stream_key;
   const ov = location.protocol + "//" + location.host + "/overlay/" + encodeURIComponent(info.name) + (LANG === "en" ? "?lang=en" : "");
   let body = "";
   if (tab === "yt") {
