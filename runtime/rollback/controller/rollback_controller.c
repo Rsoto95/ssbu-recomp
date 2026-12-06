@@ -486,7 +486,19 @@ static void rbg_step_body(Ctx *c) {
     rb_fault_test_tick();                               /* (SSBU_RB_FAULT_TEST=<n>: a deliberate fault in a leaf read every n real passes) */
     if (rb_fault_pending()) {                           /* (fault_recovery.c) this pass had a fault absorbed: it is not hashed nor captured; the newest healthy state before it is loaded and it runs again with the same pads */
         long long best;
-        if (!g_rbg_noring && rb_fault_recover(i, c, &best)) {
+        /* (2026-12-06, let's talk7 and Porky: a frozen fight) online, a re-run that faults AGAIN after a recovery: the second reload
+         * loaded the same state and the job system then waited for ever (80 s with no picture, the window closed by hand). The match is
+         * left instead (the tested way below: the other player is told, this game goes back to the menu). SSBU_RB_FAULT_RETRY=1: try again as before. */
+        static int retry = -1; if (retry < 0) { const char *e = getenv("SSBU_RB_FAULT_RETRY"); retry = e && e[0] == '1'; }
+        int online = rbn_on() && rbn_started() && !rbn_spectating();
+        int again = online && !retry && rb_fault_walk_depth() > 0;
+        if (again) LOG("r1: FAULT RECOVERY: pass %lld faulted again after a recovery: online, the match is left instead of a second reload (it froze the game; SSBU_RB_FAULT_RETRY=1: reload again)\n", i);
+        if (again) {
+            rb_fault_give_up();                         /* (as a failed reload leaves it: the pending mark dropped, the net off until rb_fault_contain below) */
+            void menu_popup(const char *title, const char *text);
+            menu_popup("THIS FIGHT WAS STOPPED (A GAME ERROR)", "A game error happened in this online fight and it could not be repaired.\nThe fight is left so the game does not freeze: you are taken back by yourself.\nPlay the next match normally.");
+        }
+        if (!again && !g_rbg_noring && rb_fault_recover(i, c, &best)) {
             int k = (int)(i - best);
             g_rbg_pend = 0; g_rbg_recap_first = -1; g_rbg_t_pass0 = now_ms();
             g_rgs_left = k; g_rgs_next = best + 1; g_ra_phase = 2; g_rbg_cur_k = k;

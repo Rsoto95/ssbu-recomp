@@ -195,6 +195,7 @@ void rb_fault_note_repair(uint64_t where_) {
 void rb_fault_note_external(const char *what, uint64_t where_, uint64_t addr) { if (fr_enabled()) fr_note(what, where_, addr); }
 int rb_fault_net_active(void) { return fr_enabled(); }
 int rb_fault_pending(void) { return g_fr_pending != 0; }
+int rb_fault_walk_depth(void) { return (int)g_fr_depth; }      /* recoveries in a row for the same tainted pass (0: none running) */
 
 /* The safe point of a pass that ended TAINTED: `i` is the pass, the caller has not captured it. Loads the newest healthy state older than `i` (further back each time the
  * same pass faults again) and tells the caller to run the passes again. 1 = loaded (the caller sets up the re-run: *best_out is the frame loaded), 0 = the net let go. */
