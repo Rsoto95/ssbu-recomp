@@ -145,6 +145,29 @@ static void popup_for(const char *title, const char *text, int ms) {
     InterlockedExchange64(&g_popup_until, (LONG64)GetTickCount64() + ms);
     ReleaseSRWLockExclusive(&g_popup_lock);
 }
+/* (2026-12-06, owner: "el online mode ya no deberia de ser accesible para los jugadores ya que esta ranked room bloquealo y
+ * cuando lo abran da instrucciones para ir a ranked") the game's own Online mode is closed: nn::nifm says "no internet"
+ * (the game's own offline path) and, on the main menu, a message points to the Ranked Room. (The answer is asked at the
+ * start too, before the main menu: no message then.) SSBU_ONLINE_MODE_OPEN=1: the old way (tests of the arenas). */
+extern "C" int match_start_on_main_menu(void);           /* match_start.c */
+static int online_mode_open(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_ONLINE_MODE_OPEN"); v = e && e[0] == '1'; } return v; }
+extern "C" int menu_online_mode_closed(void) { return !online_mode_open(); }
+static int online_mode_closed_tell(void) {      /* 1 = closed (the message on the main menu, at most every 15 s) */
+    if (!online_mode_open()) {
+        static ULONGLONG told; static int n;
+        ULONGLONG t = GetTickCount64();
+        if (match_start_on_main_menu() && t - told > 15000) {
+            told = t;
+            popup_for("ONLINE IS CLOSED: PLAY IN THE RANKED ROOM",
+                "The game's Online mode is not used any more: everybody plays in the Ranked Room.\n"
+                "Press B to go back to the main menu, then choose \"Ranked Room\" (the button Spirits had).\n"
+                "There: ranked matches, tournaments, replays and watching fights.", 15000);
+        }
+        if (++n <= 20) { printf("menu: Online mode: closed (the Ranked Room instead)%s\n", match_start_on_main_menu() ? ", the message shown" : ", not on the main menu: no message"); fflush(stdout); }
+        return 1;
+    }
+    return 0;
+}
 static int popup_on(void) { return (ULONGLONG)g_popup_until > GetTickCount64(); }
 /* A short note at the bottom of the picture that goes by itself after ms (the screenshot key, nvn_vk_draw.c), any thread;
  * its own slot, so it never replaces the online notice or popup above. Takes no input. */
@@ -1715,6 +1738,12 @@ static void sec_online(void) {
     if (ns.state == NET_CONNECTED && ns.ping_ms >= 0) { ImGui::SameLine(); ImGui::Text("  ping %d ms", ns.ping_ms); }
     sec_rank();
     sec_account_code();
+    if (menu_online_mode_closed()) {      /* (2026-12-06) the Online mode is closed: rivals are found in the Ranked Room */
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.29f, 1), "Find a rival");
+        help("The game's Online mode (Battle Arenas) is closed: everybody plays in the Ranked Room. Main menu > Ranked Room (the button Spirits had).");
+        ImGui::Separator();
+    } else
     {   /* (2026-12-01) who waits for a rival now: the Battle Arenas where a host is alone (the lobby's "OA" block) */
         NetOpenArenas oa; net_open_arenas_get(&oa);
         ImGui::Separator();
@@ -2203,7 +2232,7 @@ static void draw_online_alerts(void) {
     }
     fight_was = fight;
     /* a new arena where a host waits alone */
-    if (oa.known && oa.n > 0 && arena_alerts_on() && !oa.in_arena && !fight && !g_open && now - shown_at > ARENA_ALERT_GAP) {
+    if (oa.known && oa.n > 0 && arena_alerts_on() && !menu_online_mode_closed() && !oa.in_arena && !fight && !g_open && now - shown_at > ARENA_ALERT_GAP) {      /* (2026-12-06: no arena alerts while the Online mode is closed) */
         const NetOpenArena *a = &oa.a[0];
         int old = 0;
         for (int k = 0; k < nseen; k++) if (seen[k] == a->gid) old = 1;
@@ -2618,6 +2647,8 @@ static void room_page_tick(const NetHall *h, uint64_t down) {
     int in = h->known && h->status == NET_HALL_IN;
     if (InterlockedExchange(&g_hall_open_ask, 0) && in) hall_screen_show(1, "a spectator's view differed from the fight: back to the hall");
     if (InterlockedExchange(&g_room_req, 0) > 0) {
+        int ver_rr_blocked(void);                           /* (2026-12-06, owner: "el rank room no deberia de poder abrirse si no esta el juego en la ultima actualizacion") */
+        if (!in && ver_rr_blocked()) return;
         if (in) hall_screen_show(1, "the Ranked Room button");
         else if (!g_open) {
             if (!gfx_hall()) { gfx_set_hall(1); printf("menu: custom room: halls turned on for this session\n"); fflush(stdout); }
@@ -4075,7 +4106,22 @@ void ver_result(int old) {
     if (InterlockedExchange(&g_ver_old, old) != old || old) { printf("menu: version check: this game program is %s (%s here, %s published on %s)\n", old ? "OLD: the Online button is blocked until it is updated" : "the newest", g_chk_rt_have, g_chk_rt, g_chk_branch); fflush(stdout); }
 }
 static int ver_gate_off(void) { static int off = -1; if (off < 0) { const char *e = getenv("SSBU_VERSION_CHECK"); off = e && e[0] == '0'; } return off; }
+/* (2026-12-06, owner) the Ranked Room opens only with the newest game program of this copy's branch (the same check;
+ * GitHub not reachable or not answered yet: open). SSBU_VERSION_CHECK=0: no gate. */
+int ver_rr_blocked(void) {
+    if (ver_gate_off() || !g_ver_old) return 0;
+    popup_for("UPDATE THE GAME TO ENTER THE RANKED ROOM", getenv("SSBU_UPDATE_CMD")
+        ? "Your version of the game is old: the Ranked Room opens only with the newest one.\n"
+          "Press F1 (or Home on the controller) > About > \"Update and restart\".\n"
+          "The game closes, installs the new version (about a minute) and opens again by itself."
+        : "Your version of the game is old: the Ranked Room opens only with the newest one.\n"
+          "Close the game and open it again with \"Play SSBU.bat\": it updates by itself at the start.\n"
+          "(Linux / macOS: run the installer of the guide again.)", 15000);
+    printf("menu: Ranked Room button: blocked, this game program is old (%s here, %s published)\n", g_chk_rt_have, g_chk_rt); fflush(stdout);
+    return 1;
+}
 extern "C" int menu_online_blocked(void) {
+    if (online_mode_closed_tell()) return 1;
     if (ver_gate_off() || !g_ver_block) return 0;
     ULONGLONG t = GetTickCount64();
     if (t - g_ver_told > 15000) {
@@ -4217,7 +4263,8 @@ static void update_banner(void) {                          /* the top of every F
 }
 #else
 static void ver_tick(void) {}
-extern "C" int menu_online_blocked(void) { return 0; }
+int ver_rr_blocked(void) { return 0; }
+extern "C" int menu_online_blocked(void) { return online_mode_closed_tell(); }
 extern "C" void menu_online_entered(void) {}
 static void update_check(void) {}
 static void update_banner(void) {}
