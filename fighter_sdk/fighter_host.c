@@ -1049,11 +1049,11 @@ static int fd_value(const char *tok, double *out) {
     return 1;
 }
 static uint64_t fd_fn(const char *name) {
-    static struct { const char *name; uint64_t addr; } cache[24]; static int n;
+    static struct { const char *name; uint64_t addr; } cache[64]; static int n;
     for (int i = 0; i < n; i++) if (cache[i].name == name) return cache[i].addr;
     uint64_t a = hk_address_of(name);
     if (!a) printf("[debug] game function not found: %s\n", name);
-    if (n < 24) { cache[n].name = name; cache[n].addr = a; n++; }
+    if (n < 64) { cache[n].name = name; cache[n].addr = a; n++; }
     return a;
 }
 /* one call of a game function: x0 = the module accessor, up to 5 integer arguments, one float; the context is put back */
@@ -1270,7 +1270,7 @@ static void fh_hook(Ctx *c, void *user) {
                     if (!act) act = (int)(fd_call(c, FD_N("35CancelModule__is_enable_cancel_impl"), boma, 0, 0, 0, 0, 0, 0, NULL) & 1);
                     /* (2026-12-06, owner: "deberian de verse todos los que se tocan el escudo") this fighter's attack touched a shield
                      * in this frame: AttackModule::is_infliction(COLLISION_KIND_MASK_SHIELD = 4) */
-                    int sh = (int)(fd_call(c, FD_N("32AttackModule__is_infliction_impl") "i", boma, 4, 0, 0, 0, 0, 0, NULL) & 1);
+                    int sh = (int)(fd_call(c, FD_N("32AttackModule__is_infliction_impl") "j", boma, 4, 0, 0, 0, 0, 0, NULL) & 1);
                     rpl_fadv_note(fa_entry[k], act, st, sh);
                 } }
             uint64_t rb = fh_rng_base(), rh = 0xcbf29ce484222325ull; uint32_t rc = 0, w[45];
