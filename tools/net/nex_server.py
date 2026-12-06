@@ -445,6 +445,7 @@ def close_arena(gid, why, log=None):
         return False
     for cl in set(a.get("clients", {}).values()) | {a.get("client")}:
         notify_room_left(gid, cl)
+    notify_arena(gid, a, closed=True)
     sl = SALAS.get(a.get("sala"))
     if sl is not None:
         sl["stations"] = {n: g for n, g in sl["stations"].items() if g != gid}
@@ -549,7 +550,7 @@ def create_matchmake_session_with_param(client, req):
             client.log("%s     arena %d: the session could not be completed (%s): kept as sent" % (client.who, gid, e))
             done, key = bytes(session), None
         session = bytearray(done)
-        ARENAS[gid] = {"owner": client.pid, "session": done, "client": client, "key": key}
+        ARENAS[gid] = {"owner": client.pid, "session": done, "client": client, "key": key, "created": time.monotonic()}
         enter_arena(client.pid, gid, client.log)
         sala = member_sala(client.pid)
         if sala:                                      # (a member's arena: the sala's next station, the lowest number free)
@@ -564,6 +565,7 @@ def create_matchmake_session_with_param(client, req):
     with ARENAS_LOCK:
         if gid in ARENAS:
             ARENAS[gid]["max"] = mx
+            notify_arena(gid, ARENAS[gid])
     client.log("%s     arena %d created by pid %d (%d..%d players, session %d bytes, %d more bytes in the param: %s; "
                "session key %s)" % (client.who, gid, client.pid or 0, mn, mx, len(session), len(b) - end, b[end:].hex(" "),
                                     key.hex() if key else "none"))
@@ -629,6 +631,7 @@ def matchmake_ext_55(client, req):
             code = new_code()
         if a is not None:
             a["code"] = code
+            notify_arena(gid, a)
     client.log("%s     MatchmakeExtension 55: arena %d gets the code %s%s" % (client.who, gid, code, "" if a else " (gid unknown)"))
     return Writer().structure(Writer().string(code).u("Q", nex_datetime()).bytes()).bytes()
 
@@ -644,7 +647,10 @@ def matchmake_ext_56(client, req):
     how = ""
     with ARENAS_LOCK:
         sala_sweep()
-        if code in SALAS:                             # (a sala's code: its member from now on, sent to a station)
+        if code == RIVAL_CODE:                        # (2026-12-01) the public code: the arena where one player waits longest
+            gid = rival_route(client.pid)
+            how = " (%s: %s)" % (RIVAL_CODE, ("arena %d, its host waits alone" % gid) if gid else "nobody waits alone now")
+        elif code in SALAS:                           # (a sala's code: its member from now on, sent to a station)
             sala_enter(client.pid, code, False)
             gid = sala_route(code)
             how = " (sala %s: %s)" % (code, ("station %s" % ARENAS[gid].get("station")) if gid else "no station open: Create Arena opens one")
@@ -861,6 +867,49 @@ def notify_room_left(gid, client):
         pass
 
 
+ARENA_INFO = 44                # (2026-12-01) lobby 2.0: an open arena of no sala (ssbu_lobby.py on_arena_info)
+RIVAL_CODE = "RIVAL"           # (2026-12-01) the public Arena ID: typed in Online > Battle Arenas, the player is sent to the arena
+                               # of no sala where one player has waited alone the longest. It has an I: never an arena's own code
+ARENA_RESYNC = 20.0            # s between two full lists to the lobby (a restarted lobby knows the open arenas again)
+
+
+def notify_arena(gid, a, closed=False):
+    """(2026-12-01, finding a rival without a group chat) tell the lobby on this host about a Battle Arena of no sala:
+    'S' 'U' 1 44 + gid u32 + open u8 (0: closed) + members u8 + most u8 + code[5] (ASCII, NUL padded) + the host's
+    public address u32 + seconds since it was made u16. The lobby knows the host by that address (its name and rank) and
+    shows the open arenas to the games (PONG), the launcher and the web page. Call with ARENAS_LOCK held."""
+    if not LOBBY_NOTIFY[0] or a is None or a.get("sala"):
+        return
+    try:
+        host = a.get("client")
+        ip = host.who.rsplit(":", 1)[0] if host is not None else "0.0.0.0"
+        members = len(a.get("players") or [a["owner"]])
+        age = int(time.monotonic() - a.get("created", time.monotonic()))
+        _notify_sock.sendto(b"SU" + bytes((1, ARENA_INFO)) + struct.pack(">IBBB", gid & 0xFFFFFFFF, 0 if closed else 1, min(members, 255),
+                            min(a.get("max", 0) or 0, 255)) + (a.get("code") or "").encode("ascii", "replace")[:5].ljust(5, b"\0") +
+                            socket.inet_aton(ip) + struct.pack(">H", min(max(age, 0), 65535)), LOBBY_NOTIFY[0])
+    except (OSError, ValueError, AttributeError, struct.error):
+        pass
+
+
+def rival_route(pid):
+    """(2026-12-01) the arena a player who typed RIVAL_CODE is sent to: of no sala, with room for two, its host alone in it
+    (not this player), the one made longest ago. 0: none. Call with ARENAS_LOCK held."""
+    rows = [(a.get("created", 0.0), g) for g, a in ARENAS.items()
+            if not a.get("sala") and a["owner"] != pid and len(arena_members(a)) == 1 and (a.get("max") or 2) >= 2]
+    return min(rows)[1] if rows else 0
+
+
+def arena_resync_loop():
+    """(2026-12-01) every ARENA_RESYNC s every open arena of no sala is told to the lobby again (it forgets one not heard of
+    for a minute: an arena whose close was lost goes away there too)."""
+    while True:
+        time.sleep(ARENA_RESYNC)
+        with ARENAS_LOCK:
+            for g, a in list(ARENAS.items()):
+                notify_arena(g, a)
+
+
 def leave_arenas(pid, only_gid=None, how=NOTIFY_PARTICIPANT_DISCONNECTED):
     """(2026-11-02) a member out of its arenas' member lists (a departed member kept there made the fighters wait for a
     spectator's HELLO that never came, and the F1 counts were wrong). The arena remembers how it left (`how`: 3007 or
@@ -889,6 +938,9 @@ def set_session_count(a):
     except struct.error:
         return
     a["session"] = bytes(session)
+    gid = next((g for g, x in ARENAS.items() if x is a), None)
+    if gid is not None:
+        notify_arena(gid, a)
 
 
 def referee_1(client, req):
@@ -1651,6 +1703,8 @@ def main():
         u.bind(("0.0.0.0", NNCS2_PORTS[10125]))
         socks[("nncs2", 10125)] = u
     threading.Thread(target=arena_query_listener, args=(a.bind, log, socks if a.public_ip else None), daemon=True).start()
+    if LOBBY_NOTIFY[0]:
+        threading.Thread(target=arena_resync_loop, daemon=True).start()      # (2026-12-01) the open arenas, for the lobby
     for host in NAT_HOSTS:
         for port in (33334, 33335):
             threading.Thread(target=sinkhole, args=(host, port, log), daemon=True).start()

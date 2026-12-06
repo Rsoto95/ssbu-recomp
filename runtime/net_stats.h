@@ -75,11 +75,35 @@ typedef struct {
     int score_on;
     int score_w[2], score_l[2];             /* [0] this player, [1] the opponent */
     char score_name[2][33];                 /* their names: the ladder name, else the lobby name */
+    /* (2026-12-01) ranks (tools/net/ladder.py; the 'R''K' block of WELCOME and RESULT_ACK): NET_RANK_* codes */
+    int rank, rating_rank;                  /* this player's rank (Leyenda included), the rank its rating alone is worth */
+    int placed, placement;                  /* counted games this season, games the placement needs (10) */
+    int beaten, beaten_need;                /* distinct opponents beaten this season, the distinct wins the next locked rank needs (0: none) */
+    int score_rank[2];                      /* the ranks of the two fighters of this match (SCORE) */
+    /* the last settled game (RESULT_ACK's 'G''M' block): game_seq goes up by one each time one comes in */
+    int game_seq, game_rank_before, game_rank, game_delta, game_weight, game_why;
+    char game_opp[33];
 } NetLadder;
+/* (2026-12-01, finding a rival without a group chat) the open Battle Arenas the lobby knows (PONG's "OA" block, lobby 2.0):
+ * where a host waits alone for a rival (the longest waiting first, never this player's own), how many are being played,
+ * and whether this player is in a Battle Arena now (as the lobby saw it). The public Arena ID "RIVAL" (nex_server.py)
+ * sends a player to the first of them. known = 0: an older lobby (no block). */
+typedef struct { unsigned gid; char code[6]; int rank, waited_s; char name[33]; } NetOpenArena;
+typedef struct { int known, in_arena, waiting, playing, n, age_ms; NetOpenArena a[4]; } NetOpenArenas;
+void net_open_arenas_get(NetOpenArenas *o);
+/* (2026-12-01) 21 Gran Maestro came in between; Leyenda moved from 21 to 22 (no season had ended: nothing stored with 21) */
+enum { NET_RANK_NONE = 0, NET_RANK_PLACEMENT = 1, NET_RANK_FIRST = 2, NET_RANK_LAST_DIV = 19, NET_RANK_MAESTRO = 20, NET_RANK_GRAN_MAESTRO = 21,
+       NET_RANK_LEYENDA = 22 };
+/* why a game counted the way it did (ladder.py WHY_*) */
+enum { NET_WHY_COUNTED = 0, NET_WHY_SAME_NET, NET_WHY_PAIR_CAP, NET_WHY_REVIEW, NET_WHY_DISPUTED, NET_WHY_DRAW, NET_WHY_UNRANKED,
+       NET_WHY_OPP_LEFT, NET_WHY_YOU_LEFT, NET_WHY_REDUCED, NET_WHY_VOID, NET_WHY_PLACEMENT_OPP /* (2026-12-01) */ };
 void net_ladder_get(NetLadder *out);        /* never blocks */
+/* (2026-12-04) this game's account code ("SSBU-" + base32 of graphics.ini ladder_id / ladder_key with a check), to log in on
+ * the lobby's web pages; 0 without an identity (online play or the ladder off). n >= 96. */
+int net_account_code(char *out, int n);
 /* (2026-11-22) a Battle Arena's table as the lobby last said it (ROOM_SCORE, every 2 s while this player is of the room):
  * every player of the room, most wins first. n = 0 or age_ms large: none to show. */
-typedef struct { int n, age_ms; unsigned gid; struct { char name[33]; int w, l, me; } row[16]; } NetRoomScore;
+typedef struct { int n, age_ms; unsigned gid; struct { char name[33]; int w, l, me, rank, rating; } row[16]; } NetRoomScore;   /* rank: NET_RANK_* (2026-12-01) */
 void net_room_score_get(NetRoomScore *out); /* never blocks */
 enum { NET_LADDER_F_ABANDON = 1, NET_LADDER_F_DISCONNECT = 2, NET_LADDER_F_STOCKS_FALLS = 4 };   /* 4 (2026-11-07): stocks left = the rule's stocks less the falls */
 typedef struct {

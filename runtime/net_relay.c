@@ -77,6 +77,10 @@ static void net_set_rcvtimeo(SOCKET s, DWORD ms) {
 #include "net_relay.h"
 #include "net_stats.h"
 #include "gfx_options.h"
+#if defined(__APPLE__)
+#include <unistd.h>                                    /* gethostuuid: the Mac's id for the ladder (ladder_machine) */
+#include <uuid/uuid.h>
+#endif
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -231,6 +235,28 @@ uint64_t net_copy_id(void) {
     if (ini_value("ladder_id", v, sizeof v) && hex_bytes(v, id, LD_ID)) memcpy(&r, id, sizeof r);
     return r;
 }
+/* (2026-12-04) the account code: id[16] + key[32] + the first 2 bytes of their SHA-256 (a typo check), "SSBU" + Crockford
+ * base32 in groups of 8 (80 characters). F1 > Online shows it to log in on the lobby's web pages (/live, /tournaments: the
+ * browser signs the lobby's nonce with it; ssbu_lobby.py web_login). Whoever has it is this account: never sent anywhere. */
+#define ACC_BYTES (LD_ID + LD_KEY + 2)
+int net_account_code(char *out, int n) {
+    static const char b32[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    if (n > 0) out[0] = 0;
+    if (!g_ld_on || n < 96) return 0;
+    uint8_t b[ACC_BYTES], h[32];
+    Sha256 s;
+    memcpy(b, g_ld_id, LD_ID); memcpy(b + LD_ID, g_ld_key, LD_KEY);
+    sha256_init(&s); sha256_add(&s, b, LD_ID + LD_KEY); sha256_end(&s, h);
+    b[LD_ID + LD_KEY] = h[0]; b[LD_ID + LD_KEY + 1] = h[1];
+    int o = snprintf(out, (size_t)n, "SSBU"), bits = 0, k = 0;
+    uint32_t acc = 0;
+    for (int i = 0; i < ACC_BYTES; i++) {
+        acc = (acc << 8) | b[i]; bits += 8;
+        while (bits >= 5) { if (k++ % 8 == 0) out[o++] = '-'; out[o++] = b32[(acc >> (bits - 5)) & 31]; bits -= 5; }
+    }
+    out[o] = 0;                                         /* (400 bits: 80 characters, nothing left over) */
+    return 1;
+}
 static int ladder_new_identity(void) {                  /* a new random id and key, written to graphics.ini; 1 = written */
     char t[2 * LD_KEY + 1];
     for (int i = 0; i < LD_ID; i += 8) { uint64_t r = rnd64(); memcpy(g_ld_id + i, &r, 8); }
@@ -256,6 +282,30 @@ static int ladder_machine(void) {
     DWORD gl = sizeof guid;
     if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Cryptography", "MachineGuid", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
                      NULL, guid, &gl) == ERROR_SUCCESS && guid[0]) {
+        Sha256 s;
+        uint8_t h[32];
+        sha256_init(&s); sha256_add(&s, (const uint8_t *)"ssbu-machine:", 13); sha256_add(&s, (const uint8_t *)guid, strlen(guid)); sha256_end(&s, h);
+        memcpy(g_ld_machine, h, sizeof g_ld_machine);
+        g_ld_have_machine = 1;
+    }
+#elif defined(__linux__) || defined(__APPLE__)
+    /* (2026-12-01) the account is the PC (ladder.py): Linux's machine id (systemd / D-Bus), the Mac's host UUID */
+    char guid[80] = "";
+#if defined(__APPLE__)
+    { uuid_t u; struct timespec w = {1, 0};
+      if (gethostuuid(u, &w) == 0) for (int i = 0; i < 16; i++) snprintf(guid + 2 * i, 3, "%02x", u[i]); }
+#else
+    {   static const char *const files[] = {"/etc/machine-id", "/var/lib/dbus/machine-id"};
+        for (int i = 0; i < 2 && !guid[0]; i++) {
+            FILE *f = fopen(files[i], "r");
+            if (!f) continue;
+            if (!fgets(guid, sizeof guid, f)) guid[0] = 0;
+            fclose(f);
+            guid[strcspn(guid, "\r\n")] = 0;
+        }
+    }
+#endif
+    if (guid[0]) {
         Sha256 s;
         uint8_t h[32];
         sha256_init(&s); sha256_add(&s, (const uint8_t *)"ssbu-machine:", 13); sha256_add(&s, (const uint8_t *)guid, strlen(guid)); sha256_end(&s, h);
@@ -302,6 +352,14 @@ static int ladder_block(uint8_t *p, const uint8_t *nonce) {
 static void ladder_numbers(const uint8_t *p) {          /* rating, RD, wins, losses, place (u16 each); g_ld_lock held */
     g_ld.rating = g16(p); g_ld.rd = g16(p + 2); g_ld.wins = g16(p + 4); g_ld.losses = g16(p + 6); g_ld.place = g16(p + 8);
 }
+/* (2026-12-01) the 'R''K' block (tools/net/ssbu_lobby.py rank_block): rank u8, the rating's rank u8, counted games this
+ * season u8, games the placement needs u8, distinct opponents beaten u8, distinct wins the next locked rank needs u8.
+ * Returns the bytes read (0: not there, an older lobby). g_ld_lock held. */
+static int ladder_rank(const uint8_t *p, int n) {
+    if (n < 8 || p[0] != 'R' || p[1] != 'K') return 0;
+    g_ld.rank = p[2]; g_ld.rating_rank = p[3]; g_ld.placed = p[4]; g_ld.placement = p[5]; g_ld.beaten = p[6]; g_ld.beaten_need = p[7];
+    return 8;
+}
 static void ladder_welcome(const uint8_t *p, int n) {   /* WELCOME's 'L''D' tail: status u8, numbers, text[32] */
     if (!g_ld_on || n < 3 + 10 + NAME_LEN || p[0] != 'L' || p[1] != 'D') return;
     int st = p[2];
@@ -313,7 +371,10 @@ static void ladder_welcome(const uint8_t *p, int n) {   /* WELCOME's 'L''D' tail
     g_ld.state = st == 1 ? NET_LADDER_RANKED : NET_LADDER_UNRANKED;
     ladder_numbers(p + 3);
     memcpy(g_ld.text, text, sizeof g_ld.text);
+    if (!ladder_rank(p + 13 + NAME_LEN, n - 13 - NAME_LEN)) g_ld.rank = 0;      /* (2026-12-01) this player's rank */
+    int rank = g_ld.rank, placed = g_ld.placed;
     ReleaseSRWLockExclusive(&g_ld_lock);
+    if (st == 1 && n >= 13 + NAME_LEN + 8) { static int said = -1; if (said != rank) { said = rank; printf("[online] ladder: rank %d (%d counted games this season)\n", rank, placed); fflush(stdout); } }
     if (st == 1 && !g_ld_registered) { InterlockedExchange(&g_ld_registered, 1); gfx_ini_set("ladder_registered", "1"); if (g_ld_invite[0]) gfx_ini_set("ladder_invite", ""); g_ld_invite[0] = 0; }
     if (st == 2 && g_ld_registered) { InterlockedExchange(&g_ld_registered, 0); gfx_ini_set("ladder_registered", "0"); }   /* (a new ladder: sign up again) */
     if (st == 3) {                                      /* (2026-11-09) this identity is another PC's (a copied game folder): a new one */
@@ -473,6 +534,8 @@ static void mods_scan(void) {
 static int g_mode, g_auto, g_upnp = 1, g_list_other = 1;     /* g_list_other: online_list_other (O1) */
 static uint16_t g_host_port;                    /* HOST mode: the in-game lobby's UDP port (default 39500) */
 static char g_join[64], g_peer[256], g_stun[128] = "stun.l.google.com:19302";
+#define NET_RELAY_DEFAULT "207.246.69.246:39600"        /* (2026-11-27) the project's relay (T_RLY_PING); (2026-12-01) Vultr Miami, ssbu_relay_v2.py; online_relay = host:port / off */
+static char g_relay_name[128] = NET_RELAY_DEFAULT;
 
 static void configure(void) {
     if (g_cfg >= 0) return;
@@ -512,6 +575,8 @@ static void configure(void) {
     if ((e = getenv("SSBU_ONLINE_UPNP"))) g_upnp = !is_off(e); else if (ini_value("online_upnp", v, sizeof v)) g_upnp = !is_off(v);
     if ((e = getenv("SSBU_ONLINE_STUN"))) snprintf(g_stun, sizeof g_stun, "%s", is_off(e) ? "" : e);
     else if (ini_value("online_stun", v, sizeof v)) snprintf(g_stun, sizeof g_stun, "%s", is_off(v) ? "" : v);
+    if ((e = getenv("SSBU_ONLINE_RELAY"))) snprintf(g_relay_name, sizeof g_relay_name, "%s", is_off(e) ? "" : e);         /* (2026-11-27) see T_RLY_PING */
+    else if (ini_value("online_relay", v, sizeof v)) snprintf(g_relay_name, sizeof g_relay_name, "%s", is_off(v) ? "" : v);
     if (!g_host_port && ini_value("online_port", v, sizeof v) && atoi(v) > 0 && atoi(v) < 65536) g_host_port = (uint16_t)atoi(v);
     if (!g_host_port) g_host_port = VNET_DEFAULT_PORT;
     if (g_mode == NET_MODE_JOIN && !g_join[0]) { printf("[online] join mode without a room code (SSBU_ONLINE=join:<code> or online_join): online play off\n"); fflush(stdout); return; }
@@ -688,6 +753,17 @@ static struct sockaddr_in g_rbd_at;                     /* (g_rbd_lock) the oppo
 static uint32_t g_rbd_peer;                             /* (g_rbd_lock) its lobby address (10.13.x.x) */
 static volatile LONG64 g_rbd_last_rx;                   /* when a direct message of it last came */
 static volatile LONG64 g_rbd_tx, g_rbd_rx, g_rbl_tx, g_rbl_rx;      /* (2026-11-03) and through the lobby (relayed) */
+/* (2026-12-03, Siyei vs BEBOP) a ONE-WAY direct path: Siyei's messages reached BEBOP straight (BEBOP: "direct path
+ * answering", so it sent only straight and never used the relay), BEBOP's never reached Siyei (a router that gives every
+ * destination its own port). Siyei got 1 message in 30 (the lobby's), both games stalled 4-14 s, the games were disputed.
+ * A game that does not hear the direct path sends EVERY message through the lobby as well (relay_send: nobody at the
+ * relay); one that hears it sends 1 in 30. So: while the direct path answers, RBD_DEAF_RATE or more of the opponent's
+ * messages a second through the lobby for RBD_DEAF_SECS seconds in a row = the opponent does not hear this game's direct
+ * messages; for the rest of this pairing they go through the relay (or the lobby) as well (rb_direct_both). */
+#define RBD_DEAF_RATE 15
+#define RBD_DEAF_SECS 3
+static volatile uint32_t g_rbd_deaf_mp;                 /* the opponent (g_rb_match_peer) that does not hear this game straight; 0 = none */
+static int rb_direct_both(void);
 /* (2026-11-03) for the match report (net_session.c): how many rollback messages went straight to the opponent and how many
  * through the lobby, both ways, and whether the direct path answers now (a second Battle Arena fight ran at ~46 ms against
  * ~10 ms in the first: it looked relayed, and nothing in the log said) */
@@ -696,6 +772,8 @@ void net_rb_path_stats(long long *dtx, long long *drx, long long *ltx, long long
     *dtx = g_rbd_tx; *drx = g_rbd_rx; *ltx = g_rbl_tx; *lrx = g_rbl_rx; *direct_now = net_rb_direct();
 }
 static volatile LONG g_rbd_said;
+/* (2026-11-30) counts the DIRECT connection notices (both paths): net_session.c drops the round trips measured before one */
+static volatile LONG g_rbd_gen;
 /* (2026-11-11, the owner and a Linux friend: 38 ms straight, 176 ms through the lobby, straight in 1 match of 4) THE SECOND
  * PORT. The friend's router keeps a socket's port for the first destination it talks to (the lobby saw his local port as
  * his public one in 10+ sessions) but may give another one for a second destination: his packets then came to the owner
@@ -743,12 +821,40 @@ static void rbn_rx_one(const uint8_t *p, int n) { AcquireSRWLockExclusive(&g_rbr
  * taken or not free: any port, punched, as before. */
 static volatile LONG g_rbf_fwd;                         /* the open second socket is on the forwarded port: wait for the rival, no openers */
 static int rbf_wanted(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_ONLINE_PORT2"); v = !(e && e[0] == '0'); } return v; }
+/* (2026-11-27, 1930 matches since 2026-11-22: 29 % went through the lobby at Queretaro, ~200 ms between two players of
+ * Honduras; the second port told the opponent this PC's LOCAL port, which is not the outside one behind a router that does
+ * not keep ports, an ISP's shared NAT (CGNAT) above all) THE NAT CHECK. Right after the second socket opens, rbf_probe asks two
+ * STUN servers (online_stun, default Google, and NAT_STUN_B) from it at once: the outside port each one sees.
+ *   the same port twice  -> EASY: the router keeps one outside port per socket; the opponent is told THAT port
+ *   two ports 1..64 apart -> HARD, in turn ("seq"): a new outside port per destination, handed out in order; the next one is told
+ *   farther apart          -> HARD, random
+ * The two games tell each other through the lobby (rollback message 0xF5 'N' 'A' 'T' kind u8, port to A u16, port to B u16,
+ * step i16, lobby round trip u16, relay round trip u16; an older game counts it as a bad message and goes on) and then
+ * (nat_spread) the EASY side opens its router for many of the HARD side's possible ports with short-lived packets (they die
+ * before the other router), while the HARD side sends from up to NAT_SPARES spare sockets, each with an outside port of its
+ * own: one of them is let in, and becomes the second socket. Two HARD routers: the lobby (or the relay) carries the match.
+ * online_stun = off: no NAT check (as before). */
+#define NAT_STUN_B "stun.cloudflare.com:3478"
+enum { NAT_UNKNOWN = 0, NAT_EASY = 1, NAT_HARD_SEQ = 2, NAT_HARD_RANDOM = 3 };
+typedef struct { int kind; uint32_t ip; uint16_t pa, pb; int step; } NatInfo;
+static volatile LONG g_rbf_probing;                     /* the second socket's NAT check runs: no openers, nothing told yet */
+static NatInfo g_rbf_nat, g_rbf_peer_nat;               /* (g_rbd_lock) this side's (second socket) / the opponent's, as it told */
+static volatile LONG g_rbf_peer_nat_set;                /* the opponent's NAT message came */
+static uint16_t g_rbf_tell;                             /* (g_rbd_lock) the port the opponent is told: the outside one when known */
+static volatile LONG64 g_rbf_peer_nat_at;               /* when the opponent's NAT message first came (the spread's clock) */
+static void nat_spread_tick(uint64_t t);
+static void nat_tell(uint32_t mp);
+static void nat_spares_close(void);
+static volatile LONG g_nat_spreading;                   /* the EASY side is opening its router for the HARD side's ports: not live yet */
 static void rbf_close_locked(void) {                    /* (g_rbd_lock held exclusively) */
     if (g_rbf_sock != INVALID_SOCKET) { InterlockedIncrement(&g_rbf_gen); closesocket(g_rbf_sock); g_rbf_sock = INVALID_SOCKET; }
     g_rbf_port = 0; memset(&g_rbf_at, 0, sizeof g_rbf_at);
     InterlockedExchange64(&g_rbf_last_rx, 0); InterlockedExchange64(&g_rbf_opened, 0); InterlockedExchange(&g_rbf_said, 0);
     InterlockedExchange(&g_rbf_out, 0); InterlockedExchange(&g_rbf_peer_out, 0); InterlockedExchange(&g_rbf_live, 0);
     InterlockedExchange(&g_rbf_fwd, 0);
+    InterlockedExchange(&g_rbf_probing, 0); InterlockedExchange(&g_rbf_peer_nat_set, 0); InterlockedExchange64(&g_rbf_peer_nat_at, 0);
+    memset(&g_rbf_nat, 0, sizeof g_rbf_nat); memset(&g_rbf_peer_nat, 0, sizeof g_rbf_peer_nat); g_rbf_tell = 0;
+    nat_spares_close();
 }
 static void rbf_go_live(SOCKET s, const char *why) {    /* the openers are over: normal time to live, the match's messages go there */
     if (InterlockedExchange(&g_rbf_live, 1)) return;
@@ -770,33 +876,41 @@ static void rbd_set(uint32_t peer, uint32_t ip, uint16_t port) {   /* (client th
         InterlockedExchange64(&g_rbd_first_tx, 0); InterlockedExchange64(&g_rbd_last_tx, 0); InterlockedExchange(&g_rbm_ever, 0);
         say("match: the opponent's address for a direct connection: %s:%u", ip_text(ntohl(g_rbd_at.sin_addr.s_addr), a), port); }
 }
+static void rbf_handle(SOCKET s, const uint8_t *b, int n, const struct sockaddr_in *pfrom) {     /* one datagram that came to the second socket s */
+    struct sockaddr_in from = *pfrom;
+    /* (an 8-byte packet: an opener or a hello of the opponent's spare sockets, see nat_spread: it proves the path, so it counts) */
+    if (n < 8 || b[0] != 'S' || b[1] != 'U' || b[2] != PROTO || b[3] != T_RB_DIRECT || !g_joined) return;
+    int moved = 0; uint16_t was = 0;
+    AcquireSRWLockExclusive(&g_rbd_lock);
+    int ok = g_rbf_sock == s && g_rbd_at.sin_port && (from.sin_addr.s_addr == g_rbd_at.sin_addr.s_addr || (ntohl(from.sin_addr.s_addr) >> 8) == (ntohl(g_rbd_at.sin_addr.s_addr) >> 8)) && g32(b + 4) == g_rbd_peer && g_rbd_peer == g_rb_match_peer;    /* (2026-12-02: or a neighbour address, see same_net24) */
+    if (ok && (g_rbf_at.sin_port != from.sin_port || g_rbf_at.sin_addr.s_addr != from.sin_addr.s_addr)) { moved = 1; was = ntohs(g_rbf_at.sin_port); g_rbf_at = from; }      /* (answered where it came from) */
+    ReleaseSRWLockExclusive(&g_rbd_lock);
+    if (!ok) return;
+    if (moved && was) say("match: second port: the opponent's packets come from port %u, not %u: answered there", ntohs(from.sin_port), was);
+    if (!g_rbf_live) rbf_go_live(s, "a message of the opponent arrived on it");
+    LONG64 t = (LONG64)ms_now();
+    InterlockedExchange64(&g_rbf_last_rx, t); InterlockedExchange64(&g_rbd_last_rx, t); InterlockedIncrement64(&g_rbf_rx); InterlockedIncrement64(&g_rbd_rx);
+    if (!g_rbf_said) { InterlockedExchange(&g_rbf_said, 1); InterlockedIncrement(&g_rbd_gen); char a[16];
+        say("match: DIRECT connection with the opponent through the SECOND PORT (%s:%u): the match no longer goes through the lobby", ip_text(ntohl(from.sin_addr.s_addr), a), ntohs(from.sin_port)); }
+    if (n == 8) return;                                 /* (an opener or a hello: no message in it) */
+    g_rb_peer = g32(b + 4);
+    rbn_rx_one(b + 8, n - 8);
+}
+static void rbf_probe(SOCKET s, LONG gen);             /* (2026-11-27) the NAT check of the second socket, see NAT_STUN_B */
 static DWORD WINAPI rbf_thread(LPVOID arg) {            /* the second socket's receiver, until the socket is replaced */
     SOCKET s = ((RbfArg *)arg)->s;
     LONG gen = ((RbfArg *)arg)->gen;
     free(arg);
     uint8_t *b = malloc(2048);
     if (!b) return 0;
+    rbf_probe(s, gen);                                  /* (first: its public port, then the openers may begin) */
     for (;;) {
         struct sockaddr_in from;
         int flen = sizeof from;
         int n = recvfrom(s, (char *)b, 2048, 0, (struct sockaddr *)&from, &flen);
         if (g_rbf_gen != gen) break;                    /* (the socket was closed: another opponent) */
         if (n < 0) { Sleep(1); continue; }              /* (the 200 ms wait ran out, or an error: never a busy loop) */
-        if (n <= 8 || b[0] != 'S' || b[1] != 'U' || b[2] != PROTO || b[3] != T_RB_DIRECT || !g_joined) continue;
-        int moved = 0; uint16_t was = 0;
-        AcquireSRWLockExclusive(&g_rbd_lock);
-        int ok = g_rbf_sock == s && g_rbd_at.sin_port && from.sin_addr.s_addr == g_rbd_at.sin_addr.s_addr && g32(b + 4) == g_rbd_peer && g_rbd_peer == g_rb_match_peer;
-        if (ok && g_rbf_at.sin_port != from.sin_port) { moved = 1; was = ntohs(g_rbf_at.sin_port); g_rbf_at = from; }      /* (answered where it came from) */
-        ReleaseSRWLockExclusive(&g_rbd_lock);
-        if (!ok) continue;
-        if (moved && was) say("match: second port: the opponent's packets come from port %u, not %u: answered there", ntohs(from.sin_port), was);
-        if (!g_rbf_live) rbf_go_live(s, "a message of the opponent arrived on it");
-        LONG64 t = (LONG64)ms_now();
-        InterlockedExchange64(&g_rbf_last_rx, t); InterlockedExchange64(&g_rbd_last_rx, t); InterlockedIncrement64(&g_rbf_rx); InterlockedIncrement64(&g_rbd_rx);
-        if (!g_rbf_said) { InterlockedExchange(&g_rbf_said, 1); char a[16];
-            say("match: DIRECT connection with the opponent through the SECOND PORT (%s:%u): the match no longer goes through the lobby", ip_text(ntohl(from.sin_addr.s_addr), a), ntohs(from.sin_port)); }
-        g_rb_peer = g32(b + 4);
-        rbn_rx_one(b + 8, n - 8);
+        rbf_handle(s, b, n, &from);
     }
     free(b);
     return 0;
@@ -822,10 +936,12 @@ static void rbf_open(void) {                            /* (client thread) the s
         if ((!fwd && bind(s, (struct sockaddr *)&a, sizeof a)) || getsockname(s, (struct sockaddr *)&a, &len)) { closesocket(s); s = INVALID_SOCKET; }
         else if (fwd) port = ntohs(a.sin_port);         /* (no openers, the normal time to live: this game answers only) */
         else {
-            int ttl = 0, tl = sizeof ttl, low = rbf_ttl();
+            int ttl = 0, tl = sizeof ttl;
             port = ntohs(a.sin_port);
             if (!getsockopt(s, IPPROTO_IP, IP_TTL, (char *)&ttl, &tl) && ttl > 0) g_rbf_ttl0 = ttl;
-            setsockopt(s, IPPROTO_IP, IP_TTL, (const char *)&low, sizeof low);      /* (the openers: see RBF_TTL) */
+            /* (2026-11-27) the short time to live of the openers (RBF_TTL) is set by rbf_probe, after the NAT check: STUN's
+             * questions must reach the servers */
+            InterlockedExchange(&g_rbf_probing, 1);
         }
     }
     RbfArg *ra = s != INVALID_SOCKET ? malloc(sizeof *ra) : NULL;
@@ -876,6 +992,9 @@ static void rbf_tick(uint64_t t) {                      /* (client thread) opens
         last_told = 0;
     }
     if (main_ok || fresh_ok) return;                    /* (a path answers: nothing to tell) */
+    if (g_rbf_probing) return;                          /* (2026-11-27) the NAT check (at most ~1 s): its outside port first */
+    AcquireSRWLockShared(&g_rbd_lock); if (g_rbf_tell) port = g_rbf_tell; ReleaseSRWLockShared(&g_rbd_lock);
+    nat_spread_tick(t);
     if (!g_rbf_live && !g_rbf_fwd) {                    /* the openers: 8 bytes (a receiver ignores them), every 100 ms, short time to live */
         static uint64_t last_opener;
         if (t - last_opener >= 100) {
@@ -888,7 +1007,7 @@ static void rbf_tick(uint64_t t) {                      /* (client thread) opens
             if (sent) sendto(fs, (const char *)o, sizeof o, 0, (const struct sockaddr *)&g_rbf_at, sizeof g_rbf_at);
             ReleaseSRWLockShared(&g_rbd_lock);
             if (sent && g_rbf_out < RBF_OPENERS && InterlockedIncrement(&g_rbf_out) == RBF_OPENERS) say("match: second port: this game's openers are out");
-            if (sent && g_rbf_out >= RBF_OPENERS && g_rbf_peer_out) rbf_go_live(fs, "both games' openers are out");
+            if (sent && g_rbf_out >= RBF_OPENERS && g_rbf_peer_out && !g_nat_spreading) rbf_go_live(fs, "both games' openers are out");
         }
     }
     uint64_t every = t - (uint64_t)g_rbf_opened < 30000 ? 300 : 5000;
@@ -898,20 +1017,474 @@ static void rbf_tick(uint64_t t) {                      /* (client thread) opens
     hdr(b, T_RB); s64(b + 4, g_cookie); s32(b + 12, mp);
     b[16] = 0xF5; b[17] = 'F'; b[18] = 'R'; b[19] = '2'; s16(b + 20, port); b[22] = g_rbf_out >= RBF_OPENERS;
     tx(b, sizeof b, &g_lobby);
+    nat_tell(mp);                                       /* (2026-11-27) and what the NAT check found, see NAT_STUN_B */
 }
+/* ---------------------------------------------------------------- the NAT check and the spread (see NAT_STUN_B) */
+static int lookup(const char *text, uint16_t default_port, struct sockaddr_in *out);
+static SOCKET udp_socket_any(void) {                    /* a UDP socket on any port, 200 ms receive wait, no reset reports */
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return s;
+    struct sockaddr_in a = {0};
+    DWORD bytes = 0; BOOL off = FALSE;
+    a.sin_family = AF_INET; a.sin_addr.s_addr = INADDR_ANY;
+    net_set_rcvtimeo(s, 200);
+    WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, NULL, 0, &bytes, NULL, NULL);
+    if (bind(s, (struct sockaddr *)&a, sizeof a)) { closesocket(s); return INVALID_SOCKET; }
+    return s;
+}
+static const char *nat_name(int k) {
+    return k == NAT_EASY ? "EASY (one outside port per socket)" : k == NAT_HARD_SEQ ? "HARD, in turn (a new outside port per destination, handed out in order)"
+         : k == NAT_HARD_RANDOM ? "HARD, random (a new outside port per destination)" : "unknown (one STUN server answered)";
+}
+/* a STUN Binding answer to the question q (RFC 5389: 0x20 XOR-MAPPED-ADDRESS, 0x01 MAPPED-ADDRESS): 1 = *ip / *port set */
+static int stun_parse(const uint8_t *r, int n, const uint8_t *q, uint32_t *ip, uint16_t *port) {
+    if (n < 20 || r[0] != 1 || r[1] != 1 || memcmp(r + 4, q + 4, 16)) return 0;
+    for (int o = 20; o + 4 <= n;) {
+        int type = g16(r + o), len = g16(r + o + 2);
+        if (o + 4 + len > n) break;
+        if ((type == 0x20 || type == 0x01) && len >= 8 && r[o + 5] == 1) {
+            *port = g16(r + o + 6); *ip = g32(r + o + 8);
+            if (type == 0x20) { *port ^= 0x2112; *ip ^= 0x2112a442u; }
+            return 1;
+        }
+        o += 4 + ((len + 3) & ~3);
+    }
+    return 0;
+}
+static int nat_servers(struct sockaddr_in *a, struct sockaddr_in *b) {     /* the two STUN servers (two addresses), looked up once */
+    static SRWLOCK lk = SRWLOCK_INIT; static int ok; static uint64_t tried; static struct sockaddr_in sa, sb;
+    AcquireSRWLockExclusive(&lk);
+    if (!ok && g_stun[0] && (!tried || ms_now() - tried > 60000)) {
+        tried = ms_now();
+        ok = lookup(g_stun, 3478, &sa) && lookup(NAT_STUN_B, 3478, &sb) && sa.sin_addr.s_addr != sb.sin_addr.s_addr;
+    }
+    if (ok) { *a = sa; *b = sb; }
+    ReleaseSRWLockExclusive(&lk);
+    return ok;
+}
+static void rbf_handle(SOCKET s, const uint8_t *b, int n, const struct sockaddr_in *pfrom);
+/* asks both servers from s at once and waits up to wait_ms for both answers (s waits at most 200 ms per receive); other
+ * datagrams that come meanwhile go to rbf_handle when s is the second socket. 1 = at least one answer. */
+static int nat_check(SOCKET s, NatInfo *ni, int wait_ms, int second) {
+    struct sockaddr_in sa, sb;
+    memset(ni, 0, sizeof *ni);
+    if (!nat_servers(&sa, &sb)) return 0;
+    uint8_t qa[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42}, qb[20];
+    for (int i = 8; i < 20; i++) qa[i] = (uint8_t)rnd64();
+    memcpy(qb, qa, 8);
+    for (int i = 8; i < 20; i++) qb[i] = (uint8_t)rnd64();
+    uint8_t *r = malloc(2048);
+    if (!r) return 0;
+    int ga = 0, gb = 0;
+    uint32_t ipa = 0, ipb = 0;
+    uint64_t start = ms_now(), asked = 0;
+    while (!(ga && gb) && ms_now() - start < (uint64_t)wait_ms) {
+        if (ms_now() - asked >= 300) {                  /* (again every 300 ms: a lost question) */
+            asked = ms_now();
+            if (!ga) sendto(s, (const char *)qa, sizeof qa, 0, (const struct sockaddr *)&sa, sizeof sa);
+            if (!gb) sendto(s, (const char *)qb, sizeof qb, 0, (const struct sockaddr *)&sb, sizeof sb);
+        }
+        struct sockaddr_in from; int fl = sizeof from;
+        int n = recvfrom(s, (char *)r, 2048, 0, (struct sockaddr *)&from, &fl);
+        if (n <= 0) continue;
+        uint32_t ip; uint16_t port;
+        if (!ga && stun_parse(r, n, qa, &ip, &port)) { ga = 1; ipa = ip; ni->pa = port; continue; }
+        if (!gb && stun_parse(r, n, qb, &ip, &port)) { gb = 1; ipb = ip; ni->pb = port; continue; }
+        if (second) rbf_handle(s, r, n, &from);
+    }
+    free(r);
+    if (ga && gb) {
+        int d = (int)ni->pb - (int)ni->pa;
+        ni->ip = ipb; ni->step = d;
+        ni->kind = !d ? NAT_EASY : (d >= -64 && d <= 64) ? NAT_HARD_SEQ : NAT_HARD_RANDOM;
+    } else if (ga || gb) {
+        ni->ip = ga ? ipa : ipb;
+        if (!ni->pb) ni->pb = ni->pa;
+        if (!ni->pa) ni->pa = ni->pb;
+    }
+    return ga || gb;
+}
+static void rbf_probe(SOCKET s, LONG gen) {            /* (the second socket's thread, first) */
+    if (!g_rbf_probing) return;
+    NatInfo ni;
+    int got = nat_check(s, &ni, 1200, 1);
+    uint16_t local, tell = 0;
+    AcquireSRWLockExclusive(&g_rbd_lock);
+    int mine = g_rbf_sock == s && g_rbf_gen == gen;
+    local = g_rbf_port;
+    if (mine) {
+        g_rbf_nat = ni;
+        /* EASY or one answer: the outside port it saw. HARD in turn: the next one (the opponent is the next destination). */
+        if (got) tell = ni.kind == NAT_HARD_SEQ ? (uint16_t)(ni.pb + ni.step) : ni.kind == NAT_HARD_RANDOM ? 0 : ni.pb;
+        g_rbf_tell = tell;
+    }
+    ReleaseSRWLockExclusive(&g_rbd_lock);
+    if (!mine) return;
+    if (!g_rbf_live && !g_rbf_fwd) { int low = rbf_ttl(); setsockopt(s, IPPROTO_IP, IP_TTL, (const char *)&low, sizeof low); }      /* (the openers: see RBF_TTL) */
+    InterlockedExchange(&g_rbf_probing, 0);
+    char a[16];
+    if (got) say("match: NAT check of the second port (local UDP %u): %s; outside address %s, port %u toward STUN A and %u toward STUN B (%s); the opponent is told port %u",
+                 local, nat_name(ni.kind), ip_text(ni.ip, a), ni.pa, ni.pb, ni.pb == local ? "the router keeps the local port" : "NOT the local port", tell ? tell : local);
+    else say("match: NAT check of the second port: no STUN answer (online_stun = off, or blocked): the opponent is told the local port %u, as before", local);
+}
+static void nat_tell(uint32_t mp) {                     /* (client thread, with the 'F' 'R' '2' message) */
+    int relay_rtt(void);
+    if (g_rbf_probing) return;
+    NatInfo ni;
+    AcquireSRWLockShared(&g_rbd_lock); ni = g_rbf_nat; ReleaseSRWLockShared(&g_rbd_lock);
+    LONG lp = g_ping;
+    int rr = relay_rtt();
+    uint8_t b[16 + 15];
+    hdr(b, T_RB); s64(b + 4, g_cookie); s32(b + 12, mp);
+    b[16] = 0xF5; b[17] = 'N'; b[18] = 'A'; b[19] = 'T'; b[20] = (uint8_t)ni.kind;
+    s16(b + 21, ni.pa); s16(b + 23, ni.pb); s16(b + 25, (uint16_t)(int16_t)ni.step);
+    s16(b + 27, lp >= 0 && lp < 0xffff ? (uint16_t)lp : 0xffff); s16(b + 29, rr >= 0 && rr < 0xffff ? (uint16_t)rr : 0xffff);
+    tx(b, sizeof b, &g_lobby);
+}
+static volatile LONG g_peer_lobby_rtt = -1, g_peer_relay_rtt = -1;     /* the opponent's round trips, as its NAT message said */
+static void nat_peer_rx(uint32_t src, const uint8_t *p) {      /* (client thread) the opponent's 0xF5 'N' 'A' 'T' message: p = its body */
+    NatInfo ni = {0};
+    ni.kind = p[0] <= NAT_HARD_RANDOM ? p[0] : NAT_UNKNOWN;
+    ni.pa = g16(p + 1); ni.pb = g16(p + 3); ni.step = (int16_t)g16(p + 5);
+    uint16_t lr = g16(p + 7), rr = g16(p + 9);
+    InterlockedExchange(&g_peer_lobby_rtt, lr == 0xffff ? -1 : lr); InterlockedExchange(&g_peer_relay_rtt, rr == 0xffff ? -1 : rr);
+    AcquireSRWLockExclusive(&g_rbd_lock);
+    int ok = g_rbd_at.sin_port && g_rbd_peer == src, first = 0;
+    if (ok) { ni.ip = ntohl(g_rbd_at.sin_addr.s_addr); g_rbf_peer_nat = ni; first = !g_rbf_peer_nat_set; }
+    ReleaseSRWLockExclusive(&g_rbd_lock);
+    if (!ok || !first) return;
+    InterlockedExchange64(&g_rbf_peer_nat_at, (LONG64)ms_now());
+    InterlockedExchange(&g_rbf_peer_nat_set, 1);
+    say("match: the opponent's NAT check: %s, outside ports %u / %u (step %d)", nat_name(ni.kind), ni.pa, ni.pb, ni.step);
+}
+
+/* once per session, after the lobby is joined (a socket of its own; the router's way, for the logs' statistics) */
+static DWORD WINAPI nat_session_thread(LPVOID u) {
+    (void)u;
+    SOCKET s = udp_socket_any();
+    if (s == INVALID_SOCKET) return 0;
+    struct sockaddr_in a = {0}; int len = sizeof a;
+    getsockname(s, (struct sockaddr *)&a, &len);
+    NatInfo ni; char t[16];
+    if (nat_check(s, &ni, 1500, 0))
+        say("lobby: NAT check: %s; outside address %s, port %u toward STUN A and %u toward STUN B, local port %u (%s)", nat_name(ni.kind), ip_text(ni.ip, t), ni.pa, ni.pb,
+            ntohs(a.sin_port), ni.pb == ntohs(a.sin_port) ? "kept by the router" : "changed by the router");
+    else say("lobby: NAT check: no STUN answer (online_stun = off, or blocked)");
+    closesocket(s);
+    return 0;
+}
+static void nat_session_check(void) {
+    static volatile LONG done;
+    if (!g_direct || !g_stun[0] || InterlockedExchange(&done, 1)) return;
+    HANDLE th = CreateThread(NULL, 0, nat_session_thread, NULL, 0, NULL);
+    if (th) CloseHandle(th);
+}
+
+/* The spread. HARD against EASY (or unknown): the HARD side opens NAT_SPARES_* spare sockets that send a hello (8 bytes,
+ * RB_DIRECT + this game's lobby address) to the opponent's second port every 200 ms; each leaves its router with an outside
+ * port of its own. The EASY side meanwhile sends short-lived openers (RBF_TTL hops: they open its own router and die before
+ * the other) from its second socket to the HARD side's possible ports: around the told one, in steps, for HARD in turn;
+ * NAT_SPRAY_RANDOM random ports for HARD random. A hello that gets in reaches the EASY side's second socket (rbf_handle: it
+ * answers where it came from); its answer reaches that spare, which then becomes the second socket (nat_adopt). */
+#define NAT_SPREAD_MS 9000
+#define NAT_SPARES_SEQ 8
+#define NAT_SPARES_RANDOM 64
+#define NAT_SPRAY_RANDOM 3000
+#define NAT_SEQ_AHEAD 24                                /* HARD in turn: this many steps ahead of the told port, 24 ports each side */
+#define NAT_MAX_SPARES 64
+static SRWLOCK g_nat_sp_lock = SRWLOCK_INIT;
+static SOCKET g_nat_sp[NAT_MAX_SPARES];
+static int g_nat_nsp;
+static volatile LONG g_nat_sp_gen;
+static uint16_t *g_nat_spray;                           /* (client thread) the EASY side's list of the opponent's ports */
+static int g_nat_nspray, g_nat_spray_at;
+static void nat_spares_close(void) {
+    AcquireSRWLockExclusive(&g_nat_sp_lock);
+    InterlockedIncrement(&g_nat_sp_gen);
+    for (int i = 0; i < g_nat_nsp; i++) if (g_nat_sp[i] != INVALID_SOCKET) closesocket(g_nat_sp[i]);
+    g_nat_nsp = 0;
+    ReleaseSRWLockExclusive(&g_nat_sp_lock);
+    free(g_nat_spray); g_nat_spray = NULL; g_nat_nspray = g_nat_spray_at = 0;
+    InterlockedExchange(&g_nat_spreading, 0);
+}
+static void nat_adopt(int i, const uint8_t *b, int n, const struct sockaddr_in *from) {      /* (spares thread) spare i was answered */
+    AcquireSRWLockExclusive(&g_nat_sp_lock);
+    SOCKET s = i < g_nat_nsp ? g_nat_sp[i] : INVALID_SOCKET;
+    if (s != INVALID_SOCKET) g_nat_sp[i] = INVALID_SOCKET;
+    ReleaseSRWLockExclusive(&g_nat_sp_lock);
+    if (s == INVALID_SOCKET) return;
+    struct sockaddr_in a = {0}; int len = sizeof a;
+    getsockname(s, (struct sockaddr *)&a, &len);
+    net_set_rcvtimeo(s, 200);
+    RbfArg *ra = malloc(sizeof *ra);
+    AcquireSRWLockExclusive(&g_rbd_lock);
+    int ok = ra && g_rbd_at.sin_port && (from->sin_addr.s_addr == g_rbd_at.sin_addr.s_addr || (ntohl(from->sin_addr.s_addr) >> 8) == (ntohl(g_rbd_at.sin_addr.s_addr) >> 8)) && g32(b + 4) == g_rbd_peer;    /* (2026-12-02: or a neighbour address, see same_net24) */
+    if (ok) {                                           /* (the old second socket goes: its thread ends with the generation) */
+        if (g_rbf_sock != INVALID_SOCKET) { InterlockedIncrement(&g_rbf_gen); closesocket(g_rbf_sock); }
+        g_rbf_sock = s; g_rbf_port = ntohs(a.sin_port); g_rbf_at = *from;
+        ra->s = s; ra->gen = g_rbf_gen;
+        InterlockedExchange(&g_rbf_live, 1); InterlockedExchange(&g_rbf_probing, 0);
+    }
+    ReleaseSRWLockExclusive(&g_rbd_lock);
+    if (!ok) { free(ra); closesocket(s); return; }
+    say("match: NAT spread: spare socket %d (local UDP %u) was answered by the opponent from port %u: it is the second port now", i + 1, ntohs(a.sin_port), ntohs(from->sin_port));
+    rbf_handle(s, b, n, from);                          /* (the message in it, and the DIRECT notice) */
+    HANDLE th = CreateThread(NULL, 0, rbf_thread, ra, 0, NULL);
+    if (th) CloseHandle(th); else free(ra);
+}
+static DWORD WINAPI nat_spares_thread(LPVOID arg) {    /* receives on the spare sockets until one is answered or the spread is over */
+    LONG gen = (LONG)(intptr_t)arg;
+    uint8_t b[2048];
+    WSAPOLLFD fds[NAT_MAX_SPARES];
+    uint64_t until = ms_now() + NAT_SPREAD_MS + 4000;
+    while (g_nat_sp_gen == gen && ms_now() < until) {
+        int nf = 0, map[NAT_MAX_SPARES];
+        AcquireSRWLockShared(&g_nat_sp_lock);
+        for (int i = 0; i < g_nat_nsp; i++) if (g_nat_sp[i] != INVALID_SOCKET) { fds[nf].fd = g_nat_sp[i]; fds[nf].events = POLLRDNORM; fds[nf].revents = 0; map[nf++] = i; }
+        ReleaseSRWLockShared(&g_nat_sp_lock);
+        if (!nf) break;
+        if (WSAPoll(fds, (unsigned)nf, 50) <= 0) continue;
+        if (g_nat_sp_gen != gen) break;
+        for (int k = 0; k < nf; k++) {
+            if (!(fds[k].revents & POLLRDNORM)) continue;
+            struct sockaddr_in from; int fl = sizeof from;
+            int n = recvfrom(fds[k].fd, (char *)b, sizeof b, 0, (struct sockaddr *)&from, &fl);
+            if (n < 8 || b[0] != 'S' || b[1] != 'U' || b[2] != PROTO || b[3] != T_RB_DIRECT) continue;
+            nat_adopt(map[k], b, n, &from);
+            nat_spares_close();                         /* (the other spares: not needed) */
+            return 0;
+        }
+    }
+    return 0;
+}
+static void nat_spares_open(int count) {                /* (client thread) */
+    AcquireSRWLockExclusive(&g_nat_sp_lock);
+    if (g_nat_nsp) { ReleaseSRWLockExclusive(&g_nat_sp_lock); return; }
+    for (int i = 0; i < count && i < NAT_MAX_SPARES; i++) {
+        SOCKET s = udp_socket_any();
+        if (s == INVALID_SOCKET) break;
+        g_nat_sp[g_nat_nsp++] = s;
+    }
+    LONG gen = g_nat_sp_gen;
+    int n = g_nat_nsp;
+    ReleaseSRWLockExclusive(&g_nat_sp_lock);
+    if (!n) return;
+    HANDLE th = CreateThread(NULL, 0, nat_spares_thread, (LPVOID)(intptr_t)gen, 0, NULL);
+    if (th) CloseHandle(th);
+    say("match: NAT spread: %d spare socket(s) send hellos to the opponent's second port for %d s (this router gives every destination its own port)", n, NAT_SPREAD_MS / 1000);
+}
+static void nat_spray_list(const NatInfo *peer) {       /* (client thread) the opponent's possible outside ports */
+    free(g_nat_spray); g_nat_spray = NULL; g_nat_nspray = g_nat_spray_at = 0;
+    int cap = peer->kind == NAT_HARD_SEQ ? (NAT_SEQ_AHEAD + 1) * 49 : NAT_SPRAY_RANDOM;
+    uint16_t *l = malloc(sizeof *l * (size_t)cap);
+    if (!l) return;
+    int n = 0;
+    if (peer->kind == NAT_HARD_SEQ) {                   /* (each step ahead of the port it saw last, 24 ports each side of it) */
+        static uint8_t seen[65536 / 8];
+        memset(seen, 0, sizeof seen);
+        for (int k = 1; k <= NAT_SEQ_AHEAD; k++)
+            for (int w = -24; w <= 24 && n < cap; w++) {
+                int p = (int)peer->pb + k * peer->step + w;
+                if (p < 1 || p > 65535 || seen[p >> 3] & (1 << (p & 7))) continue;
+                seen[p >> 3] |= (uint8_t)(1 << (p & 7)); l[n++] = (uint16_t)p;
+            }
+    } else
+        for (; n < cap; n++) l[n] = (uint16_t)(1024 + rnd64() % (65536 - 1024));
+    g_nat_spray = l; g_nat_nspray = n;
+}
+static void nat_spread_tick(uint64_t t) {               /* (client thread, rbf_tick: no path answers, the NAT check is over) */
+    static LONG said_gen = -1, spray_gen = -1;
+    static uint64_t last_hello, last_spray;
+    LONG gen = g_rbf_gen;
+    NatInfo me, peer; SOCKET s; struct sockaddr_in at;
+    AcquireSRWLockShared(&g_rbd_lock);
+    me = g_rbf_nat; peer = g_rbf_peer_nat; s = g_rbf_sock; at = g_rbf_at;
+    ReleaseSRWLockShared(&g_rbd_lock);
+    if (s == INVALID_SOCKET || !at.sin_port) return;
+    int me_hard = me.kind >= NAT_HARD_SEQ, peer_set = g_rbf_peer_nat_set, peer_hard = peer_set && peer.kind >= NAT_HARD_SEQ;
+    uint64_t since = peer_set ? t - (uint64_t)g_rbf_peer_nat_at : t - (uint64_t)g_rbf_opened;
+    if (me_hard && peer_hard) {
+        if (said_gen != gen) { said_gen = gen; say("match: NAT: both routers give every destination its own port: no direct path is likely; the match goes through the lobby or the relay"); }
+        return;
+    }
+    if (!me_hard && peer_hard) {                        /* the EASY side: its router is opened for the opponent's ports */
+        if (g_rbf_live || since > NAT_SPREAD_MS) { InterlockedExchange(&g_nat_spreading, 0); return; }
+        if (spray_gen != gen) {
+            spray_gen = gen; nat_spray_list(&peer);
+            if (!g_nat_spray) return;
+            say("match: NAT spread: the opponent's router is HARD, this one is not: short-lived openers toward %d of its possible ports for %d s", g_nat_nspray, NAT_SPREAD_MS / 1000);
+        }
+        InterlockedExchange(&g_nat_spreading, 1);
+        if (!g_nat_spray || t - last_spray < 100) return;
+        last_spray = t;
+        uint8_t o[8];
+        hdr(o, T_RB_DIRECT); s32(o + 4, g_ip);
+        struct sockaddr_in to = at;
+        int chunk = g_nat_nspray / 10 + 1;              /* (the whole list once a second) */
+        for (int k = 0; k < chunk; k++) {
+            to.sin_port = htons(g_nat_spray[g_nat_spray_at]);
+            sendto(s, (const char *)o, sizeof o, 0, (const struct sockaddr *)&to, sizeof to);
+            if (++g_nat_spray_at >= g_nat_nspray) g_nat_spray_at = 0;
+        }
+        return;
+    }
+    if (me_hard && (peer_set || since > 3000)) {        /* the HARD side (an older opponent never says: after 3 s anyway) */
+        if (since > NAT_SPREAD_MS + 3000 || (g_rbf_live && g_rbf_last_rx && t - (uint64_t)g_rbf_last_rx < RBD_STALE_MS)) return;
+        nat_spares_open(me.kind == NAT_HARD_SEQ ? NAT_SPARES_SEQ : NAT_SPARES_RANDOM);
+        if (since < 400 || t - last_hello < 200) return;      /* (the EASY side's openers first) */
+        last_hello = t;
+        uint8_t o[8];
+        hdr(o, T_RB_DIRECT); s32(o + 4, g_ip);
+        AcquireSRWLockShared(&g_nat_sp_lock);
+        for (int i = 0; i < g_nat_nsp; i++) if (g_nat_sp[i] != INVALID_SOCKET) sendto(g_nat_sp[i], (const char *)o, sizeof o, 0, (const struct sockaddr *)&at, sizeof at);
+        ReleaseSRWLockShared(&g_nat_sp_lock);
+    }
+}
+
+/* (2026-11-27) THE RELAY. A match that no direct path carries went through the lobby at Queretaro: ~90 ms from Honduras each
+ * way, ~200 ms between two players there. A relay closer to them (online_relay = host:port, SSBU_ONLINE_RELAY;
+ * tools/net/ssbu_relay_v2.py, docs/RELAY.md) carries the rollback messages instead when it is the shorter way for BOTH players: each game measures its
+ * round trip to the relay (RLY_PING every 2 s) and to the lobby (PING), the NAT message tells the opponent's, and the
+ * relay is used when (mine + the opponent's) through it is at least RELAY_GAIN_MS shorter than through the lobby; both
+ * games decide alike. 1 message in 30 still goes through the lobby (the room sees the match). Wire (UDP, big-endian):
+ *   60 RLY_PING  client: time u64                     61 RLY_PONG relay: time u64
+ *   62 RLY_REG   client: lobby ip u32, mine u32, the opponent's u32   (every second while used: the relay notes this sender)
+ *   63 RLY_DATA  both:   lobby ip u32, from u32, to u32, rollback message   (the relay passes it to the "to" player's sender)
+ * The relay knows nothing else: it pairs the senders of one (lobby, a, b) and drops what it cannot pair. */
+#define T_RLY_PING 60
+#define T_RLY_PONG 61
+#define T_RLY_REG 62
+#define T_RLY_DATA 63
+#define RELAY_GAIN_MS 15
+int net_rb_direct(void);
+static struct sockaddr_in g_relay;                      /* sin_port 0 = no relay (not set, or not found) */
+static volatile LONG g_relay_rtt_ms = -1, g_relay_used;
+static volatile LONG64 g_relay_last_pong, g_relay_tx, g_relay_rx;
+int relay_rtt(void) { return g_relay.sin_port && g_relay_last_pong && ms_now() - (uint64_t)g_relay_last_pong < 6000 ? g_relay_rtt_ms : -1; }
+static DWORD WINAPI relay_lookup_thread(LPVOID u) {
+    (void)u;
+    struct sockaddr_in a;
+    if (lookup(g_relay_name, 39600, &a)) { char t[24]; g_relay = a; say("relay: %s = %s (used when it is the shorter way for both players of a match)", g_relay_name, at_text(&a, t)); }
+    else say("relay: %s not found: matches without a direct path go through the lobby", g_relay_name);
+    return 0;
+}
+static int relay_from(const struct sockaddr_in *from) { return g_relay.sin_port && same_at(from, &g_relay); }
+/* (2026-12-02, owner: "nunca se tienen que ir por queretaro: es directa o es miami nada mas") a fight without a direct path
+ * goes through the relay whenever it answers, shorter or not than the lobby; the lobby carries it only while the relay does
+ * not answer (or the opponent is not there yet: relay_send), and 1 message in 30 as before (the room sees the fight) */
+static int relay_better(void) { return relay_rtt() >= 0; }
+int net_relay_path_rtt_ms(void) {                       /* (2026-12-02) the round trip of a fight through the relay: both games' to it; -1 = not known */
+    int a = relay_rtt(), b = g_peer_relay_rtt;
+    return a >= 0 && b >= 0 ? a + b : -1;
+}
+static void relay_tick(uint64_t t) {                    /* (client thread, joined) */
+    static uint64_t last_ping, last_reg;
+    static int started;
+    if (!g_relay_name[0]) return;
+    if (!started) { started = 1; HANDLE th = CreateThread(NULL, 0, relay_lookup_thread, NULL, 0, NULL); if (th) CloseHandle(th); }
+    if (!g_relay.sin_port) return;
+    uint32_t mp = g_rb_match_peer;
+    /* (2026-12-01, owner: "el de miami solo se conectaria si y solo si no conectan directo") the relay is not even pinged
+     * while the match has a direct path, nor outside a match: only a rollback match whose direct path does not answer
+     * (its start, before the path opens, or a path that stopped) pings it, at once and then every second. The pairing
+     * too, until the first rollback message (at most 60 s): the NAT message (nat_tell, ~1 s after each pairing) tells the
+     * opponent this game's round trip to the relay, and without it neither game would choose the relay */
+    static int pinging;
+    static uint32_t ping_mp; static uint64_t ping_pair_at; static int was_sending;
+    int sending = g_rbd_first_tx != 0;
+    if (mp != ping_mp || (was_sending && !sending)) ping_pair_at = t;     /* a new pairing (rbd_set clears the first send) */
+    ping_mp = mp; was_sending = sending;
+    int want_ping = mp && !rb_direct_both() && (t - (uint64_t)g_rbd_last_tx < 2000 || (!sending && t - ping_pair_at < 60000));
+    if (want_ping && (!pinging || t - last_ping >= 1000)) { uint8_t p[12]; hdr(p, T_RLY_PING); s64(p + 4, t); last_ping = t; tx(p, sizeof p, &g_relay); }
+    pinging = want_ping;
+    /* (2026-12-02, Lenzzz vs Hitboy at ~250 ms through Queretaro, the relay never used) the NAT message of the pairing went
+     * out before the relay's first answer: the opponent was told "no round trip to the relay" and neither game chose it.
+     * Now it is told again once this game knows its round trip, and every 5 s while the direct path does not answer */
+    static uint32_t told_mp; static uint64_t told_at; static int told_rr;
+    if (want_ping && relay_rtt() >= 0 && (told_mp != mp || told_rr < 0 || t - told_at >= 5000)) {
+        nat_tell(mp); told_mp = mp; told_at = t; told_rr = relay_rtt();
+    } else if (told_mp != mp) { told_mp = mp; told_rr = -1; told_at = t; }
+    int use = mp && !rb_direct_both() && relay_better() && t - (uint64_t)g_rbd_last_tx < 2000;
+    if (use != (int)g_relay_used) {
+        InterlockedExchange(&g_relay_used, use);
+        say(use ? "relay: the match goes through the relay %s (round trips: relay %d + %d ms, lobby %d + %d ms)" : "relay: the match no longer goes through the relay %s (%d + %d / %d + %d ms)",
+            g_relay_name, relay_rtt(), (int)g_peer_relay_rtt, (int)g_ping, (int)g_peer_lobby_rtt);
+    }
+    if (use && t - last_reg >= 1000) {
+        uint8_t p[16]; hdr(p, T_RLY_REG); s32(p + 4, ntohl(g_lobby.sin_addr.s_addr)); s32(p + 8, g_ip); s32(p + 12, mp);
+        last_reg = t; tx(p, sizeof p, &g_relay);
+    }
+}
+static volatile LONG64 g_relay_data_rx_ms;             /* (2026-12-02) when the opponent's last message came through the relay */
+static int relay_send(uint32_t dst, const void *msg, int n) {  /* 1 = sent through the relay AND the opponent is there */
+    if (!g_relay_used || !g_relay.sin_port || dst != g_rb_match_peer || n > 1400) return 0;
+    uint8_t b[1500];
+    hdr(b, T_RLY_DATA); s32(b + 4, ntohl(g_lobby.sin_addr.s_addr)); s32(b + 8, g_ip); s32(b + 12, dst);
+    memcpy(b + 16, msg, (size_t)n);
+    tx(b, 16 + n, &g_relay); InterlockedIncrement64(&g_relay_tx);
+    /* (2026-12-02) only once the opponent's messages come through the relay too (it registered there): until then the lobby
+     * carries every message as well. Before, a game that chose the relay alone sent 29 of 30 messages where nobody took them */
+    return g_relay_data_rx_ms && ms_now() - (uint64_t)g_relay_data_rx_ms < 1500;
+}
+static void relay_rx(const uint8_t *b, int n) {         /* (client thread) a datagram of the relay */
+    if (b[3] == T_RLY_PONG && n >= 12) { uint64_t t = ms_now(), sent = g64(b + 4); if (sent <= t) { InterlockedExchange(&g_relay_rtt_ms, (LONG)(t - sent)); InterlockedExchange64(&g_relay_last_pong, (LONG64)t); } return; }
+    if (b[3] != T_RLY_DATA || n <= 16 || !g_joined) return;
+    uint32_t from = g32(b + 8), to = g32(b + 12);
+    if (to != g_ip || !from || from != g_rb_match_peer) return;
+    InterlockedIncrement64(&g_relay_rx); InterlockedExchange64(&g_relay_data_rx_ms, (LONG64)ms_now());
+    g_rb_peer = from;
+    rbn_rx_one(b + 16, n - 16);
+}
+
+/* (2026-12-02, Kaine vs Porky at 200 ms through the relay when they are ~20 ms apart) a provider that hands out its public
+ * addresses from a pool: Kaine's router went out as 154.12.109.158 to the lobby and as .157 to the other servers, so the
+ * opponent dropped its direct messages (not from the address the lobby gave). A message of the opponent (its lobby address
+ * inside) from a neighbour of the given address (the same /24) is taken, and the answers go where it came from. */
+static int same_net24(uint32_t a, uint32_t b) { return (ntohl(a) >> 8) == (ntohl(b) >> 8); }
 static void rbd_rx(const uint8_t *b, int n, const struct sockaddr_in *from) {      /* (client thread) RB_DIRECT */
     if (n <= 8 || !g_joined) return;
     AcquireSRWLockShared(&g_rbd_lock);
     int ok = g_rbd_at.sin_port && from->sin_addr.s_addr == g_rbd_at.sin_addr.s_addr && g32(b + 4) == g_rbd_peer && g_rbd_peer == g_rb_match_peer;
+    int moved = !ok && g_rbd_at.sin_port && same_net24(from->sin_addr.s_addr, g_rbd_at.sin_addr.s_addr) && g32(b + 4) == g_rbd_peer && g_rbd_peer == g_rb_match_peer;
     ReleaseSRWLockShared(&g_rbd_lock);
+    if (moved) {
+        char a1[16], a2[16];
+        AcquireSRWLockExclusive(&g_rbd_lock);
+        say("match: the opponent's direct messages come from %s:%u, not %s:%u (its provider has several addresses): the answers go there now",
+            ip_text(ntohl(from->sin_addr.s_addr), a1), ntohs(from->sin_port), ip_text(ntohl(g_rbd_at.sin_addr.s_addr), a2), ntohs(g_rbd_at.sin_port));
+        g_rbd_at = *from;
+        ReleaseSRWLockExclusive(&g_rbd_lock);
+        ok = 1;
+    }
     if (!ok) return;
     InterlockedExchange64(&g_rbd_last_rx, (LONG64)ms_now()); InterlockedExchange64(&g_rbm_last_rx, (LONG64)ms_now()); InterlockedIncrement64(&g_rbd_rx);
     if (!g_rbm_ever) InterlockedExchange(&g_rbm_ever, 1);
-    if (!g_rbd_said) { InterlockedExchange(&g_rbd_said, 1); char a[16]; say("match: DIRECT connection with the opponent (%s): the match no longer goes through the lobby", ip_text(ntohl(from->sin_addr.s_addr), a)); }
+    if (!g_rbd_said) { InterlockedExchange(&g_rbd_said, 1); InterlockedIncrement(&g_rbd_gen); char a[16]; say("match: DIRECT connection with the opponent (%s): the match no longer goes through the lobby", ip_text(ntohl(from->sin_addr.s_addr), a)); }
     g_rb_peer = g32(b + 4);
     rbn_rx_one(b + 8, n - 8);
 }
-int net_rb_direct(void) { return g_rbd_last_rx && ms_now() - (uint64_t)g_rbd_last_rx < RBD_STALE_MS; }    /* 1 = the match goes player to player now */
+int net_rb_direct(void) { return g_rbd_last_rx && ms_now() - (uint64_t)g_rbd_last_rx < RBD_STALE_MS; }
+/* the direct path works BOTH ways: this game hears it, and the opponent does not show that it does not (g_rbd_deaf_mp) */
+static int rb_direct_both(void) { uint32_t mp = g_rb_match_peer; return net_rb_direct() && !(mp && g_rbd_deaf_mp == mp); }
+static void rbd_deaf_count(uint32_t src) {              /* (client thread) an opponent's rollback message came through the lobby */
+    static uint64_t win; static int n, streak; static uint32_t win_mp;
+    uint64_t t = ms_now();
+    uint32_t mp = g_rb_match_peer;
+    if (!mp || src != mp || g_rbd_deaf_mp == mp) return;
+    if (win_mp != mp) { win_mp = mp; win = t; n = 0; streak = 0; }
+    if (t - win >= 1000) {
+        streak = (n >= RBD_DEAF_RATE && net_rb_direct()) ? streak + 1 : 0;
+        win = t; n = 0;
+        if (streak >= RBD_DEAF_SECS) {
+            InterlockedExchange((volatile LONG *)&g_rbd_deaf_mp, (LONG)mp);
+            say("match: the opponent does not hear this game's direct messages (all of its messages come through the lobby): "
+                "this game's go through the relay too");
+        }
+    }
+    n++;
+}
+int net_rb_direct_gen(void) { return (int)g_rbd_gen; }
+int net_direct_allowed(void) { return g_direct; }      /* online_direct (net_session.c: how long the auto delay waits for the direct path) */    /* 1 = the match goes player to player now */
 int net_rb_send(const void *p, int n) {
     if (!net_rb_ready() || n <= 0 || n > 1400) return 0;
     uint32_t dst = nnldn_other_ip(), room = dst;
@@ -942,8 +1515,12 @@ int net_rb_send(const void *p, int n) {
                 ReleaseSRWLockShared(&g_rbd_lock);
             }
             static unsigned keep;                       /* (the other way works too: the lobby is not needed; 1 in 30 still goes through it, so the */
-            if (net_rb_direct() && ++keep % 30) return 1;   /* room sees the match being played: net_minilobby.c rb_seen / ml_arena_playing) */
+            if (rb_direct_both() && ++keep % 30) return 1;   /* room sees the match being played: net_minilobby.c rb_seen / ml_arena_playing) */
         }
+    }
+    if (relay_send(dst, p, n)) {                        /* (2026-11-27) the relay is the shorter way: 1 in 30 still through the lobby */
+        static unsigned rk;
+        if (++rk % 30) return 1;
     }
     hdr(b, T_RB); s64(b + 4, g_cookie); s32(b + 12, dst);
     memcpy(b + 16, p, (size_t)n);
@@ -1020,8 +1597,21 @@ static void ladder_ack(const uint8_t *p, int n) {       /* (client thread) a RES
     g_ld.last_outcome = o;
     if (g_ld.state == NET_LADDER_RANKED) ladder_numbers(p + 9);
     g_ld.set_mine = p[19]; g_ld.set_theirs = p[20];
+    /* (2026-12-01) then the 'R''K' block and, once the game is settled, 'G''M' + rank before u8 + rank after u8 + rating
+     * change i16 + weight u8 (percent) + why u8 (NET_WHY_*) + the opponent's name[32]: the game's outcome for this player */
+    int k = 21 + ladder_rank(p + 21, n - 21), gm = 0;
+    if (n >= k + 2 + 6 + 32 && p[k] == 'G' && p[k + 1] == 'M') {
+        const uint8_t *q = p + k + 2;
+        gm = 1;
+        g_ld.game_seq++;
+        g_ld.game_rank_before = q[0]; g_ld.game_rank = q[1]; g_ld.game_delta = (int16_t)g16(q + 2); g_ld.game_weight = q[4]; g_ld.game_why = q[5];
+        for (int i = 0; i < 32; i++) g_ld.game_opp[i] = q[6 + i] && q[6 + i] < 0x20 ? '?' : (char)q[6 + i];
+        g_ld.game_opp[32] = 0;
+    }
+    int rb = g_ld.game_rank_before, ra = g_ld.game_rank, d = g_ld.game_delta, why = g_ld.game_why;
     ReleaseSRWLockExclusive(&g_ld_lock);
     if (was != o) say("ladder: match %016llx: %s; set %d-%d", (unsigned long long)g64(p), out[o], p[19], p[20]);
+    if (gm) say("ranked: match %016llx: rank %d -> %d, rating %+d, why %d", (unsigned long long)g64(p), rb, ra, d, why);
 }
 /* (2026-11-07, lobby 1.8) the score over online fights: the lobby counts each player's wins and losses of the session (per
  * ladder id or name: the port and the lobby name of a match do not matter) and tells both fighters at the start of their
@@ -1031,7 +1621,7 @@ static void ladder_ack(const uint8_t *p, int n) {       /* (client thread) a RES
  * An older lobby never sends it: no score is shown. */
 #define T_SCORE 28
 static uint32_t g_score_peer;                           /* (g_ld_lock) the fighter the last SCORE was about */
-static int g_score_w[2], g_score_l[2];
+static int g_score_w[2], g_score_l[2], g_score_rank[2];
 static char g_score_name[2][33];
 static void score_rx(const uint8_t *p, int n) {         /* (client thread) a SCORE body */
     if (n < 12) return;
@@ -1041,6 +1631,7 @@ static void score_rx(const uint8_t *p, int n) {         /* (client thread) a SCO
     int same = peer == g_score_peer && w0 == g_score_w[0] && l0 == g_score_l[0] && w1 == g_score_w[1] && l1 == g_score_l[1];
     g_score_peer = peer; g_score_w[0] = w0; g_score_l[0] = l0; g_score_w[1] = w1; g_score_l[1] = l1;
     for (int k = 0; k < 2; k++) { g_score_name[k][0] = 0; if (n >= 12 + 64) { memcpy(g_score_name[k], p + 12 + 32 * k, 32); g_score_name[k][32] = 0; } }
+    for (int k = 0; k < 2; k++) g_score_rank[k] = n >= 12 + 64 + 2 ? p[12 + 64 + k] : 0;      /* (2026-12-01) the two ranks */
     ReleaseSRWLockExclusive(&g_ld_lock);
     if (!same) { char a[16]; say("score: %s %d won / %d lost, %s (%s) %d won / %d lost (in this room)", g_score_name[0][0] ? g_score_name[0] : "this player", w0, l0, g_score_name[1][0] ? g_score_name[1] : "the other", ip_text(peer, a), w1, l1); }
 }
@@ -1055,7 +1646,10 @@ static void room_score_rx(const uint8_t *p, int n) {    /* (client thread) a ROO
     NetRoomScore t; memset(&t, 0, sizeof t);
     t.gid = g32(p); t.n = p[4] > 16 ? 16 : p[4];
     if (n < 5 + 37 * t.n) return;
-    for (int i = 0; i < t.n; i++) { const uint8_t *r = p + 5 + 37 * i; memcpy(t.row[i].name, r, 32); t.row[i].w = r[32] << 8 | r[33]; t.row[i].l = r[34] << 8 | r[35]; t.row[i].me = r[36] & 1; }
+    for (int i = 0; i < t.n; i++) { const uint8_t *r = p + 5 + 37 * i; memcpy(t.row[i].name, r, 32); t.row[i].w = r[32] << 8 | r[33]; t.row[i].l = r[34] << 8 | r[35]; t.row[i].me = r[36] & 1; t.row[i].rank = r[36] >> 1 & 31; }
+    {   const uint8_t *q = p + 5 + 37 * t.n;            /* (2026-12-01, lobby 2.0) "RT" + a rating u16 per row (0: no rank yet) */
+        if (n >= 5 + 37 * t.n + 2 + 2 * t.n && q[0] == 'R' && q[1] == 'T')
+            for (int i = 0; i < t.n; i++) t.row[i].rating = q[2 + 2 * i] << 8 | q[3 + 2 * i]; }
     AcquireSRWLockExclusive(&g_ld_lock);
     int was = g_room_score.gid != t.gid || g_room_score.n != t.n;
     g_room_score = t; g_room_score_at = ms_now();
@@ -1069,11 +1663,39 @@ void net_room_score_get(NetRoomScore *o) {
     o->age_ms = age > 1000000 ? 1000000 : (int)age;
     ReleaseSRWLockShared(&g_ld_lock);
 }
+/* (2026-12-01) the open Battle Arenas of the last PONG ("OA" block, lobby 2.0; net_stats.h) */
+static NetOpenArenas g_oa; static uint64_t g_oa_at; static SRWLOCK g_oa_lock = SRWLOCK_INIT;
+static void open_arenas_block(const uint8_t *b, int n) {
+    if (n < 6 || b[0] != 'O' || b[1] != 'A') return;
+    NetOpenArenas o; memset(&o, 0, sizeof o);
+    o.known = 1; o.in_arena = b[2] & 1; o.waiting = b[3]; o.playing = b[4];
+    int k = b[5], at = 6;
+    for (int i = 0; i < k && o.n < 4 && at + 13 <= n; i++) {
+        NetOpenArena *a = &o.a[o.n];
+        int ln = b[at + 12];
+        if (at + 13 + ln > n) break;
+        a->gid = g32(b + at); memcpy(a->code, b + at + 4, 5); a->code[5] = 0;
+        a->rank = b[at + 9]; a->waited_s = g16(b + at + 10);
+        if (ln > 32) ln = 32;
+        memcpy(a->name, b + at + 13, (size_t)ln); a->name[ln] = 0;
+        for (char *q = a->name; *q; q++) if ((unsigned char)*q < 0x20) *q = '?';      /* (a name from the network: no control characters) */
+        for (char *q = a->code; *q; q++) if (*q < '0' || *q > 'Z') *q = '?';
+        at += 13 + b[at + 12]; o.n++;
+    }
+    AcquireSRWLockExclusive(&g_oa_lock); g_oa = o; g_oa_at = ms_now(); ReleaseSRWLockExclusive(&g_oa_lock);
+}
+void net_open_arenas_get(NetOpenArenas *o) {
+    AcquireSRWLockShared(&g_oa_lock);
+    *o = g_oa;
+    o->age_ms = g_oa_at ? (int)(ms_now() - g_oa_at) : 1 << 30;
+    ReleaseSRWLockShared(&g_oa_lock);
+    if (o->age_ms > 15000) o->known = 0;        /* (the lobby went quiet: nothing current to show) */
+}
 void net_ladder_get(NetLadder *o) {
     AcquireSRWLockShared(&g_ld_lock);
     *o = g_ld;
     o->score_on = g_score_peer && g_score_peer == g_rb_match_peer;
-    for (int k = 0; k < 2; k++) { o->score_w[k] = g_score_w[k]; o->score_l[k] = g_score_l[k]; memcpy(o->score_name[k], g_score_name[k], sizeof o->score_name[k]); }
+    for (int k = 0; k < 2; k++) { o->score_w[k] = g_score_w[k]; o->score_l[k] = g_score_l[k]; o->score_rank[k] = g_score_rank[k]; memcpy(o->score_name[k], g_score_name[k], sizeof o->score_name[k]); }
     ReleaseSRWLockShared(&g_ld_lock);
     if (g_cfg <= 0) o->state = NET_LADDER_OFF;
 }
@@ -2548,10 +3170,12 @@ static DWORD WINAPI client_thread(LPVOID unused) {
         if (g_joined) hall_tick(t);                                                                       /* hall (lobby 1.9) */
         if (g_joined) arena_tick(t);                                                                      /* arena (lobby 1.6) */
         if (g_joined) rbf_tick(t);                                                                        /* the second port of a rollback match */
+        if (g_joined && g_mode == NET_MODE_LOBBY) relay_tick(t);                                           /* (2026-11-27) the relay */
         struct sockaddr_in from;
         int flen = sizeof from;
         int n = recvfrom(g_sock, (char *)buf, sizeof buf, 0, (struct sockaddr *)&from, &flen);
         if (n < 4 || buf[0] != 'S' || buf[1] != 'U' || buf[2] != PROTO) continue;
+        if (relay_from(&from)) { relay_rx(buf, n); continue; }          /* (2026-11-27) the relay */
         if (!same_at(&from, &g_lobby)) { if (buf[3] == T_RB_DIRECT) rbd_rx(buf, n, &from); else if (g_joined && g_direct) from_player(buf, n, &from); continue; }
         switch (buf[3]) {
         case T_DATA:
@@ -2570,6 +3194,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             {   static int shown; const char *ssbu_version(void);      /* the version on screen once, to compare with the others' */
                 if (!g_joined && !shown) { char t[96]; shown = 1; snprintf(t, sizeof t, "Version %s", ssbu_version()); menu_popup("Online: connected", t); } }
             InterlockedExchange(&g_joined, 1);
+            if (g_mode == NET_MODE_LOBBY) nat_session_check();      /* (2026-11-27) the router's way, once (see NAT_STUN_B) */
             if (n > 24) {                              /* (ladder: an unknown id signs up at once; a copied one, with its new identity) */
                 int reg = g_ld_registered, copied = n - 24 >= 3 && buf[24] == 'L' && buf[25] == 'D' && buf[26] == 3;
                 ladder_welcome(buf + 24, n - 24);
@@ -2599,6 +3224,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
                 InterlockedExchange(&g_players, g16(buf + 12));
                 InterlockedExchange(&g_rooms, g16(buf + 14));
                 if (n >= 20) { InterlockedExchange(&g_searching, g16(buf + 16)); InterlockedExchange(&g_code_players, g16(buf + 18)); }   /* O2 (a newer lobby) */
+                if (n >= 26) open_arenas_block(buf + 20, n - 20);       /* (2026-12-01, lobby 2.0) the open Battle Arenas */
             }
             break;
         case T_MATCH_STATE:
@@ -2639,7 +3265,8 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             if (n > 8 && g_joined) { uint32_t src = g32(buf + 4), mp = g_rb_match_peer;
                 if (mp && src != mp && !nnldn_other_ip()) { InterlockedIncrement64(&g_rb_rx_other); break; }     /* (R3 net3) not our opponent */
                 if (src && src != g_ip && n == 8 + 7 && buf[8] == 0xF5 && buf[9] == 'F' && buf[10] == 'R' && buf[11] == '2') { rbf_peer_port(src, g16(buf + 12), buf[14]); break; }      /* (the opponent's second port) */
-                if (src && src != g_ip) { g_rb_peer = src; InterlockedIncrement64(&g_rbl_rx); rbn_rx_one(buf + 8, n - 8); } }
+                if (src && src != g_ip && n == 8 + 15 && buf[8] == 0xF5 && buf[9] == 'N' && buf[10] == 'A' && buf[11] == 'T') { nat_peer_rx(src, buf + 12); break; }      /* (2026-11-27: its NAT check) */
+                if (src && src != g_ip) { g_rb_peer = src; InterlockedIncrement64(&g_rbl_rx); rbd_deaf_count(src); rbn_rx_one(buf + 8, n - 8); } }
             break;
         }
     }
@@ -2724,4 +3351,12 @@ void net_status(char *out, size_t n) {
     if (g_searching >= 0) snprintf(srch, sizeof srch, " (%ld searching)", (long)g_searching);
     snprintf(out, n, "online (%s): %ld players%s, %ld rooms, 10.13.%u.%u, ping %ld ms%s%s", m[g_mode], (long)g_players, srch, (long)g_rooms, g_ip >> 8 & 255, g_ip & 255,
              (long)g_ping, g_mode == NET_MODE_HOST && g_room_code[0] ? ", room code " : "", g_mode == NET_MODE_HOST ? g_room_code : "");
+}
+
+/* (2026-12-01) the relay for the game's own player-to-player sockets (nnnet_c4a.inc, "arena relay"): its address once the
+ * lobby client found it (relay_tick); 0 = none */
+int net_arena_relay_at(struct sockaddr_in *out) {
+    if (!g_relay.sin_port) return 0;
+    *out = g_relay;
+    return 1;
 }

@@ -119,6 +119,14 @@ static void mu_font(void) {                        /* the atlas, uploaded once i
     VKC(vkCreateSampler(V.device, &si, NULL, &g_mu.sampler));
     g_mu.font_stage = vbuf_new((uint64_t)w * h * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g_mu.font_stage_mem);
     memcpy(g_mu.font_stage_mem.map, px, (size_t)w * h * 4);
+    if (g_mu.fmt == VK_FORMAT_B8G8R8A8_SRGB || g_mu.fmt == VK_FORMAT_R8G8B8A8_SRGB) {
+        /* (2026-12-01) the atlas also holds the rank emblems' pictures (menu.cpp badges_fill): with an SRGB swapchain their
+         * colours are made linear here, as the vertex shader does for the vertex colours (the font's white stays white) */
+        uint8_t lut[256];
+        for (int i = 0; i < 256; i++) lut[i] = (uint8_t)(powf(i / 255.0f, 2.2f) * 255.0f + 0.5f);
+        uint8_t *q = (uint8_t *)g_mu.font_stage_mem.map;
+        for (size_t i = 0; i < (size_t)w * h; i++) { q[i * 4] = lut[q[i * 4]]; q[i * 4 + 1] = lut[q[i * 4 + 1]]; q[i * 4 + 2] = lut[q[i * 4 + 2]]; }
+    }
     image_barrier(g_mu.font, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy cp;
     memset(&cp, 0, sizeof cp);

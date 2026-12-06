@@ -293,6 +293,12 @@ Fault recovery is ported as well (`runtime/rollback/controller/fault_recovery_po
   the same 5 ms exception; a running worker or one owning a mutex still refuses the hold. Holding the POSIX task workers
   through the cooperative gate from H1 to H2 was tried and reverted: the gate parks workers inside jobs and stalled the
   frame rate (avg 286 ms/frame in the Linux two-instance test).
+- The arena's NEX threads are held at captures and loads on Linux too (`rollback/rb_park.c`'s NEX gate, asked for by
+  `ra_nex_cap_hold` / `ra_nex_hold`): `SuspendThread` fails on POSIX, so the old holds did nothing and the receive
+  thread (blocked in `nn::socket::Poll`, not a waiting import) could update a NEX list while a capture copied it. A
+  later load then restored the torn list and NetSystem crashed in it (`f_71000b68a0`, a null link). A thread inside a
+  blocking call is taken as stopped; the return gate stops it before guest code runs. A load can still rewind the NEX
+  objects over what those threads did since the capture.
 
 What is not ported: the presentation pool, the debug-only rollback files, and run-ahead (`SSBU_RUNAHEAD`). The 13.0.5
 address table is audited: every code address used by the rollback files is in `g_code_13_0_5`; data addresses follow the
@@ -304,10 +310,10 @@ rollback. Several matches ran with no desync or crash; F1 was used for the setti
 online test of the Linux rollback port. The automated tests below were not rerun in this pass.
 
 **Remaining risk.** The offline simulation is exact for 1,698 real frames (see below), but a long match is not proven
-on every path. Only Pia/NetSystem stacks and registers are excluded, not all their heap objects; the earlier
-Linux two-instance test crashed on NetSystem after a load. The load admission change, wait exception and restored fault
-absorption above were not seen to fail in the online test, but the automated Linux-against-Linux two-instance stress
-run has not been repeated.
+on every path. Only Pia/NetSystem stacks and registers are excluded, not all their heap objects; the NEX capture/load
+hold above removes the torn-capture path, but a load still rewinds NEX objects over work done since its capture. The
+load admission change, wait exception and restored fault absorption above were not seen to fail in the online test, but
+the automated Linux-against-Linux two-instance stress run has not been repeated.
 Another risk is a load that restores a state whose guest object names a job fiber/object that the load did not bring
 back (the fiber moved to another host fiber between the capture and the load). The re-run then faults in a cascade.
 The signal handler absorbs the first plain moves, but the cascade has no `nro_catch_call` frame on the current host

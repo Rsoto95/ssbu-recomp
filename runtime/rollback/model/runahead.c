@@ -106,34 +106,83 @@ static int ra_free(const char *n) {      /* never in a waiting import; its pages
     extern volatile int g_ra_base_save;
     return strstr(n, "nopus") != NULL || (om && (!strncmp(n, "NEX ", 4) || (g_ra_base_save && !strncmp(n, "Pia ", 4))));
 }
-/* (2026-11-05, a friend's Battle Arena match on rollback-rerun-lite, and SUKO's on main 2026-11-04: c0000005 in "NEX
- * TransportBufferThread(recv )" right after a ring load, the game frozen, the other player's game left after 10 s) the NEX
- * threads stay free at captures (ra_free: they block in our NEX server's connection, not in a waiting import), but a LOAD
- * wrote the pages back while one of them was RUNNING through objects on them. Now a load first holds every NEX thread that
- * is blocked in a system call (its read of the connection: it touches no guest memory until it wakes) and lets it go after
- * the load; one that is running is waited for (yielding) up to `limit_ms`; 0 = one was still running then (nothing held).
- * Only with the Online menu on (the NEX threads exist only then). SSBU_RB_NEX_HOLD=0: the old way (never held). */
+/* (TEST ONLY) SSBU_RB_NEX_TEST=<prefix>: the threads whose name starts so stand in for the NEX threads here (a test without
+ * a Battle Arena has none), and the Online menu need not be on. */
+static const char *nex_test(void) { static const char *t; static int got; if (!got) { t = getenv("SSBU_RB_NEX_TEST"); if (t && !*t) t = NULL; got = 1; } return t; }
+static int nex_name(const char *nm) { const char *t = nex_test(); return nm && !strncmp(nm, t ? t : "NEX ", t ? strlen(t) : 4); }
+int ra_nex_name(const char *nm) { return nex_name(nm); }      /* rb_park.c's cooperative gate */
+#ifdef __linux__
+/* (2026-12-01) the Linux form of the NEX holds below. SuspendThread fails here, so the loops held nothing while the NEX
+ * threads kept running through the pages being copied or written back. A capture could save a half-updated NEX list, a
+ * later load restored it, and NetSystem died in that list (f_71000b68a0, a null link: the 2026-11-22 and 2026-12-01
+ * crashes). While a hold asks, rb_park.c stops a NEX thread at the entry or return of its next import, whatever the import
+ * is (the receive thread blocks in nn::socket::Poll, which the park gate does not take for a wait). A thread inside a
+ * blocking call is taken as stopped: it touches no guest memory until it returns, and the return gate stops it then. */
+static int nex_blocking(const char *imp) {
+    return imp && (waiting_import(imp) || strstr(imp, "Poll") || strstr(imp, "Recv") || strstr(imp, "Read")
+                   || strstr(imp, "Select") || strstr(imp, "Accept"));
+}
+static int nex_hold_linux(double limit_ms, double *waited_ms) {
+    static struct { Ctx *c; int strikes; } out[16]; static int nout;
+    DWORD me = GetCurrentThreadId(); Ctx *tc; const char *nm; HANDLE h; double t0 = now_ms(); int waited = 0;
+    rb_nex_request();
+    for (int i = 0; guest_thread_info(i, &tc, &nm, &h); i++) {
+        if (!h || !nm || !nex_name(nm) || GetThreadId(h) == me) continue;
+        int k = -1; for (int j = 0; j < nout; j++) if (out[j].c == tc) k = j;
+        if (k >= 0 && out[k].strikes >= 3) { if (rb_nex_stopped(tc) || tc->in_import) out[k].strikes = 0; else continue; }
+        uint64_t from0 = tc->import_from; int moved = 0;
+        for (;;) {
+            if (rb_nex_stopped(tc) || nex_blocking(*(const char *volatile *)&tc->in_import)) { if (k >= 0) out[k].strikes = 0; break; }
+            if (tc->in_import || tc->import_from != from0) moved = 1;
+            waited = 1;
+            if (now_ms() - t0 > limit_ms) {
+                if (!moved) {                            /* (a NEX thread in guest code for good: do not refuse every hold) */
+                    if (k < 0 && nout < 16) { k = nout++; out[k].c = tc; out[k].strikes = 0; }
+                    if (k >= 0 && ++out[k].strikes == 3) LOG("r1: NEX HOLD (Linux): %s reached no import in three holds in a row: left out of the hold until it does\n", nm);
+                }
+                rb_nex_release();
+                *waited_ms = waited ? now_ms() - t0 : 0.0;
+                return 0;
+            }
+            Sleep(0);
+        }
+    }
+    *waited_ms = waited ? now_ms() - t0 : 0.0;
+    return 1;
+}
+#endif
 static HANDLE g_nex_held[16]; static int g_nex_nheld;
 long long g_nex_holds, g_nex_waits, g_nex_busy, g_nex_forced; double g_nex_wait_ms, g_nex_wait_max;
-void ra_nex_release(void) { for (int i = 0; i < g_nex_nheld; i++) ResumeThread(g_nex_held[i]); g_nex_nheld = 0; }
+void ra_nex_release(void) {
+#ifdef __linux__
+    rb_nex_release();
+#endif
+    for (int i = 0; i < g_nex_nheld; i++) ResumeThread(g_nex_held[i]); g_nex_nheld = 0;
+}
 int ra_nex_hold(double limit_ms) {
     static int on = -1, om = -1;
     if (on < 0) { const char *e = getenv("SSBU_RB_NEX_HOLD"); on = !(e && e[0] == '0'); e = getenv("SSBU_ONLINE_MENU"); om = e && e[0] == '1'; }
     g_nex_nheld = 0;
+#ifdef __linux__
+    if (!on || (!om && !nex_test())) return 1;
+    { double w = 0; if (!nex_hold_linux(limit_ms, &w)) { g_nex_busy++; return 0; } g_nex_holds++;
+      if (w > 0) { g_nex_waits++; g_nex_wait_ms += w; if (w > g_nex_wait_max) g_nex_wait_max = w; } }
+#else
     if (!on || !om) return 1;
-    DWORD me = GetCurrentThreadId(); Ctx *tc; const char *nm; HANDLE h; double t0 = now_ms(); int waited = 0;
-    for (int i = 0; guest_thread_info(i, &tc, &nm, &h); i++) {
-        if (!h || !nm || strncmp(nm, "NEX ", 4) || GetThreadId(h) == me) continue;
-        for (;;) {
-            if (SuspendThread(h) == (DWORD)-1) break;
-            if (th_blocked(h)) { if (g_nex_nheld < 16) g_nex_held[g_nex_nheld++] = h; else ResumeThread(h); break; }
-            ResumeThread(h); waited = 1;
-            if (now_ms() - t0 > limit_ms) { ra_nex_release(); g_nex_busy++; return 0; }
-            SwitchToThread();
-        }
-    }
-    g_nex_holds++;
-    if (waited) { double w = now_ms() - t0; g_nex_waits++; g_nex_wait_ms += w; if (w > g_nex_wait_max) g_nex_wait_max = w; }
+    { DWORD me = GetCurrentThreadId(); Ctx *tc; const char *nm; HANDLE h; double t0 = now_ms(); int waited = 0;
+      for (int i = 0; guest_thread_info(i, &tc, &nm, &h); i++) {
+          if (!h || !nm || strncmp(nm, "NEX ", 4) || GetThreadId(h) == me) continue;
+          for (;;) {
+              if (SuspendThread(h) == (DWORD)-1) break;
+              if (th_blocked(h)) { if (g_nex_nheld < 16) g_nex_held[g_nex_nheld++] = h; else ResumeThread(h); break; }
+              ResumeThread(h); waited = 1;
+              if (now_ms() - t0 > limit_ms) { ra_nex_release(); g_nex_busy++; return 0; }
+              SwitchToThread();
+          }
+      }
+      g_nex_holds++;
+      if (waited) { double w = now_ms() - t0; g_nex_waits++; g_nex_wait_ms += w; if (w > g_nex_wait_max) g_nex_wait_max = w; } }
+#endif
     return 1;
 }
 /* (2026-11-23, the owner's game ended twice in Battle Arena fights with many rollbacks: c0000005 in NetSystem inside the
@@ -144,15 +193,14 @@ int ra_nex_hold(double limit_ms) {
  * waited for up to `limit_ms`, then the capture goes on without them as before (counted). SSBU_RB_NEX_CAP_HOLD=0: off.
  * A fix of the torn picture only: a load still rewinds the NEX objects over what those threads did since the capture
  * (ra_nex_cycles measures how often that is). */
-/* (TEST ONLY) SSBU_RB_NEX_TEST=<prefix>: the threads whose name starts so stand in for the NEX threads here (a test without
- * a Battle Arena has none), and the Online menu need not be on. */
-static const char *nex_test(void) { static const char *t; static int got; if (!got) { t = getenv("SSBU_RB_NEX_TEST"); if (t && !*t) t = NULL; got = 1; } return t; }
-static int nex_name(const char *nm) { const char *t = nex_test(); return nm && !strncmp(nm, t ? t : "NEX ", t ? strlen(t) : 4); }
 static HANDLE g_nex_cheld[16]; static int g_nex_ncheld;
 long long g_nex_cap_holds, g_nex_cap_waits, g_nex_cap_busy; double g_nex_cap_wait_max;
 void ra_nex_cap_release(void) {
 #ifdef _WIN32
     for (int i = 0; i < g_nex_ncheld; i++) ResumeThread(g_nex_cheld[i]);
+#endif
+#ifdef __linux__
+    rb_nex_release();
 #endif
     g_nex_ncheld = 0;
 }
@@ -161,7 +209,10 @@ int ra_nex_cap_hold(double limit_ms) {
     if (on < 0) { const char *e = getenv("SSBU_RB_NEX_CAP_HOLD"), *m = getenv("SSBU_ONLINE_MENU"); on = !(e && e[0] == '0') && ((m && m[0] == '1') || nex_test()); }
     g_nex_ncheld = 0;
     if (!on) return 1;
-#ifdef _WIN32
+#ifdef __linux__
+    { double w = 0; if (!nex_hold_linux(limit_ms, &w)) { g_nex_cap_busy++; return 0; } g_nex_cap_holds++;
+      if (w > 0) { g_nex_cap_waits++; if (w > g_nex_cap_wait_max) g_nex_cap_wait_max = w; } }
+#elif defined(_WIN32)
     DWORD me = GetCurrentThreadId(); Ctx *tc; const char *nm; HANDLE h; double t0 = now_ms(); int waited = 0;
     for (int i = 0; guest_thread_info(i, &tc, &nm, &h); i++) {
         if (!h || !nm || !nex_name(nm) || GetThreadId(h) == me) continue;
@@ -724,6 +775,11 @@ static void ra_report(void) {
     for (long long i = printed; i < g_ra_nkind; i += 200, printed = i < g_ra_nkind ? i : g_ra_nkind) LOG("r1: RA kinds %lld: %.*s\n", i + 1, (int)(g_ra_nkind - i < 200 ? g_ra_nkind - i : 200), g_ra_kind + i);
     if (rgs_wanted()) rgs_report();
 }
+
+/* (2026-11-29, test) debug_mode.c at SSBU_DEBUG_END with SSBU_RB_TEST_REPORT=1: the reports a match end would write (a test run
+ * ends on a frame count, in the middle of the match) */
+void rbg_report(void);
+void rb_test_reports(void) { if (!getenv("SSBU_RB_TEST_REPORT")) return; if (g_ra > 0) ra_report(); rbg_report(); fflush(g_log); }
 
 void ra_init(void) {
     g_ra = 1;
