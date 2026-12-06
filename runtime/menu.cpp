@@ -2522,6 +2522,8 @@ static const char *hs_fighter_of_crc(uint32_t crc) {   /* (lobby 2.8) a station 
     }
     for (int i = 0; i < HALL_FIGHTERS; i++) if (crcs[i] == crc) return k_hall_fighters[i].id;
     if (crc == 0xe9e44d4cu) return "eflame_first";      /* ("element": an older game's Pyra / Mythra) */
+    {   static uint32_t pz; if (!pz) { const char *q = "ui_chara_pzenigame"; uint32_t c = 0xffffffffu; for (; *q; q++) { c ^= (uint8_t)*q; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1))); } pz = ~c; }
+        if (crc == pz) return "ptrainer"; }              /* (2026-12-06) Pokemon Trainer is sent as the trainer who starts with Squirtle (net_hall_pick_set) */
     return "";
 }
 static int g_hs_pick_open, g_hs_pick_at;                /* the fighter list is shown; the entry under the cursor */

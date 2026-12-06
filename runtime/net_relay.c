@@ -2315,6 +2315,7 @@ void net_hall_pick_set(const char *internal) {
     uint64_t v = 0;
     char nm[48];
     if (internal && !strcmp(internal, "element")) internal = "eflame_first";      /* (2026-12-05) the panel is no fighter: Pyra (the match got Mario) */
+    if (internal && !strcmp(internal, "ptrainer")) internal = "pzenigame";        /* (2026-12-06, Laslow) the same with Pokemon Trainer: the trainer who starts with Squirtle (the game's own order) */
     AcquireSRWLockExclusive(&g_hall_lock);
     snprintf(g_hall_pick, sizeof g_hall_pick, "%s", internal ? internal : "");
     if (g_hall_pick[0]) {                               /* the game's hash of "ui_chara_<name>": crc32 | length << 32, in a 0xc1 id (debug_mode.c hash40) */
@@ -2407,6 +2408,8 @@ uint64_t net_hall_stage_id(void) {
     return v;
 }
 uint64_t net_hall_chara(void) {                         /* the hall's screen's fighter; with none, and the pilot at the select screen, the player's own last one */
+    {   static const char *t = (const char *)1; if (t == (const char *)1) { t = getenv("SSBU_HALL_TEST_LOCAL_PICK"); if (t && *t) net_hall_pick_set(t); }      /* (test) a local / loop match with this hall pick, through net_hall_pick_set */
+        if (t && *t) return (uint64_t)g_hall_pick_chara; }
     if (!hall_raw()) { uint64_t c = 0; return tourney_pick(&c, NULL, 0) ? c : 0; }     /* (tournament: the fighter it is ready with) */
     uint64_t v = (uint64_t)g_hall_pick_chara;
     return v ? v : g_hall_by_pilot ? (uint64_t)g_hall_own_chara : 0;

@@ -608,7 +608,7 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
         {   int rbn_room_rollback(void); g_hs_lwr = g_hs_ok && rbn_room_rollback(); }
         {   int rbn_hall_spectating(void);              /* (2026-12-04) a hall's spectator builds the match exactly as its fighters do (a Smash match, */
             if (g_hs_ok && rbn_hall_spectating()) g_hs_lwr = 0; }      /* not a room's): the room's way made other records, and the view drifted at frame 182 */
-        {   int rbn_match_cancelled(void); if (!g_hs_ok && rbn_match_cancelled() == 2) return; }      /* (R3 pub2) a Local Wireless room fight: nothing changed */
+        {   int rbn_match_cancelled(void); if (!g_hs_ok && rbn_match_cancelled() == 2 && !getenv("SSBU_HALL_TEST_LOCAL_PICK")) return; }      /* (test: that pick on both sides, below) */      /* (R3 pub2) a Local Wireless room fight: nothing changed */
         if (!g_hs_ok) {                                   /* (hs12) not agreed: a local match of this game (player 2 = this player's fighter again), left at once by rb_rollback.c */
             g_hs_m = me; g_hs_m.chara[1] = me.chara[0]; g_hs_m.colour[1] = (uint8_t)((me.colour[0] + 1) & 7); g_hs_m.has_layout[1] = me.has_layout[0];
             memcpy(g_hs_m.layout[1], me.layout[0], sizeof g_hs_m.layout[1]); g_hs_ok = 1; g_hs_local = 1;

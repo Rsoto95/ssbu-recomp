@@ -60,6 +60,7 @@ extern "C" int nnro_fighter_modules(void);               /* nnro.c: the fighters
 
 /* ---- small helpers */
 static uint64_t tt_chara_value(const char *id) {       /* "mario" -> its ui_chara value (as net_hall_pick_set) */
+    if (!strcmp(id, "ptrainer")) id = "pzenigame";      /* (2026-12-06) the select panel is no fighter (the match got Mario): the trainer who starts with Squirtle, as net_hall_pick_set */
     char nm[48]; snprintf(nm, sizeof nm, "ui_chara_%s", id);
     uint32_t crc = 0xffffffffu; size_t n = strlen(nm);
     for (size_t i = 0; i < n; i++) { crc ^= (uint8_t)nm[i]; for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1))); }
