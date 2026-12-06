@@ -319,7 +319,7 @@ static int rbg_rollback(Ctx *c, long long i, int m) {
  * oldest one when it is older than the ring), then hidden passes up to that frame, then one pass shown (also when paused).
  * 1 = done (the passes follow); 0 = not now. */
 static int rbg_rpl_rewind(Ctx *c, long long i, int back) {
-    void rpl_play_rewind(int frames); void rbn_replay_seek(long long from);
+    void rpl_play_rewind(int frames); void rbn_replay_seek(long long from, long long target);
     long long target = i - back, best;
     if (target < 1) target = 1;
     best = rg_best_state(target - 1);
@@ -330,7 +330,7 @@ static int rbg_rpl_rewind(Ctx *c, long long i, int back) {
     int lr = r1_ring_load(best, c);
     if (lr < 0) { rpl_play_rewind(back); return 0; }   /* (refused for now: a thread running) the next safe point */
     if (!lr) return 0;
-    rbn_replay_seek(best + 1);
+    rbn_replay_seek(best + 1, target);
     int k = (int)(target - best);
     g_rgs_left = k; g_rgs_next = best + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1; g_rbg_rpl_step = 1;
     LOG("r1: RB NET: replay: rewound from frame %lld to %lld (state of frame %lld loaded in %.1f ms, %d frames run hidden)\n", i, target, best, now_ms() - t0, k);
@@ -619,6 +619,9 @@ static void rbg_step_body(Ctx *c) {
         rbg_fallback_watch();                       /* failures piling up: no rollback for the rest of the match, once no guess is outstanding */
         if (g_rbg_fb_why && !g_rbg_noring && m == 0 && rbn_confirmed() >= i) rbg_fallback_go(i);
         /* (hs14) the ring short of pool memory (its last capture given up): no frame on a guess until a capture succeeds */
+        {   int rpl_play_take_takeover(void); void rbn_replay_takeover(int p, long long i);      /* (2026-12-06) a replay taken over (menu.cpp's bar) */
+            int tk = rbn_spectating() ? rpl_play_take_takeover() : 0;
+            if (tk) { rbn_replay_takeover(tk - 1, i); LOG("r1: RB NET: replay: player %d taken over after frame %lld\n", tk, i); } }
         if (g_rbg_rpl) {                                /* (2026-12-05) a replay: back n frames (menu.cpp's bar) */
             int rpl_play_take_rewind(void); int back = rpl_play_take_rewind();
             if (back > 0) { if (stalled) { g_rbg_stall_ms += now_ms() - ts; stalled = 0; } if (rbg_rpl_rewind(c, i, back)) return; }
@@ -948,6 +951,11 @@ void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
         RbPad now; now.buttons = *b & 0xffffull; now.lx = (int16_t)*lx; now.ly = (int16_t)*ly; now.rx = (int16_t)*rx; now.ry = (int16_t)*ry;
         rbn_local_pad(f, now); g_rbg_lastlocal = f;
         if (g_rbg_in_match == 1) padlog_add(f, rb_pad_rest(now));
+    }
+    if (id == 0 && g_ra_phase != 2) {                   /* (2026-12-06) a replay taken over: this pad plays its fighter */
+        void rbn_replay_takeover_pad(long long f, RbPad raw);
+        RbPad now; now.buttons = *b & 0xffffull; now.lx = (int16_t)*lx; now.ly = (int16_t)*ly; now.rx = (int16_t)*rx; now.ry = (int16_t)*ry;
+        rbn_replay_takeover_pad(f, now);
     }
     RbPad p = rbn_pad(id, f);
     g_rbg_synced[id] = 1;

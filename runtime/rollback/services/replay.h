@@ -76,6 +76,10 @@ int rpl_play_take_rewind(void);
 void rpl_play_ring_set(int on);
 int rpl_play_can_rewind(void);
 int rpl_rewind_wanted(void);
+void rpl_play_takeover(int player);              /* (2026-12-06) the takeover: this PC's pad plays player 0 / 1 from the next frame */
+int rpl_play_take_takeover(void);                /* rollback_controller.c: asked (player + 1), 0 none */
+void rpl_play_set_taken(int player);
+int rpl_play_taken(void);                        /* 0: watching; 1 / 2: taken over */
 #define RPL_KEY 120                                     /* a replay keeps a state every 2 s (its rewind's points; the ring: 15 of them, 30 s) */
 int rpl_file_summary(const char *path, char names[2][RPL_NAME], uint32_t *frames, uint64_t *created, int *winner, int stocks[2], uint64_t chara[2]);
 #endif

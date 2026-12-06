@@ -10,7 +10,10 @@
  * Opened from the Ranked Room's screen (Y, while free). A: watch (the game goes from the main menu to the fight, played
  * from the file: replay.c), Y: search a player's name, B: back to the Ranked Room. Down past the last row: older ones.
  * While a replay plays: A (or +) pause, Up (or R) faster (x2 x3 x4), Down (or L) slower, Left: back 15 s, Z / ZR (or ZL):
- * back 5 s (up to 30 s), hold B: leave. (2026-12-06: the D-pad, A and Z, which a GameCube pad has too.) At its end the screen comes back. */
+ * back 5 s (up to 30 s), hold B: leave. (2026-12-06: the D-pad, A and Z, which a GameCube pad has too.) At its end the screen comes back.
+ * (2026-12-06) The takeover: Y plays player 1, X player 2 from that moment (this PC's pad, the other fighter keeps the
+ * file's moves; net_session.c rbn_replay_takeover). Then every button is the fighter's but +: + pauses, and paused:
+ * A (or +) goes on, Left back 15 s, Z back 5 s (the same moment tried again, still playing), hold B: leave. */
 extern "C" {
 const char *rpl_dir(void);
 int rpl_play_start(const char *path, char *err, int n);
@@ -26,6 +29,8 @@ void rpl_play_rewind(int frames);
 int rpl_play_desynced(void);
 const char *rpl_play_file(void);
 int rpl_play_can_rewind(void);
+void rpl_play_takeover(int player);
+int rpl_play_taken(void);
 int rpl_file_summary(const char *path, char names[2][32], uint32_t *frames, uint64_t *created, int *winner, int stocks[2], uint64_t chara[2]);
 long long rbn_cur_frame(void);
 int match_start_on_main_menu(void);
@@ -174,6 +179,7 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
                 else if (ac[0] == 'p') { rpl_play_pause(1); pause_until = GetTickCount64() + (ULONGLONG)atoi(ac + 1); }
                 else if (ac[0] == 'r') rpl_play_rewind(atoi(ac + 1));
                 else if (ac[0] == 'q') rpl_play_quit();
+                else if (ac[0] == 't') rpl_play_takeover(atoi(ac + 1) - 1);      /* t1 / t2: the takeover */
                 printf("replay test: %s at frame %lld\n", ac, cur); fflush(stdout);
             }
         }
@@ -190,6 +196,22 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
     }
     if (rpl_play_active() == 2) {                        /* the replay's bar: its keys */
         if (g_open) return 0;
+        if (rpl_play_taken()) {                          /* (2026-12-06) taken over: the pad is the fighter's; + pauses */
+            if (!rpl_play_paused()) { if (down & BIT(B_PLUS)) { rpl_play_pause(1); printf("menu: replay (taken over) paused
+"); fflush(stdout); } g_rs_b_t0 = 0; return 0; }
+            if (down & (BIT(B_A) | BIT(B_PLUS))) { rpl_play_pause(0); printf("menu: replay (taken over) goes on
+"); fflush(stdout); }
+            if ((down & BIT(B_LEFT)) && rpl_play_can_rewind()) { rpl_play_rewind(15 * 60); printf("menu: replay (taken over): back 15 s
+"); fflush(stdout); }
+            if ((down & (BIT(B_ZR) | BIT(B_ZL))) && rpl_play_can_rewind()) { rpl_play_rewind(5 * 60); printf("menu: replay (taken over): back 5 s
+"); fflush(stdout); }
+            if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 800 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)
+"); fflush(stdout); } }
+            else g_rs_b_t0 = 0;
+            return 0;
+        }
+        if (down & (BIT(B_Y) | BIT(B_X))) { int p_ = (down & BIT(B_Y)) ? 0 : 1; rpl_play_takeover(p_); printf("menu: replay: player %d taken over (%s)
+", p_ + 1, p_ ? "X" : "Y"); fflush(stdout); }
         /* (2026-12-06, owner: "que funcionen con un control de gamecube y pro") every key on the D-pad / A / Z, which every
          * pad has: a GameCube pad has no ZL, its Z is ZR, its L / R count only clicked all the way; the old keys stay too */
         if (down & (BIT(B_A) | BIT(B_PLUS))) { rpl_play_pause(!rpl_play_paused()); printf("menu: replay %s\n", rpl_play_paused() ? "paused" : "goes on"); fflush(stdout); }
@@ -271,12 +293,27 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
     x += hs_w(f, fs, "REPLAY") + W * 0.015f;
     snprintf(t, sizeof t, "%s  vs  %s", names[0][0] ? names[0] : "Player 1", names[1][0] ? names[1] : "Player 2");
     hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(245, 245, 250, 255), t);
-    if (rpl_play_desynced()) {                           /* (2026-12-06) red, over the bar */
+    if (rpl_play_desynced() && !rpl_play_taken()) {      /* (2026-12-06) red, over the bar */
         const char *w_ = "POSSIBLY CORRUPTED: this replay does not play exactly as the real fight did";
         float s_ = H * 0.024f; hs_text(dl, f, s_, ImVec2((W - hs_w(f, s_, w_)) * 0.5f, y0 - H * 0.035f), IM_COL32(255, 80, 70, 255), w_);
     }
     const char *state = rpl_play_quitting() ? "Leaving..." : rpl_play_paused() ? "PAUSED" : "";
     char sp[16]; snprintf(sp, sizeof sp, "x%d", rpl_play_speed());
+    int tk = rpl_play_taken();
+    if (tk) {                                            /* (2026-12-06) taken over: who this pad plays; the time from the start */
+        const char *nm = names[tk - 1][0] ? names[tk - 1] : tk == 1 ? "Player 1" : "Player 2";
+        char w_[120]; snprintf(w_, sizeof w_, "YOU PLAY %s", nm);
+        float s_ = H * 0.03f; hs_text(dl, f, s_, ImVec2((W - hs_w(f, s_, w_)) * 0.5f, y0 - H * 0.042f), IM_COL32(90, 220, 255, 255), w_);
+        long long now_ = rbn_cur_frame(); rs_time(a, sizeof a, now_);
+        snprintf(t, sizeof t, "%s   %s", a, state);
+        hs_text(dl, f, fs, ImVec2(W * 0.97f - hs_w(f, fs, t), ty), IM_COL32(245, 245, 250, 255), t);
+        float bx = W * 0.03f, by = y0 + H * 0.06f, bs = H * 0.022f;
+        if (!rpl_play_paused()) { hs_button(dl, f, bs, &bx, by, "+", "Pause (go back, leave)"); return; }
+        hs_button(dl, f, bs, &bx, by, "A", "Play");
+        if (rpl_play_can_rewind()) { hs_button(dl, f, bs, &bx, by, "Left", "Back 15 s"); hs_button(dl, f, bs, &bx, by, "Z", "Back 5 s"); }
+        hs_button(dl, f, bs, &bx, by, "B", "Hold to leave");
+        return;
+    }
     snprintf(t, sizeof t, "%s / %s   %s   %s", a, z, sp, state);
     hs_text(dl, f, fs, ImVec2(W * 0.97f - hs_w(f, fs, t), ty), IM_COL32(245, 245, 250, 255), t);
     float px0 = W * 0.03f, px1 = W * 0.97f, py = y0 + H * 0.05f;      /* the time line */
@@ -284,9 +321,12 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
     dl->AddRectFilled(ImVec2(px0, py), ImVec2(px0 + (px1 - px0) * (frames ? (float)cur / frames : 0), py + H * 0.006f), IM_COL32(255, 191, 64, 255), H * 0.003f);
     float bx = px0, by = y0 + H * 0.072f, bs = H * 0.022f;
     hs_button(dl, f, bs, &bx, by, "A", rpl_play_paused() ? "Play" : "Pause");
-    hs_button(dl, f, bs, &bx, by, "Up", "Faster (x2 x3 x4)");
+    hs_button(dl, f, bs, &bx, by, "Up", "Faster");
     hs_button(dl, f, bs, &bx, by, "Down", "Slower");
     if (rpl_play_can_rewind()) { hs_button(dl, f, bs, &bx, by, "Left", "Back 15 s"); hs_button(dl, f, bs, &bx, by, "Z", "Back 5 s"); }
+    {   char y_[48], x_[48];                             /* (2026-12-06) the takeover */
+        snprintf(y_, sizeof y_, "Play as %.14s", names[0][0] ? names[0] : "Player 1"); snprintf(x_, sizeof x_, "Play as %.14s", names[1][0] ? names[1] : "Player 2");
+        hs_button(dl, f, bs, &bx, by, "Y", y_); hs_button(dl, f, bs, &bx, by, "X", x_); }
     hs_button(dl, f, bs, &bx, by, "B", "Hold to leave");
 }
 static void draw_replay_screen(void) {
