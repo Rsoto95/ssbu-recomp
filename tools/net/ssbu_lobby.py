@@ -3516,9 +3516,17 @@ def tourney_json(path, tid):
         v = t.view[i]
         r = t.results.get(str(i)) or {}
         seeds = [None if x in (None, tournament_mod.BYE) else x + 1 for x in v["p"]]
+        # (2026-12-05, for JABS) where each side comes from: the set whose winner / loser goes there (null: seeded
+        # straight in, or a bye); kept after the side fills, so the bracket's lines can be drawn before the players are known
+        srcs = [{"set_id": x[1], "outcome": "winner" if x[0] == "W" else "loser"} if x[0] in ("W", "L") else None for x in st["src"]]
+        byes = [x == tournament_mod.BYE for x in v["p"]]
+        wslot = v["p"].index(v["winner"]) if v["winner"] not in (None, tournament_mod.BYE) and v["winner"] in v["p"] else None
+        sc = t.score(i)
         sets.append({"id": i, "bracket": st["br"], "round": st["round"], "round_name": round_title(t, st["br"], st["round"]), "seeds": seeds,
                      "live": set_live(t, i, names),
-                     "state": v["state"], "bo": v["bo"], "score": t.score(i),
+                     "state": v["state"], "bo": v["bo"],
+                     "score": [None if v["p"][k] in (None, tournament_mod.BYE) else sc[k] for k in (0, 1)],
+                     "slot_sources": srcs, "byes": byes, "winner_slot": wslot,
                      "by": r.get("by", ""), "featured": t.featured(i),
                      # 2.6: waits for the organizer (a dispute, a problem, held); the set's history
                      "flag": bool(r.get("flag")) or (t.procs.get(str(i)) or {}).get("phase") == "review",
@@ -3596,7 +3604,11 @@ Times are Unix seconds (UTC). Players are given by their name only.</p>
  stages: {starters: [..], counterpicks: [..]},
  entrants: [{seed, name, rating, dq, in}],
  sets: [{id, bracket ("W" winners, "L" losers, "G" grand final), round, round_name ("Winners Semifinal"...),
-         state ("pending", "ready", "playing", "done"...), bo, score: [a, b], players: [a, b], seeds: [a, b], winner,
+         state ("waiting", "ready", "playing", "done", "forfeit", "bye", "skipped"), bo, score: [a, b] (null for a side not known yet),
+         players: [a, b], seeds: [a, b] (a player's seed never changes once the bracket is made), winner, winner_slot (0, 1 or null),
+         slot_sources: [a, b], each null (seeded straight in) or {set_id, outcome ("winner" or "loser")}: the set that sends
+           its winner / loser to that side; it stays after the side fills,
+         byes: [a, b] (true: that side is a bye, not a player still to come),
          by ("noshow", "organizer", "left"... when not played), featured (on stream), flag (waits for the organizer), log: [..],
          games: [{winner (0 or 1), stage, chars: [a, b], keys: [a, b]}],
          live: null, or while it is being played {game, phase ("strike", "ban", "pick", "chars", "go", "playing", "review"),
