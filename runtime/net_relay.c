@@ -2314,6 +2314,7 @@ static volatile LONG64 g_hall_pick_chara;
 void net_hall_pick_set(const char *internal) {
     uint64_t v = 0;
     char nm[48];
+    if (internal && !strcmp(internal, "element")) internal = "eflame_first";      /* (2026-12-05) the panel is no fighter: Pyra (the match got Mario) */
     AcquireSRWLockExclusive(&g_hall_lock);
     snprintf(g_hall_pick, sizeof g_hall_pick, "%s", internal ? internal : "");
     if (g_hall_pick[0]) {                               /* the game's hash of "ui_chara_<name>": crc32 | length << 32, in a 0xc1 id (debug_mode.c hash40) */
@@ -2626,7 +2627,7 @@ static void hall_tick(uint64_t t) {                     /* (client thread, joine
     if (!g_hall_in || t - g_hall_tx < 1000) return;
     AcquireSRWLockShared(&g_hall_lock); int have = g_hall_want[0] != 0; ReleaseSRWLockShared(&g_hall_lock);
     if (!have) return;                                  /* (a hall being made: its code comes with the state) */
-    hall_send(1, 0);
+    hall_send(1, (uint32_t)(uint64_t)g_hall_pick_chara);      /* (lobby 2.8) with this player's fighter: the others see it on its station */
     g_hall_tx = t;
 }
 static void hall_name(char *out, const uint8_t *p) { memcpy(out, p, NAME_LEN); out[NAME_LEN] = 0; }
@@ -2691,6 +2692,13 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
     h.total = h.nmembers;
     if (o + 3 <= n && p[o] == 'N' && p[o + 1] == 'M') { h.total = p[o + 2]; o += 3; }      /* (lobby 2.4) everyone in the hall */
     if (h.total < h.nmembers) h.total = h.nmembers;
+    if (o + 3 <= n && p[o] == 'C' && p[o + 1] == 'H') {      /* (lobby 2.8) every station's fighters */
+        int ns = p[o + 2]; o += 3;
+        for (int i = 0; i < ns && o + 9 <= n; i++, o += 9) {
+            NetHallStation *s = NULL; for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == p[o]) s = &h.stations[j];
+            if (s) { s->ch[0] = g32(p + o + 1); s->ch[1] = g32(p + o + 5); }
+        }
+    }
     if (!g_hall_in && h.status == NET_HALL_IN) return;  /* (a state of the hall this game just left) */
     AcquireSRWLockExclusive(&g_hall_lock);
     old = g_hall;

@@ -246,7 +246,7 @@ enum { NET_HALL_LEAVE = 0, NET_HALL_ENTER = 1, NET_HALL_LOOK = 2 /* (2.1) the op
 typedef struct { uint32_t ip; char name[33]; int state, station; int rank, rating; } NetHallMember;      /* (lobby 2.5) rank: NET_RANK_* (0 none), rating (0 none) */
 #define NET_HALL_MEMBERS 100                    /* (2026-12-05, lobby 2.5) the whole room (HALL_ROSTER) */
 typedef struct { int number, playing; uint32_t p1, p2; int w1, w2; int nq; uint32_t q[6];
-                 int fl[2]; uint8_t qf[6]; int fl_known, left; } NetHallStation;      /* (2.2) nq, q: its line; (2.3) fl: its players' flags (1 ready, 2 its game at the match start), qf: its line's (2 here to watch) */
+                 int fl[2]; uint8_t qf[6]; int fl_known, left; uint32_t ch[2]; } NetHallStation;      /* (2.2) nq, q: its line; (2.3) fl: its players' flags (1 ready, 2 its game at the match start), qf: its line's (2 here to watch); (2.8) ch: its players' fighters (CRC-32 of "ui_chara_<name>", 0 unknown) */
 typedef struct {
     int known;                              /* the lobby answered lately (0: not yet, or an older lobby without halls) */
     int asked;                              /* this game asks to be in a hall */

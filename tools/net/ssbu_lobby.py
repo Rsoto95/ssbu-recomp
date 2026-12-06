@@ -125,6 +125,9 @@ same from the command line: --account-merge, --merge-machines, --season-new, --r
        player's station or line u32 (new for every match) + this player's seat u8 (0 / 1 the station's players, 2 + i
        the i-th in its line, 255 none) + that station u8 + it plays u8 + both its players ready u8 + its line's length u8,
        and "QU" + count u8 + count x (station u8, length u8, length x address u32): every station's line.
+       (2.8, 2026-12-05, owner: "I should see which fighters the others use") op 1 STAY's argument: the CRC-32 of this
+       player's fighter (the low 32 bits of hash40("ui_chara_<name>"); 0 none). HALL_STATE then ends (after "NM") with
+       "CH" + count u8 + count x (station u8, player 1's fighter u32, player 2's fighter u32): every station's fighters.
     45 HALL_LIST    lobby:  n u8 + n x {code[5], members u8, stations playing u8, name length u8, the maker's name
                     (UTF-8, at most 32 bytes)}: the fullest first, at most HALL_LIST_MOST; full halls are left out.
     40 ROOM_LEFT    nex_server.py on this host (from 127.0.0.1 only): arena gid u32, the player's public address u32: the
@@ -190,7 +193,7 @@ except (ImportError, OSError):
     replays_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "2.7"
+LOBBY_VERSION = "2.8"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -355,6 +358,7 @@ class Client:
         self.hall = None          # 1.9: the Hall it is in
         self.hall_to = None       # (the Client it challenged, and when)
         self.hall_ready = False   # 2.1: ready to start its station's match (HALL op 10)
+        self.hall_chara = 0       # 2.8: its fighter in the hall (CRC-32 of "ui_chara_<name>", HALL op 1's argument; 0 none)
         self.hall_back = True     # 2.3: its game is back in the hall after its last match (HALL op 14); the station's next match waits for it
         self.hall_back_at = 0.0
         self.hall_to_at = 0.0
@@ -2490,6 +2494,9 @@ class Lobby(TourneyMixin):
             left = 0 if s_.ready_since is None else max(1, min(254, int(HALL_READY_FOR - (now - s_.ready_since) + 0.999)))
             out += bytes((s_.n,) + tuple(fl(x, s_) if x is not None else 0 for x in pl) + (len(s_.queue),) + tuple((2 if (s_.gid and x.rb_group == s_.gid) else 0) | (0 if x.hall_back else 4) for x in s_.queue) + (left,))
         out += b"NM" + bytes((min(len(h.members), 255),))   # 2.4: the whole count (the list below may hold fewer)
+        out += b"CH" + bytes((len(rows),)) + b"".join(bytes((s_.n,)) + struct.pack(">II", *[(x.hall_chara if x is not None else 0) & 0xffffffff
+                                                                                          for x in (s_.players + [None, None])[:2]])
+                                                       for s_ in rows)      # 2.8: every station's fighters
         # 2.4: the members, the ones that matter to this player first: itself, its rival, its challenges, its station's line,
         # the players at stations, the ones in lines, then the rest in the order they came; as many as fit in one packet
         order, seen = [], set()
@@ -2675,6 +2682,8 @@ class Lobby(TourneyMixin):
         if o is not None and (o is c or o.hall is not h):
             o = None
         changed = False
+        if op == H_STAY and (arg or 0) != c.hall_chara:  # 2.8: its fighter (shown on its station to everyone)
+            c.hall_chara, changed = arg or 0, True
         if op == H_CHALLENGE and o is not None and h.state_of(c) in (HP_FREE, HP_SEATED, HP_QUEUED) and h.state_of(o) in (HP_FREE, HP_SEATED, HP_QUEUED):
             if o.hall_to is c:                      # (each challenged the other: that is a yes)
                 op = H_ACCEPT

@@ -2464,7 +2464,8 @@ static void hall_leave_all(const char *code) {          /* (2026-12-05, owner: "
 }                             /* (2026-12-05, owner) "are you sure you want to leave the Custom Room?" shown */
 /* the fighters one can choose in the hall's screen: internal name (ui_chara_<name>), shown name. Not here: the Mii
  * fighters and Random (how the match's set-up takes them is not known) and the Pokemon Trainer's three alone. The last
- * twelve are add-on fighters: only with that content installed. */
+ * ones are add-on fighters: only with that content installed. (2026-12-05) Pyra and Mythra are two entries, ui_chara_eflame_first
+ * and ui_chara_elight_first: "element" is only the select screen's panel, no fighter of ui_chara_db (the match got Mario). */
 static const struct { const char *id, *name; } k_hall_fighters[] = {
     {"mario", "Mario"}, {"donkey", "Donkey Kong"}, {"link", "Link"}, {"samus", "Samus"}, {"samusd", "Dark Samus"}, {"yoshi", "Yoshi"}, {"kirby", "Kirby"}, {"fox", "Fox"},
     {"pikachu", "Pikachu"}, {"luigi", "Luigi"}, {"ness", "Ness"}, {"captain", "Captain Falcon"}, {"purin", "Jigglypuff"}, {"peach", "Peach"}, {"daisy", "Daisy"}, {"koopa", "Bowser"},
@@ -2476,8 +2477,23 @@ static const struct { const char *id, *name; } k_hall_fighters[] = {
     {"shulk", "Shulk"}, {"koopajr", "Bowser Jr."}, {"duckhunt", "Duck Hunt"}, {"ryu", "Ryu"}, {"ken", "Ken"}, {"cloud", "Cloud"}, {"kamui", "Corrin"}, {"bayonetta", "Bayonetta"},
     {"inkling", "Inkling"}, {"ridley", "Ridley"}, {"simon", "Simon"}, {"richter", "Richter"}, {"krool", "King K. Rool"}, {"shizue", "Isabelle"}, {"gaogaen", "Incineroar"},
     {"packun", "Piranha Plant *"}, {"jack", "Joker *"}, {"brave", "Hero *"}, {"buddy", "Banjo & Kazooie *"}, {"dolly", "Terry *"}, {"master", "Byleth *"}, {"tantan", "Min Min *"},
-    {"pickel", "Steve *"}, {"edge", "Sephiroth *"}, {"element", "Pyra / Mythra *"}, {"demon", "Kazuya *"}, {"trail", "Sora *"}};
+    {"pickel", "Steve *"}, {"edge", "Sephiroth *"}, {"eflame_first", "Pyra *"}, {"elight_first", "Mythra *"}, {"demon", "Kazuya *"}, {"trail", "Sora *"}};
 enum { HALL_FIGHTERS = (int)(sizeof k_hall_fighters / sizeof k_hall_fighters[0]), HALL_PICK_COLS = 12 };
+static const char *hs_fighter_of_crc(uint32_t crc) {   /* (lobby 2.8) a station player's fighter (CRC-32 of "ui_chara_<id>") -> its id, "" unknown */
+    static uint32_t crcs[HALL_FIGHTERS]; static int done;
+    if (!crc) return "";
+    if (!done) {
+        for (int i = 0; i < HALL_FIGHTERS; i++) {
+            char nm[48]; snprintf(nm, sizeof nm, "ui_chara_%s", k_hall_fighters[i].id);
+            uint32_t c = 0xffffffffu; for (const char *q = nm; *q; q++) { c ^= (uint8_t)*q; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1))); }
+            crcs[i] = ~c;
+        }
+        done = 1;
+    }
+    for (int i = 0; i < HALL_FIGHTERS; i++) if (crcs[i] == crc) return k_hall_fighters[i].id;
+    if (crc == 0xe9e44d4cu) return "eflame_first";      /* ("element": an older game's Pyra / Mythra) */
+    return "";
+}
 static int g_hs_pick_open, g_hs_pick_at;                /* the fighter list is shown; the entry under the cursor */
 /* (2026-12-04, owner) the stage, chosen here too: the legal ones only (normal form, hazards off). The two players' picks
  * go to the handshake, which draws one of them (net_session.c hs_stage_rule). */
@@ -3106,7 +3122,7 @@ static void draw_hall_screen(void) {
                 int rdy_ = st && st->fl_known && (st->fl[k] & 1);
                 if (who) hs_slant(dl, a_, b_, ks, ct, cb);
                 else hs_slant(dl, a_, b_, ks, hs_mix(ct, IM_COL32(20, 20, 40, 255), 0.72f), hs_mix(cb, IM_COL32(10, 10, 20, 255), 0.6f));
-                const char *pick_ = who && who == h.me ? net_hall_pick() : "";
+                const char *pick_ = who && who == h.me ? net_hall_pick() : who && st ? hs_fighter_of_crc(st->ch[k]) : "";      /* (lobby 2.8: the others' too) */
                 int pic_ = pick_[0] && hs_slant_image(dl, ART_WIDE, pick_, a_, b_, ks, IM_COL32(255, 255, 255, rdy_ || (st && st->playing) ? 255 : 200));
                 if (who && !pic_) {                      /* no portrait: the player's initial, big, faint (Smash's "?" tile) */
                     char ini[4] = {(char)toupper((unsigned char)net_hall_name(&h, who)[0]), 0};

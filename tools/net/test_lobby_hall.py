@@ -78,6 +78,17 @@ class P(T.Fake):
                 num, f1, f2, ln = b[o], b[o + 1], b[o + 2], b[o + 3]
                 d["st"][num] = ((f1, f2), list(b[o + 4:o + 4 + ln]), b[o + 4 + ln])      # (2.3: + the seconds left to press +)
                 o += 5 + ln
+        d["total"] = None
+        if b[o:o + 2] == b"NM":                     # 2.4: everyone in the hall
+            d["total"], o = b[o + 2], o + 3
+        d["ch"] = {}
+        if b[o:o + 2] == b"CH":                     # 2.8: every station's fighters
+            n, o = b[o + 2], o + 3
+            for _ in range(n):
+                d["ch"][b[o]] = struct.unpack_from(">II", b, o + 1)
+                o += 9
+        if status != L.HS_IN:                       # (out of a hall: the fixed part only)
+            return d
         assert o == len(b), (o, len(b))
         return d
 
