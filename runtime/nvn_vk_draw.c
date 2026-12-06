@@ -3774,6 +3774,7 @@ static int sharpen_present(VkImage src, const VkImageBlit *b, VkImage dst) {
     return 1;
 }
 
+static LONG64 g_tb_osk, g_tb_mf0, g_tb_mf1;      /* (2026-12-05, Suko's stutter) stamps inside the present's blit step: after the keyboard, around menu_frame */
 static void overlay_draw(uint32_t index) {
     osk_draw(index);
     g_tb_osk = tk();
@@ -3844,7 +3845,6 @@ static void present_flush(void) {
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { LONG64 nowt = tk(); if (g_gap_prev && nowt - g_gap_prev > g_gap_max) g_gap_max = nowt - g_gap_prev; g_gap_prev = nowt; g_wd_beat = nowt; }
 }
 void nvn_vk_present_flush_job(void *arg) { (void)arg; if (V.alive) present_flush(); }
-static LONG64 g_tb_osk, g_tb_mf0, g_tb_mf1;      /* (2026-12-05, Suko's stutter) stamps inside the present's blit step: after the keyboard, around menu_frame */
 #include "nvn_vk_menu.c"                          /* U1: the settings menu over the picture (menu.cpp builds it) */
 #include "nvn_vk_flash.c"                         /* session 13: the white-flash detector (fl_pass, fl_capture, fl_shutdown) */
 /* nvn_vk_m4.c m4_barrier, render thread, g_sh_lock NOT held: the held loading screen once more, with the bar at `frac` */
