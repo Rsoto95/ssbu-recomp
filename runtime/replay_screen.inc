@@ -197,21 +197,15 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
     if (rpl_play_active() == 2) {                        /* the replay's bar: its keys */
         if (g_open) return 0;
         if (rpl_play_taken()) {                          /* (2026-12-06) taken over: the pad is the fighter's; + pauses */
-            if (!rpl_play_paused()) { if (down & BIT(B_PLUS)) { rpl_play_pause(1); printf("menu: replay (taken over) paused
-"); fflush(stdout); } g_rs_b_t0 = 0; return 0; }
-            if (down & (BIT(B_A) | BIT(B_PLUS))) { rpl_play_pause(0); printf("menu: replay (taken over) goes on
-"); fflush(stdout); }
-            if ((down & BIT(B_LEFT)) && rpl_play_can_rewind()) { rpl_play_rewind(15 * 60); printf("menu: replay (taken over): back 15 s
-"); fflush(stdout); }
-            if ((down & (BIT(B_ZR) | BIT(B_ZL))) && rpl_play_can_rewind()) { rpl_play_rewind(5 * 60); printf("menu: replay (taken over): back 5 s
-"); fflush(stdout); }
-            if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 800 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)
-"); fflush(stdout); } }
+            if (!rpl_play_paused()) { if (down & BIT(B_PLUS)) { rpl_play_pause(1); printf("menu: replay (taken over) paused\n"); fflush(stdout); } g_rs_b_t0 = 0; return 0; }
+            if (down & (BIT(B_A) | BIT(B_PLUS))) { rpl_play_pause(0); printf("menu: replay (taken over) goes on\n"); fflush(stdout); }
+            if ((down & BIT(B_LEFT)) && rpl_play_can_rewind()) { rpl_play_rewind(15 * 60); printf("menu: replay (taken over): back 15 s\n"); fflush(stdout); }
+            if ((down & (BIT(B_ZR) | BIT(B_ZL))) && rpl_play_can_rewind()) { rpl_play_rewind(5 * 60); printf("menu: replay (taken over): back 5 s\n"); fflush(stdout); }
+            if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 800 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)\n"); fflush(stdout); } }
             else g_rs_b_t0 = 0;
             return 0;
         }
-        if (down & (BIT(B_Y) | BIT(B_X))) { int p_ = (down & BIT(B_Y)) ? 0 : 1; rpl_play_takeover(p_); printf("menu: replay: player %d taken over (%s)
-", p_ + 1, p_ ? "X" : "Y"); fflush(stdout); }
+        if (down & (BIT(B_Y) | BIT(B_X))) { int p_ = (down & BIT(B_Y)) ? 0 : 1; rpl_play_takeover(p_); printf("menu: replay: player %d taken over (%s)\n", p_ + 1, p_ ? "X" : "Y"); fflush(stdout); }
         /* (2026-12-06, owner: "que funcionen con un control de gamecube y pro") every key on the D-pad / A / Z, which every
          * pad has: a GameCube pad has no ZL, its Z is ZR, its L / R count only clicked all the way; the old keys stay too */
         if (down & (BIT(B_A) | BIT(B_PLUS))) { rpl_play_pause(!rpl_play_paused()); printf("menu: replay %s\n", rpl_play_paused() ? "paused" : "goes on"); fflush(stdout); }
