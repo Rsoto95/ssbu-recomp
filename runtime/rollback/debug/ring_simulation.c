@@ -8,7 +8,8 @@ uint64_t guest_function_of(uint64_t rip);
 
 /* ---------------------------------------------------------------- the rollback simulation (SSBU_RB_SIM) */
 static DWORD g_rgp_main; static int g_rgs_prof; extern volatile int g_rgp_seg; static void rgs_samp_start(void);
-int g_rgs_lastlite;                              /* R3 (SSBU_RB_NET_LASTLITE=1): the last re-run pass skips like the others (the real pass after it runs everything) */
+int g_rgs_lastlite;
+int g_rgs_noskip;                               /* (2026-12-06) a replay at x2..x4: its hidden passes run whole (with the skips its shown frames came out black) */                              /* R3 (SSBU_RB_NET_LASTLITE=1): the last re-run pass skips like the others (the real pass after it runs everything) */
 int g_rgs_on = -1, g_rgs_n = 10, g_rgs_k = 7, g_rgs_warm = 30, g_rgs_skip, g_rgs_left, g_rgs_ki;
 long long g_rgs_next, g_rgs_real_since, g_rgs_done, g_rgs_nocap, g_rgs_padmiss, g_rgs_ksum[RG_MAXSLOT];
 static PadRec g_rgs_pad[256]; static long long g_rgs_padf[256]; static int g_rgs_polls_cur; static long long g_rgs_multi;
@@ -126,7 +127,7 @@ int g_rgs_lastrun;
 static void rgs_lite_hook(Ctx *c, void *user) {
     RgsLite *h = user; uint64_t lr = c->x[30];
     int inloop = lr >= g_rgl_lo && lr < g_rgl_hi, kd = g_ra_phase == 2;
-    if (inloop && (g_rgs_lite & h->grp) && g_rgs_on > 0 && g_ra_phase == 2 && (g_rgs_left > 1 || (g_rgs_lastlite && !(g_rgs_lastrun & h->grp)))) { h->sk++; c->x[0] = h->ret; return; }
+    if (inloop && !g_rgs_noskip && (g_rgs_lite & h->grp) && g_rgs_on > 0 && g_ra_phase == 2 && (g_rgs_left > 1 || (g_rgs_lastlite && !(g_rgs_lastrun & h->grp)))) { h->sk++; c->x[0] = h->ret; return; }
     if (!g_rgs_prof || !inloop) { h->orig(c); return; }
     double t = now_ms(); h->orig(c); h->ms[kd] += now_ms() - t; h->n[kd]++;
 }
@@ -439,7 +440,7 @@ static void rgv_after(void) {                               /* right after the c
     rgvo_after();                                           /* VERIFY=3: the pages the ring does not save */
     g_rgv_target = -1;
 }
-int rgs_skip_now(void) { return g_rgs_on > 0 && g_ra_phase == 2 && (g_rgs_left > 1 || g_rgs_lastlite) ? g_rgs_skip : 0; }
+int rgs_skip_now(void) { return !g_rgs_noskip && g_rgs_on > 0 && g_ra_phase == 2 && (g_rgs_left > 1 || g_rgs_lastlite) ? g_rgs_skip : 0; }
 int rgs_poll(void) { g_rgs_polls_cur++; return g_ra_phase == 2; }    /* a re-run pass: the input sequence waits */
 /* SSBU_RB_SIM_PERTURB=<percent> (default 0 = off): in a re-run pass of the simulation, that percentage of the player's pads are changed (one
  * button toggled, the left stick set to a random value) instead of replayed. The forced-rollback simulation replays the SAME pads, so a page

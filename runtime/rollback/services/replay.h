@@ -68,6 +68,8 @@ int rpl_play_paused(void);
 int rpl_play_speed(void);
 int rpl_play_quitting(void);
 void rpl_play_desync(void);
+int rpl_play_desynced(void);                     /* (2026-12-06) 1: the replay playing differs from the fight (its checksums): POSSIBLY CORRUPTED */
+const char *rpl_play_file(void);                 /* (2026-12-06) the file playing (or played last) */
 int rpl_play_info(char names[2][RPL_NAME], long long *frames);
 void rpl_play_rewind(int frames);
 int rpl_play_take_rewind(void);

@@ -149,7 +149,8 @@ void input_mark(const char *what);                      /* nnhid.c: the input se
 /* (hs12) matches in one session: 0 = between matches, 1 = an online match runs (its base state made), 2 = a match that was
  * not agreed (handshake failed / given up) runs locally (Final Destination, one stock): no ring, and rbg_pad walks player 1 off the stage */
 static int g_rbg_in_match, g_rbg_rebase; static double g_rbg_quit_t0;
-static int g_rbg_ff, g_rbg_ff_told, g_rbg_ff_done; static long long g_rbg_ff_frames;      /* (2026-12-04) a spectator catching up: hidden passes */
+static int g_rbg_ff, g_rbg_ff_told, g_rbg_ff_done; static long long g_rbg_ff_frames;
+extern int g_rgs_noskip;                        /* (2026-12-06) ring_simulation.c: a replay's x2..x4 hidden passes skip nothing */      /* (2026-12-04) a spectator catching up: hidden passes */
 static long g_rbg_round_last; static int g_rbg_round_checked;      /* the set-up the last fight came from; this fight checked (rbg_step_body) */
 int rbg_in_online_match(void) { return g_rbg_in_match != 0; }
 /* (2026-11-07) menu.cpp's score over an online fight: this game's player (0 / 1) while an agreed rollback match's fight is on
@@ -488,7 +489,7 @@ static void rbg_step_body(Ctx *c) {
         if (g_rbg_rpl && i % RPL_KEY == 0 && !rbg_capture(i, c)) g_rbg_capfail++;      /* (2026-12-05) a replay at x2..x4 / rewound: its points */
         g_rgs_next = i + 1; g_rbg_ff_frames++;
         if (--g_rgs_left > 0) return;
-        g_ra_phase = 0; g_ra_after_quiet = 1; g_rgs_left = 0; g_rbg_ff = 0;
+        g_ra_phase = 0; g_ra_after_quiet = 1; g_rgs_left = 0; g_rbg_ff = 0; g_rgs_noskip = 0;
     } else if (g_ra_phase == 2) {                       /* a re-run pass ended: its state is needed only from the newest frame with every pad known on */
         long long cf = rbn_confirmed(); int want;
         if (g_rbg_recap_first < 0 && i >= cf) g_rbg_recap_first = i;          /* the first re-run frame a later rollback may load */
@@ -520,7 +521,7 @@ static void rbg_step_body(Ctx *c) {
             int rpl_play_active(void), rpl_play_speed(void); int k = rpl_play_active() == 2 ? rpl_play_speed() - 1 : 0;
             if (k > 0 && i < rbn_confirmed()) {
                 if (k > rbn_confirmed() - i) k = (int)(rbn_confirmed() - i);
-                g_rgs_left = k; g_rgs_next = i + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1;
+                g_rgs_left = k; g_rgs_next = i + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1; g_rgs_noskip = 1;
                 return;
             }
         }
@@ -581,7 +582,7 @@ static void rbg_step_body(Ctx *c) {
     if (g_rbg_rpl_real) {                               /* (2026-12-05) a replay with the ring at x2..x4: k - 1 hidden passes after each shown one */
         int rpl_play_speed(void); int k = rpl_play_speed() - 1; g_rbg_rpl_real = 0;
         if (k > rbn_confirmed() - i) k = (int)(rbn_confirmed() - i);
-        if (k > 0 && g_ra_phase == 0) { g_rgs_left = k; g_rgs_next = i + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1; return; }
+        if (k > 0 && g_ra_phase == 0) { g_rgs_left = k; g_rgs_next = i + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1; g_rgs_noskip = 1; return; }
     }
     if (g_rbg_real % 120 == 0) rbg_fibers_reap();      /* every 2 s of real frames: the kept host fibers nothing can use any more */
     /* the next pass is a real one (frame i + 1): pending wrong guesses first, then the other player, then the tick */

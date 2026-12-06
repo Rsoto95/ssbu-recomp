@@ -251,6 +251,8 @@ int rpl_play_paused(void) { return g_rp_on == 2 && g_rp_paused && !g_rp_quit; }
 int rpl_play_speed(void) { return g_rp_on != 2 ? 1 : g_rp_quit ? 4 : (int)g_rp_speed; }
 int rpl_play_quitting(void) { return g_rp_on == 2 && g_rp_quit; }
 void rpl_play_desync(void) { InterlockedExchange(&g_rp_desync, 1); }
+const char *rpl_play_file(void) { return g_rp_file; }      /* (2026-12-06) the file playing (or played last) */
+int rpl_play_desynced(void) { return g_rp_on == 2 && g_rp_desync; }      /* (2026-12-06) this replay played differently from the fight */
 /* the rewind: menu.cpp asks (frames back, added up), rollback_controller.c takes it at its next safe point */
 void rpl_play_rewind(int frames) { if (g_rp_on == 2 && g_rp_ring && !g_rp_quit && frames > 0) InterlockedExchangeAdd(&g_rp_rewind, frames); }
 int rpl_play_take_rewind(void) { return (int)InterlockedExchange(&g_rp_rewind, 0); }

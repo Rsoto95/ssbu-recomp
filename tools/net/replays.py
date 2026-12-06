@@ -84,6 +84,10 @@ class ReplayStore:
         self.lock = threading.Lock()
         with self._db() as db:
             db.executescript(SCHEMA)
+            # (2026-12-06, owner: "si hay repeticiones que no son 100% veridicas hay que flagearlas como possible corrupted")
+            # a game that played this replay saw its checksums differ from the fight's: shown as POSSIBLY CORRUPTED
+            if "suspect" not in [r[1] for r in db.execute("PRAGMA table_info(replays)")]:
+                db.execute("ALTER TABLE replays ADD COLUMN suspect INTEGER NOT NULL DEFAULT 0")
 
     def _db(self):
         db = sqlite3.connect(self.db_path, timeout=10)
@@ -171,6 +175,11 @@ class ReplayStore:
         with self._db() as db:
             return [dict(r) for r in db.execute(sql, args)]
 
+    def flag(self, rid):
+        """(2026-12-06) a game played replay rid and it did not play as the fight did: True when it is in the store"""
+        with self.lock, self._db() as db:
+            return db.execute("UPDATE replays SET suspect = 1 WHERE id = ?", (int(rid),)).rowcount > 0
+
     def count(self):
         with self._db() as db:
             return db.execute("SELECT COUNT(*) FROM replays").fetchone()[0]
@@ -179,7 +188,8 @@ class ReplayStore:
     def tsv(rows, chara_name=None, stage_name=None):
         """the game's list (list.tsv): one replay a line, tab-separated:
         id, created (unix), frames, winner (-1 none), stocks1, stocks2, name1, name2, fighter 1, fighter 2, stage, chara1 hex,
-        chara2 hex, colour1, colour2"""
+        chara2 hex, colour1, colour2, suspect (1: a game that played it saw it differ from the fight; older games
+        read the first 15 columns only)"""
         out = []
         for r in rows:
             c1, c2 = r["chara1"] & 0xffffffffffffffff, r["chara2"] & 0xffffffffffffffff
@@ -187,5 +197,6 @@ class ReplayStore:
             out.append("\t".join(str(x) for x in (
                 r["id"], int(r["created"]), r["frames"], r["winner"], r["stocks1"], r["stocks2"], r["name1"] or "?", r["name2"] or "?",
                 (chara_name(c1) if chara_name else "") or "?", (chara_name(c2) if chara_name else "") or "?",
-                (stage_name(st) if stage_name else "") or "?", "%016x" % c1, "%016x" % c2, r["colour1"], r["colour2"])))
+                (stage_name(st) if stage_name else "") or "?", "%016x" % c1, "%016x" % c2, r["colour1"], r["colour2"],
+                1 if r.get("suspect") else 0)))
         return "\n".join(out) + ("\n" if out else "")
