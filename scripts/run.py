@@ -1124,7 +1124,11 @@ def replay_agent(rdir, url, stop):
                     except (OSError, EOFError, ValueError):
                         replay_put(os.path.join(rdir, 'get_err.txt'), b'the file came damaged')
             if now >= next_up:                        # (2026-12-06) after the screen's asks: one fight a pass, so a list waits 20 s at most
-                next_up = now + (30 if replay_upload_all(rdir, url, most=1) else 5)
+                out_ = os.path.join(rdir, 'outbox')
+                n0 = len([x for x in os.listdir(out_) if x.endswith('.ssbr')]) if os.path.isdir(out_) else 0
+                left_ = replay_upload_all(rdir, url, most=1)
+                # one went (fewer waiting): the next one at once; none could go: again in 30 s; nothing waiting: look in 5 s
+                next_up = now + (0 if left_ and left_ < n0 else 30 if left_ else 5)
         except Exception as e:                        # (never ends the launcher)
             print('replays: %s' % e)
 
