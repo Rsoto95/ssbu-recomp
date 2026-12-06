@@ -163,7 +163,7 @@ static volatile LONG g_rp_tk_want, g_rp_tk, g_rp_tk_relatch;
 static volatile LONG64 g_rp_tk_at, g_rp_seek;            /* (2026-12-06) the frame it was taken at; a seek: hidden passes up to that frame, then paused */
 static volatile LONG g_rp_back;
 /* (2026-12-06) the frame advantage (rpl_fadv_note, below) */
-static int g_fa_seen, g_fa_act[2], g_fa_st[2], g_fa_count, g_fa_n, g_fa_at[2], g_fa_def, g_fa_kind;
+static int g_fa_seen, g_fa_act[2], g_fa_was[2], g_fa_st[2], g_fa_count, g_fa_n, g_fa_at[2], g_fa_def, g_fa_kind;
 static volatile LONG g_fa_seq; static int g_fa_adv, g_fa_att, g_fa_shown_kind;
 static volatile LONG64 g_rp_cd_until, g_rp_go_until;    /* (2026-12-06) taken over: the 3-2-1 before the fighter is this pad's (GetTickCount64 ms); GO! shown until */
 static volatile LONG g_rp_go;                            /* the countdown is over: the pad held now is the next frame's */                          /* back to the frame it was taken at, asked for */
@@ -351,7 +351,7 @@ int rpl_play_taken(void) { return g_rp_on == 2 ? (int)g_rp_tk : 0; }      /* 0: 
  * each can act again is noted; when both can, the advantage is the difference. Shown only when one of them was on shield
  * (shieldstun) or hit (hitstun, tumble) in that time, from the other's side: "+3 on shield" = the attacker acts 3 frames
  * before the defender. fighter_host.c gives each fighter's state every frame (both: one step). */
-void rpl_fadv_reset(void) { g_fa_seen = g_fa_count = 0; }
+void rpl_fadv_reset(void) { g_fa_seen = g_fa_count = 0; g_fa_was[0] = g_fa_was[1] = 1; }
 void rpl_fadv_note(int entry, int actionable, int status) {
     if (g_rp_on != 2 || entry < 0 || entry > 1) return;
     g_fa_act[entry] = actionable; g_fa_st[entry] = status; g_fa_seen |= 1 << entry;
@@ -359,11 +359,12 @@ void rpl_fadv_note(int entry, int actionable, int status) {
     g_fa_seen = 0;
     int a0 = g_fa_act[0], a1 = g_fa_act[1];
     if (!g_fa_count) {
+        g_fa_was[0] = a0; g_fa_was[1] = a1;
         if (a0 && a1) return;
         g_fa_count = 1; g_fa_n = 0; g_fa_at[0] = a0 ? 0 : -1; g_fa_at[1] = a1 ? 0 : -1; g_fa_def = -1; g_fa_kind = 0;
     } else {
         g_fa_n++;
-        for (int p = 0; p < 2; p++) if (g_fa_at[p] < 0 && g_fa_act[p]) g_fa_at[p] = g_fa_n;
+        for (int p = 0; p < 2; p++) { if (!g_fa_was[p] && g_fa_act[p]) g_fa_at[p] = g_fa_n; g_fa_was[p] = g_fa_act[p]; }      /* (as combo.rs: each time it becomes able to act) */
     }
     for (int p = 0; p < 2; p++) {
         int s = g_fa_st[p];
