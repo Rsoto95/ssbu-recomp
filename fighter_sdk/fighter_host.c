@@ -1260,7 +1260,7 @@ static void fh_hook(Ctx *c, void *user) {
                  * training modpack ya hace eso") a replay: whether this fighter can act now, as the Training Modpack decides it
                  * (src/training/combo.rs is_actionable: airdodge, aerial, shield, roll / spotdodge or getting up from a tech
                  * allowed, or the move cancelable); replay.c counts the frame advantage. The ids: skyline-smash's lua_const.rs. */
-                int rpl_play_active(void); void rpl_fadv_note(int entry, int actionable, int status);
+                int rpl_play_active(void); void rpl_fadv_note(int entry, int actionable, int status, int shield_hit);
                 if (rpl_play_active() == 2) {
                     static int fa_entry[8] = {-2, -2, -2, -2, -2, -2, -2, -2}; static uint64_t fa_boma[8];
                     if (fa_boma[k] != boma) { fa_boma[k] = boma; fa_entry[k] = (int)fd_call(c, FD_N("24WorkModule__get_int_impl") "i", boma, 0x10000000ull /* FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID */, 0, 0, 0, 0, 0, NULL); }
@@ -1268,7 +1268,10 @@ static void fh_hook(Ctx *c, void *user) {
                     int act = 0;
                     for (int t = 0; t < 5 && !act; t++) act = (int)(fd_call(c, FD_N("42WorkModule__is_enable_transition_term_impl") "i", boma, terms[t], 0, 0, 0, 0, 0, NULL) & 1);
                     if (!act) act = (int)(fd_call(c, FD_N("35CancelModule__is_enable_cancel_impl"), boma, 0, 0, 0, 0, 0, 0, NULL) & 1);
-                    rpl_fadv_note(fa_entry[k], act, st);
+                    /* (2026-12-06, owner: "deberian de verse todos los que se tocan el escudo") this fighter's attack touched a shield
+                     * in this frame: AttackModule::is_infliction(COLLISION_KIND_MASK_SHIELD = 4) */
+                    int sh = (int)(fd_call(c, FD_N("32AttackModule__is_infliction_impl") "i", boma, 4, 0, 0, 0, 0, 0, NULL) & 1);
+                    rpl_fadv_note(fa_entry[k], act, st, sh);
                 } }
             uint64_t rb = fh_rng_base(), rh = 0xcbf29ce484222325ull; uint32_t rc = 0, w[45];
             if (rb) { for (int i = 0; i < 45; i++) w[i] = rd32(rb + 4ull * i); for (int i = 0; i < 9; i++) rc += w[i * 5 + 4]; rh = fh_fnv(rh, w, sizeof w); }

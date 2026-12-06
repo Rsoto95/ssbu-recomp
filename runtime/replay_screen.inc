@@ -38,6 +38,7 @@ int rpl_play_start_again(char *err, int n);
 long long rpl_play_seeking(void);
 long long rpl_play_countdown_ms(void);
 int rpl_fadv_get(int *adv, int *attacker, int *kind);
+int rpl_fadv_events(int after, int *seq, int *att, int *adv, int *approx, int max);
 int rpl_play_go_shown(void);
 int rpl_file_summary(const char *path, char names[2][32], uint32_t *frames, uint64_t *created, int *winner, int stocks[2], uint64_t chara[2]);
 long long rbn_cur_frame(void);
@@ -343,6 +344,24 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
             float tx = x0 + W * 0.016f + hs_w(f, s2, v_);
             hs_text(dl, f, s1, ImVec2(tx, y0f + H * 0.042f), IM_COL32(245, 245, 250, fresh ? 255 : 170), l1);
             hs_text(dl, f, s1, ImVec2(tx, y0f + H * 0.07f), IM_COL32(170, 175, 195, fresh ? 255 : 150), l2);
+        } }
+    {   /* (2026-12-06, owner: "deberian de verse todos los que se tocan el escudo ... numeritos un poco transparentes encima de
+         * el escudo de cada quien") every hit on a shield: a small number on the shielding player's side (player 1 left,
+         * player 2 right, over their damage), rising and fading in 1.6 s; the attacker's advantage, as frame data says it */
+        enum { FN = 12 }; static struct { int on, adv, approx, side; ULONGLONG t; } fl[FN]; static int last;
+        int sq[8], at_[8], av[8], ap[8], n = rpl_fadv_events(last, sq, at_, av, ap, 8);
+        ULONGLONG now = GetTickCount64();
+        for (int i = 0; i < n; i++) { last = sq[i]; int s_ = 0; for (int j = 1; j < FN; j++) if (!fl[j].on || fl[j].t < fl[s_].t) s_ = j;
+            fl[s_].on = 1; fl[s_].adv = av[i]; fl[s_].approx = ap[i]; fl[s_].side = 1 - at_[i]; fl[s_].t = now; }
+        for (int j = 0; j < FN; j++) {
+            if (!fl[j].on) continue;
+            float age = (float)(now - fl[j].t) / 1600.0f; if (age >= 1.0f) { fl[j].on = 0; continue; }
+            int stack = 0; for (int q = 0; q < FN; q++) if (q != j && fl[q].on && fl[q].side == fl[j].side && fl[q].t > fl[j].t) stack++;
+            char v_[16]; snprintf(v_, sizeof v_, "%s%+d", fl[j].approx ? ">=" : "", fl[j].adv);
+            float s_ = H * 0.05f, x_ = W * (fl[j].side ? 0.66f : 0.34f) - hs_w(f, s_, v_) * 0.5f + (stack % 2 ? W * 0.03f : 0.0f), y_ = H * (0.74f - 0.06f * age) - stack * H * 0.035f;
+            int a_ = (int)(215.0f * (age < 0.7f ? 1.0f : (1.0f - age) / 0.3f));
+            ImU32 c_ = fl[j].adv > 0 ? IM_COL32(60, 230, 80, a_) : fl[j].adv < 0 ? IM_COL32(255, 70, 60, a_) : IM_COL32(245, 245, 250, a_);
+            hs_text_outline(dl, f, s_, ImVec2(x_, y_), c_, IM_COL32(0, 0, 0, a_ * 3 / 4), v_);
         } }
     int tk = rpl_play_taken();
     {   long long cd = tk ? rpl_play_countdown_ms() : 0;      /* (2026-12-06) the takeover's 3-2-1, then GO! */
