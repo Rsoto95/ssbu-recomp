@@ -361,7 +361,7 @@ static void fa_publish(int att, int adv, int kind, int approx) {
     g_fa_att = att; g_fa_adv = adv; g_fa_shown_kind = kind;
     InterlockedIncrement(&g_fa_seq);
     if (kind == 1) { LONG k = g_fev_n; FaEv *e = &g_fev[k % 16]; e->att = att; e->adv = adv; e->approx = approx; e->seq = (int)k + 1; InterlockedExchange(&g_fev_n, k + 1); }
-    if (g_fa_seq <= 400) { printf("[replay] frame advantage: player %d %s%+d on %s\n", att + 1, approx ? ">=" : "", adv, kind == 1 ? "shield" : "hit"); fflush(stdout); }
+    if (g_fa_seq <= 400) { printf("[replay] frame advantage: player %d %s%+d on %s\n", att + 1, approx == 1 ? ">=" : approx == 2 ? "<=" : "", adv, kind == 1 ? "shield" : "hit"); fflush(stdout); }
 }
 /* the shield hits' counts, one step (both fighters' state of this frame in g_fa_act / g_fa_st / g_fa_sh) */
 static void fa_shield_step(void) {
@@ -370,6 +370,7 @@ static void fa_shield_step(void) {
         int ev = (g_fa_sh[p] && !g_fa_shwas[p]) || (s == 0x1E && g_fa_stwas[d] != 0x1E && !g_fa_sh[p] && !g_fa_shwas[p]);      /* touched a shield / shieldstun began */
         FaHit *t = &g_fsh[p];
         if (ev) {
+            {   static int nlog; if (++nlog <= 200) { printf("[replay] shield touched: player %d on player %d's shield (%s)\n", p + 1, d + 1, g_fa_sh[p] && !g_fa_shwas[p] ? "the attack's hit" : "shieldstun began"); fflush(stdout); } }
             if (t->on && t->a_at >= 0 && t->d_at < 0) fa_publish(p, t->n - t->a_at, 1, 1);      /* the next hit came first: at least this */
             t->on = 1; t->n = 0; t->a_at = t->d_at = -1;  /* (a hit of the same move before the attacker could act: only the last counts) */
             continue;
@@ -378,6 +379,10 @@ static void fa_shield_step(void) {
         t->n++;
         if (t->a_at < 0 && g_fa_act[p]) t->a_at = t->n;
         if (t->d_at < 0 && g_fa_act[d] && s != 0x1E) t->d_at = t->n;
+        if (t->a_at < 0 && ((g_fa_st[p] >= 0x47 && g_fa_st[p] <= 0x4F) || g_fa_st[p] == 0x1E)) {      /* the attacker hit (punished) before it could act */
+            if (t->d_at >= 0) fa_publish(p, t->d_at - t->n, 1, 2);      /* at most this */
+            t->on = 0; continue;
+        }
         if (t->a_at >= 0 && t->d_at >= 0) { fa_publish(p, t->d_at - t->a_at, 1, 0); t->on = 0; }
         else if (t->n > 180) t->on = 0;
     }
