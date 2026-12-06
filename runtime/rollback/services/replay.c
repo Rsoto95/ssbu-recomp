@@ -368,7 +368,7 @@ static void fa_publish(int att, int adv, int kind, int approx) {
 static void fa_shield_step(void) {
     for (int p = 0; p < 2; p++) {                        /* p: the attacker; 1 - p: on shield */
         int d = 1 - p, s = g_fa_st[d];
-        int ev = (g_fa_sh[p] && !g_fa_shwas[p]) || (s == 0x1E && g_fa_stwas[d] != 0x1E && !g_fa_sh[p] && !g_fa_shwas[p]);      /* touched a shield / shieldstun began */
+        int ev = (g_fa_sh[p] && !g_fa_shwas[p]) || (s == 0x1E && g_fa_stwas[d] != 0x1E && !g_fa_sh[p] && !g_fa_shwas[p] && !(g_fsh[p].on && g_fsh[p].n <= 4));      /* touched a shield / shieldstun began */
         FaHit *t = &g_fsh[p];
         if (ev) {
             {   static int nlog; if (++nlog <= 200) { printf("[replay] shield touched: player %d on player %d's shield (%s)\n", p + 1, d + 1, g_fa_sh[p] && !g_fa_shwas[p] ? "the attack's hit" : "shieldstun began"); fflush(stdout); } }
@@ -381,7 +381,7 @@ static void fa_shield_step(void) {
         if (!t->on) continue;
         t->n++;
         if (t->a_at < 0 && g_fa_act[p]) t->a_at = t->n;
-        if (t->d_at < 0 && s != 0x1E && (g_fa_act[d] || (g_fa_stwas[d] == 0x1E && s < 0x41))) t->d_at = t->n;      /* (out of shieldstun straight into an option: a roll, a jump, an attack, a grab: it could act) */
+        if (t->d_at < 0 && s != 0x1E && (g_fa_act[d] || (g_fa_stwas[d] == 0x1E && !(s >= 0x47 && s <= 0x4F) && !(s >= 0x41 && s <= 0x46) && !(s >= 0x5C && s <= 0x61)))) t->d_at = t->n;      /* (out of shieldstun straight into an option: a roll, a jump, an attack, a grab: it could act) */
         {   int sa = g_fa_st[p], sd = s;
             int a_out = (sa >= 0x47 && sa <= 0x4F) || sa == 0x1E || (sa >= 0x41 && sa <= 0x46);      /* the attacker hit, on shield, grabbed */
             int d_out = (sd >= 0x47 && sd <= 0x4F) || (sd >= 0x41 && sd <= 0x46) || (sd >= 0x5C && sd <= 0x61);      /* the one on shield hit, grabbed, its shield broken */
