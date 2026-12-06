@@ -196,6 +196,11 @@ typedef struct {
     /* (2026-12-05) */
     long long start_at;                            /* the tournament starts by itself then (epoch s, UTC; 0: the organizer starts it) */
     int ns_secs, ns_me;                            /* the set waits for a player to show up: seconds left (-1: no clock); ns_me 1: this player is the one awaited */
+    /* (2026-12-05, lobby 2.7) a set watched from the bracket ("wt"; w_tid 0: none): its game's group, go (both its players
+     * ready: the game starts now), the game's number, on (that game is being played), this game's seat among the watchers
+     * (2.., 255: not waited for), "A vs B"; this player's own set: its watchers' group and how many to wait for ("sp") */
+    int w_tid, w_set, w_go, w_game, w_on, w_seat; uint32_t w_gid; char w_names[80];
+    uint32_t sp_gid; int sp_n;
 } NetTourney;
 void net_tourney_get(NetTourney *out);           /* never blocks; while the Tournament screen asks, the lobby is asked every second. (big: keep it static) */
 void net_tourney_peek(NetTourney *out);          /* the same, without asking the lobby more often */
@@ -221,6 +226,10 @@ int net_tourney_match(char *stage, int n, int *stocks);  /* the set's stage (int
 int net_tourney_start(void);                     /* (2026-12-05, the Tournament screen) both ready: the fight from the main menu now (1: asked for) */
 int net_tourney_in_match(void);                  /* a tournament game started here is on */
 long long net_tourney_over_ms(void);             /* ms since the last tournament game here ended (-1: none) */
+void net_tourney_watch(int tid, int set);        /* (lobby 2.7) watch that set of that tournament from its next game on (set -1: stop) */
+int net_tourney_watch_start(void);               /* (the Tournament screen) the watched set's game starts: the fight from the main menu, to watch it (1: asked for) */
+int net_tourney_watch_pending(uint32_t *gid, int *seat);  /* (net_session.c) this game's fight is a watched set's game: its group, this game's seat */
+int net_tourney_spec(uint32_t *gid, int *n);     /* (net_session.c) this player's set: its watchers' group, how many to wait for (0: no set) */
 
 /* (2026-11-21, lobby 1.9) A HALL: a room where several pairs play rollback matches at the same time (Smash versus). It
  * has a code of 5 characters and stations of two players, who play each other until one stands up. A player sits at a

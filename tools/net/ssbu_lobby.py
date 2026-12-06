@@ -51,7 +51,10 @@ that seq): 1 sign up, 2 withdraw, 3 create (name[32], bo, bo of the top 8, bo of
 4 start, 5 cancel, 6 seeding mode (u8: 0 rating, 1 random, 2 manual), 7 move a seed (from u8, to u8), 8 disqualify
 (entrant u8), 9 a set's result (set u16, winner i8: 0 / 1 side, -1 clear), 10 a stage step (set u16, length u8, stage
 name), 11 ready at the set-up (fighter u64, confirm u8), 12 not ready, 13 check in, 14 open the check-in (organizer).
-Ops 10-12 always act on the player's own set (the tournament id is not read). TOURNEY_STATE (30): acknowledged seq u16 + text
+Ops 10-12 always act on the player's own set (the tournament id is not read).
+(2.7) 20 watch a set (set u16; 0xFFFF stops): any game of the build, no account needed. The watcher's TOURNEY_STATE then has
+"wt <tournament> <set> <group key hex> <go 0/1> <game> <on 0/1> <seat> <A> vs <B>" while the set is played; the set's players get
+"sp <group key hex> <watchers>": player 1 waits a few seconds for the watchers' HELLO in that RB_GROUP before it proposes. TOURNEY_STATE (30): acknowledged seq u16 + text
 lines (the player's own view: the list, its set, the stage procedure; see t_state). TOURNEY_DOC (31): tournament id u32 +
 version u32 + chunk index u8 + chunks u8 + a piece of the bracket's text (t_doc), sent when the game's version is older.
 A tournament player who searches a rollback match (MATCH op 2) is paired only with the opponent of its set, once both are
@@ -150,6 +153,7 @@ import select
 import socket
 import sqlite3
 import struct
+import zlib
 import sys
 import threading
 import time
@@ -180,7 +184,7 @@ except (ImportError, OSError):
     live_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "2.6"
+LOBBY_VERSION = "2.7"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -229,7 +233,9 @@ ARENA_TURN_FOR, ARENA_PLAY_FOR, ARENA_WATCH_FOR, ARENA_LIST = 120.0, 900.0, 3.0,
 TOURNEY, TOURNEY_STATE, TOURNEY_DOC = 29, 30, 31   # 1.7 tournaments (tournament.py; 26 is the games' own RB_DIRECT, net_relay.c)
 (T_LOOK, T_SIGNUP, T_WITHDRAW, T_CREATE, T_START, T_CANCEL, T_SEEDMODE, T_MOVE, T_DQ, T_RESULT, T_STAGE, T_READY,
  T_UNREADY, T_CHECKIN, T_OPEN_CHECKIN, T_LADDER_JOIN, T_LADDER_LEAVE,
- T_DECIDE, T_PROBLEM, T_HOLD) = range(20)       # 2.6 (2026-12-05): the organizer decides a game (sid u16, side i8: -1 again) / holds a set (sid u16); a player reports a problem (reason u8)
+ T_DECIDE, T_PROBLEM, T_HOLD, T_WATCH) = range(21)       # 2.6 (2026-12-05): the organizer decides a game (sid u16, side i8: -1 again) / holds a set (sid u16); a player reports a problem (reason u8)
+# 2.7 (2026-12-05, owner: "pick a set in the bracket and watch it, as in the Ranked rooms"): T_WATCH (set u16; 0xFFFF stops)
+# any player of the tournament's build watches that set from its next game on (see t_watch_set)
 T_PLAY_FOR = 9 * 60.0            # 2.6: s a game is "playing" with no result from either game (7:00 + 2 min): it is played again
 # (2026-11-03) the ladder queue: a player waits for an opponent; two waiting players of the same build are paired (the
 # closest ratings first) into a ladder match, a one-set tournament (tournament.py kind "ladder") played exactly as a
@@ -242,6 +248,7 @@ LADDER_DC_SILENT = 5.0          #   the player whose game lost the lobby too (go
 LADDER_GONE_FOR = float(os.environ.get("SSBU_LADDER_GONE_FOR", "180"))   # s: a ladder player's game gone this long: the other wins the set (both gone: no set, no rating)
 T_PLAYER_OPS = (T_STAGE, T_READY, T_UNREADY, T_PROBLEM)        # (they act on the player's own set, whatever tournament it looks at)
 T_CHUNK, T_LIST, T_REPORT_WAIT, T_ERR_FOR = 1000, 8, 60.0, 8.0
+T_WATCH_SEATS = 6                 # 2.7: watchers of a set player 1 waits for (seats 2..7 of the fight's group); more are fed, not waited for
 LD_UNRANKED, LD_RANKED, LD_UNKNOWN = 0, 1, 2
 LD_COPIED = 3       # (2026-11-09) the identity belongs to another PC (a copied game folder): the game makes a new one and joins again
 OUT_WAIT, OUT_OK, OUT_DRAW, OUT_DISPUTED, OUT_UNRANKED = range(5)
@@ -350,6 +357,8 @@ class Client:
         self.t_err_at = 0.0
         self.t_focus = 0
         self.t_have = 0
+        self.t_watch = None       # 2.7: (tournament id, set id) this game watches (T_WATCH), since when
+        self.t_watch_at = 0.0
 
 
 class Station:
@@ -755,6 +764,8 @@ class TourneyMixin:
     def t_do(self, c, op, tid, args, now):
         if self.tourneys is None:
             return "this lobby has no tournaments (it needs the ladder: --ladder-db)"
+        if op == T_WATCH:                             # 2.7: anyone of the build may watch (no account needed)
+            return self.t_watch_set(c, tid, args, now)
         pid = self.t_pid(c)
         if pid is None:
             return "you need an account on this lobby first (F1 > Online > Your account)"
@@ -848,12 +859,83 @@ class TourneyMixin:
             return "unknown request"
         return self.t_changed(t, now)
 
+    # ---- 2.7 (2026-12-05) watching a tournament set, the Ranked Room line's way (the spectators fed by the fighters through
+    # the group RB_GROUP of the game's key). A watcher's game goes to the fight when the set's next game starts ("wt" go: both
+    # players ready); the set's player 1 waits a few seconds for the watchers' HELLO ("sp": the key and how many watch), never
+    # longer (a tournament is not held for a spectator). A game already on is not joined (late watching desynced: off).
+    def t_watch_gid(self, t, sid):
+        """the group key of set sid's current game (a new one for each game)"""
+        game = (t.procs.get(str(sid)) or {}).get("game", 1)
+        return (zlib.crc32(b"tw:%d:%d:%d:%d" % (t.id, sid, game, t.salt & 0xffffffff)) | 0x80000000) & 0xffffffff
+
+    def t_watchers(self, t, sid):
+        """the games watching set sid, the first to come first (its seat in the fight: 2 + its place, up to T_WATCH_SEATS)"""
+        return sorted((x for x in self.by_at.values() if x.t_watch == (t.id, sid)), key=lambda x: x.t_watch_at)
+
+    def t_watch_set(self, c, tid, args, now):
+        sid = struct.unpack_from(">H", args, 0)[0]
+        old = c.t_watch
+        if sid == 0xFFFF:
+            c.t_watch = None
+            if old is not None:
+                self.say("tournament %d: %s stops watching set %d" % (old[0], c.name, old[1]))
+                self.t_tell_set(old, now)
+            return None
+        t = self.tourneys.get(tid)
+        if t is None or t.rules.get("part") != [c.part[0].decode("ascii", "replace"), c.part[1]]:
+            return "no such tournament (or it is for another version of the game)"
+        if t.state != "running" or not 0 <= sid < len(t.sets) or t.view[sid]["state"] not in ("ready", "playing"):
+            return "that set is not being played now"
+        a = self.t_active(c)
+        if a is not None:
+            return "you have a set to play: watch others after it" if not (a[0] is t and a[2] == sid) else "you play that set"
+        if old != (t.id, sid):
+            c.t_watch_at = now
+        c.t_watch = (t.id, sid)
+        if old is not None and old != c.t_watch:
+            self.t_tell_set(old, now)
+        self.say("tournament %d: %s watches set %d" % (t.id, c.name, sid))
+        self.t_tell_set(c.t_watch, now)
+        return None
+
+    def t_tell_set(self, w, now):
+        """the two players of set w (tournament id, set id) and its watchers get their state again (the watchers changed)"""
+        t = self.tourneys.get(w[0]) if self.tourneys is not None else None
+        if t is None or not 0 <= w[1] < len(t.sets):
+            return
+        for e in t.view[w[1]]["p"]:
+            x = self.t_client(t, e) if e not in (None, tournament_mod.BYE) else None
+            if x is not None:
+                self.t_send(x, now)
+        for x in self.t_watchers(t, w[1]):
+            self.t_send(x, now)
+
+    def t_watch_line(self, c):
+        """"wt <tournament> <set> <key hex> <go 0/1> <game> <on 0/1> <seat> <A> vs <B>" while c watches a set being played
+        (seat: 2.. its place among the watchers, 255 past T_WATCH_SEATS: fed, but not waited for); the watch ends by itself
+        with the set (or when c gets a set of its own to play)"""
+        w = c.t_watch
+        if w is None:
+            return None
+        t = self.tourneys.get(w[0]) if self.tourneys is not None else None
+        sid = w[1]
+        if t is None or t.state != "running" or not 0 <= sid < len(t.sets) or t.view[sid]["state"] not in ("ready", "playing") \
+                or self.t_active(c) is not None:
+            c.t_watch = None
+            return None
+        p = t.procs.get(str(sid)) or {}
+        names = [t.entrants[x]["name"] if x not in (None, tournament_mod.BYE) else "?" for x in t.view[sid]["p"]]
+        place = self.t_watchers(t, sid).index(c)
+        return "wt %d %d %08x %d %d %d %d %s vs %s" % (t.id, sid, self.t_watch_gid(t, sid), 1 if t.go(sid) else 0, p.get("game", 1),
+                                                       1 if p.get("phase") == "playing" else 0, 2 + place if place < T_WATCH_SEATS else 255,
+                                                       names[0], names[1])
+
     def t_changed(self, t, now):
         """save t, and send the new state to its players (and to whoever looks at it)"""
         self.t_rate(t)
         self.tourneys.save(t)
         for x in list(self.by_at.values()):
-            if x.t_focus == t.id or (x.ladder_id is not None and t.find(x.ladder_id.hex()) >= 0):
+            if x.t_focus == t.id or (x.ladder_id is not None and t.find(x.ladder_id.hex()) >= 0) or (x.t_watch is not None and x.t_watch[0] == t.id):
                 self.t_send(x, now)
         return None
 
@@ -896,6 +978,10 @@ class TourneyMixin:
         out = ["acct %d %d" % (1 if pid else 0, 1 if (pid and self.is_tadmin(c.ladder_id)) else 0)]
         if self.tourneys is None:
             out.append("off")
+        else:
+            wl = self.t_watch_line(c)               # 2.7: the set this game watches
+            if wl is not None:
+                out.append(wl)
         if c.t_err and time.monotonic() - c.t_err_at < T_ERR_FOR:     # (an error is shown a few seconds, then it is gone)
             out.append("err %s" % c.t_err)
         ts = [t for t in self.t_list(c.part) if not t.is_ladder()]
@@ -1007,6 +1093,7 @@ class TourneyMixin:
         ns = t.noshow_left(sid)                          # (2026-12-05) "ns <s left> <0: the other one is missing, 1: this player is>"
         if ns is not None:
             lines.append("ns %d %d" % (ns[0], 0 if ns[1] == side else 1))
+        lines.append("sp %08x %d" % (self.t_watch_gid(t, sid), min(len(self.t_watchers(t, sid)), T_WATCH_SEATS)))     # 2.7: its watchers' group, how many to wait for
         return lines
 
     def t_send(self, c, now):
@@ -1564,6 +1651,9 @@ class Lobby(TourneyMixin):
                 self.rate_told(seed, out)
         self.by_at.pop(c.at, None)
         self.by_ip.pop(c.ip, None)
+        if c.t_watch is not None:                   # 2.7: the set's fighters wait for one watcher less
+            w, c.t_watch = c.t_watch, None
+            self.t_tell_set(w, time.monotonic())
         self.say("%s (%s) left: %s" % (c.name, vip_text(c.ip), why))
 
     # ---- direct paths: each member of a room learns the others' addresses and a pair secret
