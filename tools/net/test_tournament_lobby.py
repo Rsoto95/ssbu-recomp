@@ -191,8 +191,9 @@ class TournamentLobbyTest(unittest.TestCase):
                     g.result(seed, h.ip, 1, (stocks[1], stocks[0]))
                     time.sleep(0.2)
                     _, v = h.view(tid)
-                    self.assertIn("in review by the organizer", v["err"][0])      # (2.6: the organizer decides)
-                    self.assertEqual(v["phase"][0], "review")
+                    self.assertIn("the game was cut (the two games disagree)", v["err"][0])      # (2.9: the players choose, or the staff decides)
+                    self.assertEqual(v["phase"][0], "cut")
+                    self.assertEqual(v["cut"][1:6], ["0", "-1", "-1", "0", "0"])
                     self.assertEqual(v["score"][:2], ["0", "0"])
                     _, ov = org.view(tid)
                     self.assertTrue(any(x[1] == sid for x in ov.get("rv_all", [])) or "rv" in ov, ov)
@@ -276,15 +277,18 @@ class TournamentLobbyTest(unittest.TestCase):
              + struct.pack(">QQBBHHII", 0x11, 0x22, 2, 1, 50, 120, 3000, 0))     # (flags 2: a disconnection)
         time.sleep(2.5)
         _, v = a.view(tid)
-        self.assertIn("lost the connection", v["err"][0])
+        self.assertIn("the game was cut", v["err"][0])               # (2.9: a cut game, caused by b)
         self.assertEqual(v.get("dcw", [None])[0], "1", (v, "".join(self.lines[-12:])))               # (the other one's clock)
-        self.assertEqual(v["phase"][0], "chars")
+        self.assertEqual(v["phase"][0], "cut")
+        self.assertEqual(v["cut"][1:4], ["2"] + (["2", "1"] if side_a == 0 else ["1", "2"]))     # (caused by the other one; a's report: slot 1 has 2, slot 2 has 1)
         self.assertEqual(v["score"][:2], ["0", "0"])
         b.ping()                                                     # (b is back)
         time.sleep(1.5)
         _, v = a.view(tid)
         self.assertNotIn("dcw", v)
-        self.assertTrue(any("back" in l for l in self.lines) or True)
+        a.view(tid, L.T_CUT, bytes((1,)))                            # (both: Play again)
+        _, v = b.view(tid, L.T_CUT, bytes((1,)))
+        self.assertEqual(v["phase"][0], "chars", "".join(self.lines[-8:]))
 
     def test_game_closed_mid_fight(self):
         """(2.6) a player's game closes mid-fight and sends nothing more (no result from anyone): the other one gets
@@ -300,9 +304,110 @@ class TournamentLobbyTest(unittest.TestCase):
             time.sleep(1.0)
             a.ping()
         _, v = a.view(tid)
-        self.assertIn("lost the connection", v["err"][0], "".join(self.lines[-12:]))
+        self.assertIn("the game was cut", v["err"][0], "".join(self.lines[-12:]))
         self.assertIn("dcw", v)
         self.assertEqual(v["score"][:2], ["0", "0"])
+
+    # ---- 2.9 (2026-12-06, owner): cut games, mods, the watchers' wait
+    def two_players(self, org_name, a_name, b_name, title):
+        """a tournament made by org (not playing it) for a and b, started"""
+        org, a, b = self.fake(org_name), self.fake(a_name), self.fake(b_name)
+        _, v = org.view(0, L.T_CREATE, title.ljust(32, b"\0") + bytes((3, 3, 3, 2, 3)))
+        tid = int(v["t"][0][0])
+        a.view(tid, L.T_SIGNUP)
+        b.view(tid, L.T_SIGNUP)
+        org.view(tid, L.T_START)
+        return org, a, b, tid
+
+    def to_ready(self, a, b, tid):
+        """both players through the stage strikes and the fighters (ready; the game may still wait)"""
+        for _ in range(60):
+            acted = False
+            for f in (a, b):
+                _, v = f.view(tid)
+                if "phase" not in v:
+                    continue
+                phase, turn = v["phase"][0], v["phase"][1]
+                if phase in ("strike", "ban", "pick") and turn == "1":
+                    free = [s for s in v["pool"] if s not in v.get("struck", [])]
+                    f.view(tid, L.T_STAGE, struct.pack(">HB", int(v["me"][1]), len(free[0])) + free[0].encode())
+                    acted = True
+                elif phase in ("chars", "go") and v["ready"][0] == "0":
+                    f.view(tid, L.T_READY, struct.pack(">QB", 0xc100000000000001, 1))
+                    acted = True
+            if not acted:
+                return
+
+    def cut_by_disagreement(self, a, b, tid):
+        h, g = self.to_playing(a, b, tid, 51)
+        h.result(0x6001, g.ip, 0, (2, 0))
+        g.result(0x6001, h.ip, 1, (0, 2))                            # (each says it won: the two games disagree)
+        time.sleep(0.3)
+        _, v = a.view(tid)
+        self.assertEqual(v["phase"][0], "cut", "".join(self.lines[-8:]))
+        return v
+
+    def test_mod_decides_a_dispute(self):
+        org, a, b, tid = self.two_players("Rober", "napky", "Fredy", b"MODS")
+        mod = self.fake("Luis")
+        _, v = a.view(tid, L.T_MOD, bytes((1,)) + b"Luis".ljust(32, b"\0"))
+        self.assertIn("only the organizer", v["err"][0])
+        _, v = org.view(tid, L.T_MOD, bytes((1,)) + b"Luis".ljust(32, b"\0"))
+        self.assertNotIn("err", v)
+        self.cut_by_disagreement(a, b, tid)
+        _, v = a.view(tid, L.T_CUT, bytes((2,)))                     # (napky disputes)
+        self.assertEqual(v["phase"][0], "review", "".join(self.lines[-8:]))        # (the organizer is online: it waits)
+        _, mv = mod.view(tid)
+        self.assertIn("rv", mv)
+        sid = int(v["me"][1])
+        mod.view(tid, L.T_DECIDE, struct.pack(">Hb", sid, 1 - int(v["me"][3])))     # (the mod gives it to Fredy)
+        _, v = a.view(tid)
+        self.assertEqual(v["score"][:2], ["0", "1"], "".join(self.lines[-8:]))
+        self.assertTrue(any("the mod Luis" in l for l in self.lines))
+
+    def test_dispute_with_nobody_to_decide_it(self):
+        org, a, b, tid = self.two_players("Rober", "napky", "Fredy", b"NOBODY")
+        org.s.close()                                                # (the organizer's game is gone: silent, then dropped)
+        h, g = self.to_playing(a, b, tid, 52)
+        side_a = 0 if h is a else 1                                  # (the host is player 1 and side 0)
+        st = (2, 1) if side_a == 0 else (1, 2)                       # (by slot: napky 2 stocks, Fredy 1)
+        a.tx(L.RESULT, struct.pack(">QQIBBBBI", a.cookie, 0x6002, b.ip, side_a, 1, 3, 2 | 4, 7)
+             + struct.pack(">QQBBHHII", 0x11, 0x22, st[0], st[1], 50, 120, 3000, 0))      # (flags 2: napky's game says Fredy's went silent)
+        b.result(0x6002, a.ip, 1 - side_a, st)
+        deadline = time.time() + 40
+        while time.time() < deadline and not any("left: silent" in l and "Rober" in l for l in self.lines):
+            time.sleep(1.0)
+            a.ping()
+            b.ping()
+        _, v = a.view(tid)
+        self.assertEqual(v["phase"][0], "cut", (v, "".join(self.lines[-8:])))
+        self.assertEqual(v["cut"][1:4], ["2", "2", "1"])            # (caused by Fredy, the other one; stocks 2 - 1)
+        b.view(tid, L.T_CUT, bytes((2,)))                            # (Fredy disputes; nobody can decide: the rule at once)
+        time.sleep(0.3)
+        _, v = a.view(tid)
+        self.assertEqual(v["score"][:2], ["1", "0"], "".join(self.lines[-8:]))     # (Fredy caused it while behind: napky's game)
+        self.assertTrue(any("no organizer or mod is online" in l for l in self.lines))
+
+    def test_watchers_wait(self):
+        org, a, b, tid = self.two_players("Rober", "napky", "Fredy", b"WATCH")
+        w = self.fake("Luis")
+        _, va = a.view(tid)
+        sid = int(va["me"][1])
+        _, wv = w.view(tid, L.T_WATCH, struct.pack(">HB", sid, 0))   # (watching, its game not on the main menu yet)
+        self.assertNotIn("err", wv)
+        self.to_ready(a, b, tid)
+        _, va = a.view(tid)
+        self.assertEqual(va["go"], ["0"], va)                        # (the players wait for the watcher)
+        self.assertEqual(va["spw"][0], "1")
+        self.assertGreater(int(va["spw"][1]), 50)
+        _, wv = w.view(tid)
+        self.assertEqual(wv["wt"][3], "0")
+        w.view(tid, L.T_WATCH, struct.pack(">HB", sid, 1))           # (its game is ready to watch)
+        _, va = a.view(tid)
+        self.assertEqual(va["go"], ["1"], va)
+        self.assertNotIn("spw", va)
+        _, wv = w.view(tid)
+        self.assertEqual(wv["wt"][3], "1")
 
     def post(self, path, args, tok=""):
         req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.sport, path), data=json.dumps(args).encode(), method="POST",
