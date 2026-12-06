@@ -1980,11 +1980,11 @@ void rbn_replay_seek(long long from, long long target) {
  * no longer compared (the fight is not the recorded one any more). */
 void rbn_replay_takeover(int p, long long i) {
     if (!g_spec || rpl_play_active() != 2 || p < 0 || p > 1 || g_tk >= 0) return;
-    RbPad f1[2]; memset(f1, 0, sizeof f1); rpl_play_pads(i + 1, f1);
+    RbPad f0[2], f1[2]; memset(f0, 0, sizeof f0); memset(f1, 0, sizeof f1); rpl_play_pads(i, f0); rpl_play_pads(i + 1, f1);
     g_tk = p; g_tk_from = i + 2; g_tk_put = i + 1; g_tk_latch = 1; memset(&g_tk_live, 0, sizeof g_tk_live);
     memset(g_tk_histf, 0, sizeof g_tk_histf);
     rb_input_remote_rewind(p, (int)(i + 2));
-    rb_input_remote_put(p, (int)(i + 1), f1[p]);
+    rb_input_remote_put(p, (int)i, f0[p]); rb_input_remote_put(p, (int)(i + 1), f1[p]);      /* (frame i: final only after this safe point) */
     g_rpl_ckfed = 1 << 30; memset(g_spec_ck_f, 0, sizeof g_spec_ck_f);
     rpl_play_set_taken(p);
     printf("[rbnet] replay: TAKEN OVER at frame %lld: player %d is this PC's pad from frame %lld (the other fighter: the file's pads; checksums no longer compared)\n", i, p + 1, i + 2); fflush(stdout);
