@@ -570,7 +570,7 @@ static void rbg_step_body(Ctx *c) {
         if (!stalled) { stalled = 1; ts = now_ms(); g_rbg_stalls++; r1_ring_let_go(); InterlockedExchange(&g_rbg_owe, 0); }      /* (waiting for the other player: no tick waits for a pass that is not running) */
         if (rbn_spectating() && rbn_spec_wait(now_ms() - ts)) {     /* (2026-11-02) a spectator: a notice after 1 s; after 30 s this view is given up */
             g_rbg_stall_ms += now_ms() - ts; stalled = 0;
-            LOG("r1: RB NET: spectator: the fighters' pads stopped coming for 30 s at frame %lld: this view is given up (player 1 walks off)\n", i);
+            LOG("r1: RB NET: spectator: no pads from the fighters at frame %lld: this view is given up (player 1 walks off)\n", i);
             g_rbg_in_match = 2; g_rbg_quit_t0 = now_ms();
             break;
         }
@@ -706,7 +706,7 @@ void rbg_step(Ctx *c) {
  * (owner 2026-10-29: 10 were still used up before the cards closed: 100 presses and 3 minutes.) */
 #define RBG_AFTER_MS 180000.0
 #define RBG_AFTER_PRESSES 100
-static double g_rbg_after_t0; static int g_rbg_after_n, g_rbg_after_hold, g_rbg_after_down, g_rbg_after_polls;
+static double g_rbg_after_t0; static int g_rbg_after_n, g_rbg_after_hold, g_rbg_after_down, g_rbg_after_polls, g_rbg_after_left;
 static void rbg_after_begin(void) {
     const char *e = getenv("SSBU_RB_NET_AFTER");
     if (e && e[0] == '0') return;
@@ -735,14 +735,14 @@ static int rbg_after(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) { 
      * controller - adapter port 4 - went back to port 4, which nobody read here, and neither card closed. Its A is now read
      * directly (nnhid_local_a_elsewhere) and pressed on port 1 too: one A closes both cards. 9345a93 kept the pads merged
      * instead, into the next arena match's set-up, which then gave him his GameCube controls instead of his Pro ones.) */
-    if (rbn_local_player() < 0) return 0;               /* (a spectator: nobody's card is this PC's) */
+    if (rbn_local_player() < 0 && !g_rbg_after_left) return 0;      /* (a spectator: nobody's card is this PC's) */
     if (id == 0) {
         int nnhid_local_a_elsewhere(void);
         if (nnhid_local_a_elsewhere()) *b |= 1;         /* (A of this PC's other pads, on port 1) */
         int down = (*b & 1) != 0;                       /* A (nnhid.c BTN_A) */
         if (down && !g_rbg_after_down && g_rbg_after_n < RBG_AFTER_PRESSES) {
             g_rbg_after_n++; g_rbg_after_hold = 6;
-            LOG("r1: RB NET: results screen: A %d of this PC (player %d) at %.1f s after the match: given to port 2 too\n", g_rbg_after_n, rbn_local_player() + 1,
+            LOG("r1: RB NET: results screen: A %d of this PC (player %d) at %.1f s after the match: given to port 2 too\n", g_rbg_after_n, rbn_local_player() < 0 ? 1 : rbn_local_player() + 1,
                 (now_ms() - g_rbg_after_t0) / 1000.0);
         }
         g_rbg_after_down = down;
@@ -846,16 +846,31 @@ void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
          * player is told on screen for the whole time that this game is leaving the match by itself, and after 60 s the pad is
          * HIS again (the notice says how to quit: + then L + R + A) instead of being driven for ever. SSBU_RB_NET_LEAVE_MS: the
          * 60 s (test). */
-        {   static double next_note, seen_t0; static int given_back; static double leave_ms = -1; extern void menu_notice(const char *text); const char *rbn_hs_why(void);
-            if (leave_ms < 0) { const char *e = getenv("SSBU_RB_NET_LEAVE_MS"); leave_ms = e && atof(e) > 0 ? atof(e) : 60000.0; }
-            if (seen_t0 != g_rbg_quit_t0) { seen_t0 = g_rbg_quit_t0; next_note = 0; given_back = 0; }
+        /* (2026-12-05, owner: "cuando una pelea se va a la cpu que no lo podes mover se deberia de cerrar desde el menu de
+         * pausa: a veces los jugadores se traban entre ellos y no se matan") the walk-off can fail (the fighters stuck on each
+         * other) and the pause / L + R + A given by this game does not reach the pause screen: the player's own + now gives
+         * the controls back at once (that + pauses the game: then L + R + A ends the match), and they come back by themselves
+         * after 25 s instead of 60. */
+        {   static double next_note, seen_t0; static int given_back, plus_was; static double leave_ms = -1; extern void menu_notice(const char *text); const char *rbn_hs_why(void);
+            if (leave_ms < 0) { const char *e = getenv("SSBU_RB_NET_LEAVE_MS"); leave_ms = e && atof(e) > 0 ? atof(e) : 25000.0; }
+            if (seen_t0 != g_rbg_quit_t0) { seen_t0 = g_rbg_quit_t0; next_note = 0; given_back = 0; plus_was = 1; }
+            if (id == 0 && !given_back) {               /* the player's own pad (port 1) as read: a new press of + */
+                int plus = (*b & (1ull << 10)) != 0;
+                if (plus && !plus_was && el >= 1000) {
+                    given_back = 1; LOG("r1: RB NET: the match that was not agreed: the player pressed + after %.1f s: the controls are the player's again (pause, then L + R + A)\n", el / 1000.0);
+                    char t[400]; snprintf(t, sizeof t, "No online match (%s).\nThe controls are yours: the game is paused.\nTo end this match: hold L + R + A.", rbn_hs_why()); menu_notice(t);
+                    return;                               /* (this + reaches the game: it pauses) */
+                }
+                plus_was = plus;
+            }
+            if (given_back) return;                       /* the player's own pad from now on */
             if (el >= leave_ms) {
                 if (!given_back) { given_back = 1; LOG("r1: RB NET: the match that was not agreed did not end by itself in %.0f s: the controls are the player's again\n", leave_ms / 1000.0);
-                    char t[400]; snprintf(t, sizeof t, "No online match (%s).\nThis game could not leave the match by itself: the controls are yours again.\nTo quit: press + (pause), then hold L + R + A.", rbn_hs_why()); menu_notice(t); }
+                    char t[400]; snprintf(t, sizeof t, "No online match (%s).\nThis game could not leave the match by itself: the controls are yours again.\nTo end it: press + (pause), then hold L + R + A.", rbn_hs_why()); menu_notice(t); }
                 return;                                   /* the player's own pad from now on */
             }
             if (el >= next_note) { next_note = el + 500;
-                char t[400]; snprintf(t, sizeof t, "No online match (%s).\nLeaving this match automatically (%.0f s): your fighter walks off the stage by itself,\nthen the game goes back to the character select. Your controls come back there.", rbn_hs_why(), el / 1000.0);
+                char t[400]; snprintf(t, sizeof t, "No online match (%s).\nLeaving this match automatically (%.0f s): your fighter walks off the stage by itself.\nStuck? Press + (pause), then hold L + R + A to end it now.", rbn_hs_why(), el / 1000.0);
                 menu_notice(t); }
         }
         if (id == 0 && el < 20000) stick = -32767;
@@ -965,10 +980,14 @@ void rbg_fight_off(void) {
     if (g_rbg_in_match == 1) padlog_dump(rbn_match_number());
     else g_padlog_n = 0;
     { void nnpad_stick_report(const char *when); char w[32]; snprintf(w, sizeof w, "up to the end of match %d", rbn_match_number()); nnpad_stick_report(w); }     /* (2026-11-07) the sticks as SDL gave them in the match (nnpad_sdl.c) */
+    g_rbg_after_left = 0;
     if (g_rbg_in_match == 1) { rbg_report(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; rbg_after_begin(); }
     else if (g_rbg_in_match == 3) LOG("r1: RB NET: the fight without rollback (Local Wireless room or replay) is over\n");
     else { r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1;   /* a match left over a fault had the ring made: let it go and free it */
-           LOG("r1: RB NET: the match that was not agreed (or was left over a fault) is over after %.1f s (player 1 walked off)\n", (now_ms() - g_rbg_quit_t0) / 1000.0); }
+           LOG("r1: RB NET: the match that was not agreed (or was left over a fault) is over after %.1f s (player 1 walked off)\n", (now_ms() - g_rbg_quit_t0) / 1000.0);
+           /* (2026-12-05, owner: "cuando llega a la scoreboard no puedo pasar de ahi") such a match ends on the results screen
+            * too, and its player 2's card waited for an A nobody gave (a hall spectator's view given up: restart needed) */
+           g_rbg_after_left = 1; rbg_after_begin(); }
     if (g_rg_nomem == 1) g_rg_nomem = 0;                /* (hs13) nothing was kept: the next match tries the ring again */
     g_rbg_noring = 0;
     LOG("r1: RB NET: match %d over: ring emptied, session reset for the next match\n", rbn_match_number());
