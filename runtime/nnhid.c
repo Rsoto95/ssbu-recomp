@@ -861,6 +861,48 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
  * no recording). The keyboard is not here: the menus read keys from the window (display.c). 0 in scripted runs. */
 /* U1, the Controls page: the keyboard player chosen in the menu is used at once */
 void nnhid_kb_player_refresh(void) { if (sdl_on()) { g_keyboard_player = nnpad_keyboard_player(); printf("nn::hid: keyboard = player %d (settings menu)\n", g_keyboard_player + 1); } }
+/* (2026-12-06) port 1's controllers as they are right now, without a poll of the game (fill_pad's sources: the keyboard
+ * of the test scripts / the keyboard player, SDL with this PC's other pads merged, XInput; a GameCube trigger past 25% is
+ * L / R): a replay taken over reads it at its countdown's end, while the game is stopped (net_session.c). 0: none. */
+int nnhid_port1_now(uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
+    uint64_t buttons = 0; int x = 0, y = 0, u = 0, v = 0; unsigned gl = 0, gr = 0;
+    hid_setup();
+    if (!player_connected(0)) return 0;
+    static const struct { int vk, bit; } map[] = {
+        {'Z', BTN_A}, {'X', BTN_B}, {'C', BTN_X}, {'V', BTN_Y}, {'Q', BTN_L}, {'E', BTN_R}, {'A', BTN_ZL}, {'S', BTN_ZR},
+        {VK_RETURN, BTN_PLUS}, {VK_BACK, BTN_MINUS}, {'J', BTN_LEFT}, {'I', BTN_UP}, {'L', BTN_RIGHT}, {'K', BTN_DOWN},
+    };
+    if (!(g_x_synth == 1) && (0 == g_keyboard_player || scripted_run() || g_pilot_state)) {
+        for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) if (key_for(0, map[i].vk, map[i].bit)) buttons |= 1ull << map[i].bit;
+        x = (key_for(0, VK_RIGHT, 18) - key_for(0, VK_LEFT, 16)) * STICK_MAX;
+        y = (key_for(0, VK_UP, 17) - key_for(0, VK_DOWN, 19)) * STICK_MAX;
+    }
+    if (sdl_on()) {
+        if (devices_live() && !in_blocked())
+            for (int p = 0; p < (net_merge() ? 8 : 1); p++) { NnPadState ps; if (!nnpad_get_game(p, &ps)) continue;
+                buttons |= ps.buttons;
+                if (ps.lx || ps.ly) { x = ps.lx; y = ps.ly; }
+                if (ps.rx || ps.ry) { u = ps.rx; v = ps.ry; }
+                if (ps.gc) { if ((unsigned)ps.trig_l > gl) gl = (unsigned)ps.trig_l; if ((unsigned)ps.trig_r > gr) gr = (unsigned)ps.trig_r; } }
+    } else if (x_present(g_source[0]) && devices_live() && !in_blocked()) {
+        const XGamepad *g = &g_x[g_source[0]].st.pad;
+        static const struct { WORD x; int pos, label; } xmap[] = {
+            {0x1000, BTN_B, BTN_A}, {0x2000, BTN_A, BTN_B}, {0x4000, BTN_Y, BTN_X}, {0x8000, BTN_X, BTN_Y},
+            {0x0100, BTN_L, BTN_L}, {0x0200, BTN_R, BTN_R}, {0x0010, BTN_PLUS, BTN_PLUS}, {0x0020, BTN_MINUS, BTN_MINUS},
+            {0x0040, BTN_STICK_L, BTN_STICK_L}, {0x0080, BTN_STICK_R, BTN_STICK_R},
+            {0x0001, BTN_UP, BTN_UP}, {0x0002, BTN_DOWN, BTN_DOWN}, {0x0004, BTN_LEFT, BTN_LEFT}, {0x0008, BTN_RIGHT, BTN_RIGHT},
+        };
+        for (size_t i = 0; i < sizeof xmap / sizeof xmap[0]; i++) if (g->buttons & xmap[i].x) buttons |= 1ull << (g_label_layout ? xmap[i].label : xmap[i].pos);
+        if (g->lt >= 85) buttons |= 1ull << BTN_ZL;
+        if (g->rt >= 85) buttons |= 1ull << BTN_ZR;
+        if (g->lx || g->ly) { x = g->lx < -STICK_MAX ? -STICK_MAX : g->lx; y = g->ly < -STICK_MAX ? -STICK_MAX : g->ly; }
+        u = g->rx < -STICK_MAX ? -STICK_MAX : g->rx; v = g->ry < -STICK_MAX ? -STICK_MAX : g->ry;
+    }
+    if (gl > 0x7fff / 4) buttons |= 1ull << BTN_L;
+    if (gr > 0x7fff / 4) buttons |= 1ull << BTN_R;
+    *b = buttons; *lx = x; *ly = y; *rx = u; *ry = v;
+    return 1;
+}
 int nnhid_kb_player(void) { hid_setup(); return g_keyboard_player; }
 /* U1, the Controls page's test area: what player <id>'s controller and keyboard hold right now, as the game would get it
  * (configured bindings), without any effect on the game (no sampling number, no sequence) and also while the menu is open.

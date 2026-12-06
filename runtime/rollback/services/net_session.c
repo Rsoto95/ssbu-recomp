@@ -1991,6 +1991,20 @@ void rbn_replay_takeover(int p, long long i) {
     rpl_play_set_taken(p, i);
     printf("[rbnet] replay: TAKEN OVER at frame %lld: player %d is this PC's from frame %lld (the other fighter: the file's pads; checksums no longer compared)\n", i, p + 1, i + 1); fflush(stdout);
 }
+/* (2026-12-06) the countdown is over (rollback_controller.c, at the safe point after frame i, the next pass not run yet):
+ * the taken player's pad of frame i + 1 is the one held right now */
+void rbn_replay_takeover_go(long long i) {
+    if (g_tk < 0 || !g_spec || rpl_play_active() != 2) return;
+    int nnhid_port1_now(uint64_t *b, int *lx, int *ly, int *rx, int *ry);
+    uint64_t b = 0; int lx = 0, ly = 0, rx = 0, ry = 0; RbPad p; memset(&p, 0, sizeof p);
+    if (nnhid_port1_now(&b, &lx, &ly, &rx, &ry)) { p.buttons = b & 0xffffull & ~((1ull << 10) | (1ull << 11)); p.lx = (int16_t)lx; p.ly = (int16_t)ly; p.rx = (int16_t)rx; p.ry = (int16_t)ry; }
+    {   static const char *tp; static int tp_r; if (!tp_r) { tp_r = 1; tp = getenv("SSBU_REPLAY_TEST_TKPAD"); }      /* (TEST ONLY) */
+        if (tp && !strcmp(tp, "left")) p.lx = -32767; else if (tp && !strcmp(tp, "right")) p.lx = 32767; }
+    g_tk_live = p; tk_keep(i + 1, p);
+    rb_input_remote_replace(g_tk, (int)(i + 1), p);
+    if (g_tk_put < i + 1) g_tk_put = i + 1;
+    printf("[rbnet] replay: taken over: GO at frame %lld: player %d's pad held now (buttons %llx, stick %d %d) is frame %lld's\n", i, g_tk + 1, (unsigned long long)p.buttons, p.lx, p.ly, i + 1); fflush(stdout);
+}
 /* (2026-12-06) back to the file's pads (rollback_controller.c rbg_rpl_return, then rbn_replay_seek feeds both players) */
 void rbn_replay_untake(void) { if (g_tk >= 0) { printf("[rbnet] replay: player %d given back to the file's pads\n", g_tk + 1); fflush(stdout); } g_tk = -1; rpl_play_set_taken(-1, 0); }
 long long rbn_replay_original_upto(void) { return g_tk >= 0 ? g_tk_from - 1 : 1LL << 40; }      /* the states up to this frame are the fight's own */
@@ -1999,12 +2013,10 @@ long long rbn_replay_original_upto(void) { return g_tk >= 0 ? g_tk_from - 1 : 1L
  * the replay's pause). */
 void rbn_replay_takeover_pad(long long f, RbPad raw) {
     if (g_tk < 0 || !g_spec || rpl_play_active() != 2 || f + 1 <= g_tk_put) return;
-    {   int rpl_play_take_relatch(void); if (rpl_play_take_relatch()) g_tk_latch = 1; }      /* (the A / + that ended a pause: not the fighter's) */
-    if (g_tk_latch) { g_tk_latch = 0; g_tk_mask = raw.buttons; }
-    g_tk_mask &= raw.buttons;
+    (void)g_tk_latch; (void)g_tk_mask;                  /* (2026-12-06: no latch: the countdown before; what is held at its end counts) */
     {   static const char *tp; static int tp_r; if (!tp_r) { tp_r = 1; tp = getenv("SSBU_REPLAY_TEST_TKPAD"); }      /* (TEST ONLY) left / right: the stick held that way */
         if (tp && !strcmp(tp, "left")) raw.lx = -32767; else if (tp && !strcmp(tp, "right")) raw.lx = 32767; }
-    raw.buttons &= ~(g_tk_mask | (1ull << 10) | (1ull << 11));
+    raw.buttons &= ~((1ull << 10) | (1ull << 11));
     g_tk_live = raw;
     tk_keep(f + 1, raw);
     rb_input_remote_put(g_tk, (int)(f + 1), raw);

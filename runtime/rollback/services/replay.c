@@ -161,7 +161,9 @@ static volatile LONG g_rp_paused, g_rp_speed = 1, g_rp_quit, g_rp_done, g_rp_des
 static volatile LONG g_rp_rewind, g_rp_ring;             /* frames to go back (asked, not done yet); the snapshot ring keeps points to go back to */
 static volatile LONG g_rp_tk_want, g_rp_tk, g_rp_tk_relatch;
 static volatile LONG64 g_rp_tk_at, g_rp_seek;            /* (2026-12-06) the frame it was taken at; a seek: hidden passes up to that frame, then paused */
-static volatile LONG g_rp_back;                          /* back to the frame it was taken at, asked for */
+static volatile LONG g_rp_back;
+static volatile LONG64 g_rp_cd_until, g_rp_go_until;    /* (2026-12-06) taken over: the 3-2-1 before the fighter is this pad's (GetTickCount64 ms); GO! shown until */
+static volatile LONG g_rp_go;                            /* the countdown is over: the pad held now is the next frame's */                          /* back to the frame it was taken at, asked for */
 static char g_rp_again[600]; static long long g_rp_again_at;      /* the replay played again from its start up to that frame (too far back for the ring) */              /* (2026-12-06) the takeover: asked for (player + 1), taken (player + 1) */
 static RplHead g_rp_h; static RplMatch g_rp_m;
 static RbPad (*g_rp_pads)[2]; static RplCheck *g_rp_ck;
@@ -207,6 +209,7 @@ int rpl_play_start(const char *path, char *err, int n) {
     InterlockedExchange(&g_rp_rewind, 0); InterlockedExchange(&g_rp_ring, 0);
     InterlockedExchange(&g_rp_tk_want, 0); InterlockedExchange(&g_rp_tk, 0); InterlockedExchange(&g_rp_back, 0);
     InterlockedExchange64(&g_rp_tk_at, 0); InterlockedExchange64(&g_rp_seek, 0); g_rp_again[0] = 0;
+    InterlockedExchange64(&g_rp_cd_until, 0); InterlockedExchange64(&g_rp_go_until, 0); InterlockedExchange(&g_rp_go, 0);
     InterlockedExchange(&g_rp_on, 1);
     if (!match_start_now()) {
         InterlockedExchange(&g_rp_on, 0); rp_free();
@@ -254,11 +257,34 @@ void rpl_play_over(void) {
 }
 int rpl_play_take_done(void) { return (int)InterlockedExchange(&g_rp_done, 0); }
 /* the controls (menu.cpp's replay bar): pause, speed 1..4, leave */
-void rpl_play_pause(int on) { if (!on && g_rp_paused && g_rp_tk) InterlockedExchange(&g_rp_tk_relatch, 1); InterlockedExchange(&g_rp_paused, on ? 1 : 0); }
+/* (2026-12-06, owner: "cuando le de play as fumino que haya un timer de 3 2 1 ... y que los botones que apriete en el control
+ * en ese momento no afecten para poder usarlos proactivamente") taken over: the fight stays stopped 3 s (3, 2, 1 on the
+ * screen), then the pad held at that moment is the fighter's in the very next frame (nothing pressed during the count
+ * reaches the game before) */
+static void rp_countdown(void) { InterlockedExchange(&g_rp_paused, 1); InterlockedExchange(&g_rp_go, 0); InterlockedExchange64(&g_rp_cd_until, (LONG64)GetTickCount64() + 3000); }
+void rpl_play_pause(int on) {
+    if (!on && g_rp_paused && g_rp_tk && g_rp_on == 2) { if (!g_rp_cd_until) rp_countdown(); return; }      /* taken over: going on = the countdown */
+    if (on) InterlockedExchange64(&g_rp_cd_until, 0);
+    InterlockedExchange(&g_rp_paused, on ? 1 : 0);
+}
+long long rpl_play_countdown_ms(void) {                  /* > 0: the countdown's time left; 0: none */
+    LONG64 u = g_rp_cd_until; if (!u || g_rp_on != 2) return 0;
+    long long left = (long long)(u - (LONG64)GetTickCount64());
+    return left > 0 ? left : 0;
+}
+int rpl_play_go_shown(void) { return g_rp_on == 2 && g_rp_go_until && (LONG64)GetTickCount64() < g_rp_go_until; }
+int rpl_play_take_go(void) { return (int)InterlockedExchange(&g_rp_go, 0); }
 int rpl_play_take_relatch(void) { return (int)InterlockedExchange(&g_rp_tk_relatch, 0); }      /* (2026-12-06) taken over and the pause over: the buttons held count once let go */
 void rpl_play_set_speed(int k) { InterlockedExchange(&g_rp_speed, k < 1 ? 1 : k > 4 ? 4 : k); }
 void rpl_play_quit(void) { if (g_rp_on) { InterlockedExchange(&g_rp_quit, 1); InterlockedExchange(&g_rp_paused, 0); } }
-int rpl_play_paused(void) { return g_rp_on == 2 && g_rp_paused && !g_rp_quit; }
+int rpl_play_paused(void) {
+    LONG64 u = g_rp_cd_until;
+    if (u && (LONG64)GetTickCount64() >= u && InterlockedExchange64(&g_rp_cd_until, 0)) {      /* the countdown is over: GO (once: the exchange) */
+        InterlockedExchange64(&g_rp_go_until, (LONG64)GetTickCount64() + 700);
+        InterlockedExchange(&g_rp_go, 1); InterlockedExchange(&g_rp_paused, 0);
+    }
+    return g_rp_on == 2 && g_rp_paused && !g_rp_quit;
+}
 int rpl_play_speed(void) { return g_rp_on != 2 ? 1 : g_rp_quit ? 4 : g_rp_tk ? 1 : (int)g_rp_speed; }      /* (taken over: x1) */
 int rpl_play_quitting(void) { return g_rp_on == 2 && g_rp_quit; }
 void rpl_play_desync(void) { InterlockedExchange(&g_rp_desync, 1); }
@@ -277,7 +303,8 @@ void rpl_play_takeover(int player) { if (g_rp_on == 2 && !g_rp_quit && !g_rp_tk 
 int rpl_play_take_takeover(void) { return (int)InterlockedExchange(&g_rp_tk_want, 0); }
 void rpl_play_set_taken(int player, long long at) {     /* player -1: given back to the file */
     InterlockedExchange(&g_rp_tk, player < 0 ? 0 : player + 1); InterlockedExchange(&g_rp_speed, 1);
-    if (player >= 0) InterlockedExchange64(&g_rp_tk_at, at);
+    if (player >= 0) { InterlockedExchange64(&g_rp_tk_at, at); rp_countdown(); }
+    else InterlockedExchange64(&g_rp_cd_until, 0);
 }
 long long rpl_play_taken_at(void) { return g_rp_tk_at; }
 /* (2026-12-06) back to the frame it was taken at (paused there, the file's pads again): rollback_controller.c, from the ring

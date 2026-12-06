@@ -657,7 +657,9 @@ static void rbg_step_body(Ctx *c) {
         }
         {   int rpl_play_paused(void);                   /* (2026-12-05) a replay paused: no pass (its picture stays; after a rewind, its new one first) */
             if (rpl_play_paused() && !g_rbg_rpl_step) { if (!stalled) { stalled = 1; ts = now_ms(); } rbg_wait_until(now_ms() + 2.0); continue; }
-            g_rbg_rpl_step = 0; }
+            g_rbg_rpl_step = 0;
+            {   int rpl_play_take_go(void); void rbn_replay_takeover_go(long long i);      /* (2026-12-06) a takeover's countdown over: the pad held now */
+                if (rbn_spectating() && rpl_play_take_go()) rbn_replay_takeover_go(i); } }
         if (g_rgs_next - rbn_confirmed() <= (g_rbg_noring || g_rg_short ? 0 : rbn_ahead())) break;
         if (!g_rbg_noring && g_rg_short && g_rgs_next - rbn_confirmed() <= rbn_ahead() && !stalled) g_rbg_short_waits++;
         if (rbn_peer_gone()) { if (!g_rbg_gone++) LOG("r1: RB NET: no message from the other player for 5 s at frame %lld: going on alone (guesses)\n", i); break; }

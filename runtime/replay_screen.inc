@@ -36,6 +36,8 @@ void rpl_play_back(void);
 int rpl_play_again_pending(void);
 int rpl_play_start_again(char *err, int n);
 long long rpl_play_seeking(void);
+long long rpl_play_countdown_ms(void);
+int rpl_play_go_shown(void);
 int rpl_file_summary(const char *path, char names[2][32], uint32_t *frames, uint64_t *created, int *winner, int stocks[2], uint64_t chara[2]);
 long long rbn_cur_frame(void);
 int match_start_on_main_menu(void);
@@ -209,6 +211,11 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
     }
     if (rpl_play_active() == 2) {                        /* the replay's bar: its keys */
         if (g_open) return 0;
+        if (rpl_play_taken() && rpl_play_countdown_ms() > 0) {      /* (2026-12-06) the 3-2-1: the buttons are not read (hold B: leave) */
+            if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 2500 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)\n"); fflush(stdout); } }
+            else g_rs_b_t0 = 0;
+            return 0;
+        }
         if (rpl_play_taken()) {                          /* (2026-12-06) taken over: the pad is the fighter's; + pauses */
             if (!rpl_play_paused()) { if (down & BIT(B_PLUS)) { rpl_play_pause(1); printf("menu: replay (taken over) paused\n"); fflush(stdout); } g_rs_b_t0 = 0; return 0; }
             if (down & (BIT(B_A) | BIT(B_PLUS))) { rpl_play_pause(0); printf("menu: replay (taken over) goes on\n"); fflush(stdout); }
@@ -317,6 +324,14 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
     }
     char sp[16]; snprintf(sp, sizeof sp, "x%d", rpl_play_speed());
     int tk = rpl_play_taken();
+    {   long long cd = tk ? rpl_play_countdown_ms() : 0;      /* (2026-12-06) the takeover's 3-2-1, then GO! */
+        if (cd > 0 || (tk && rpl_play_go_shown())) {
+            char n_[8]; if (cd > 0) snprintf(n_, sizeof n_, "%lld", (cd + 999) / 1000); else snprintf(n_, sizeof n_, "GO!");
+            float s_ = H * 0.22f; ImVec2 at_((W - hs_w(f, s_, n_)) * 0.5f, H * 0.33f);
+            hs_text_outline(dl, f, s_, at_, cd > 0 ? IM_COL32(255, 255, 255, 255) : IM_COL32(90, 220, 255, 255), IM_COL32(10, 10, 40, 255), n_);
+            if (cd > 0) { const char *h_ = "Hold what you want to do: it counts at GO";
+                float s2 = H * 0.032f; hs_text(dl, f, s2, ImVec2((W - hs_w(f, s2, h_)) * 0.5f, H * 0.33f + s_ * 1.05f), IM_COL32(245, 245, 250, 255), h_); }
+        } }
     if (tk) {                                            /* (2026-12-06) taken over: who this pad plays; the time from the start */
         const char *nm = names[tk - 1][0] ? names[tk - 1] : tk == 1 ? "Player 1" : "Player 2";
         char w_[120]; snprintf(w_, sizeof w_, "YOU PLAY %s", nm);
