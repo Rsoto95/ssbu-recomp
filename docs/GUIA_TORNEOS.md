@@ -85,16 +85,26 @@ El set nunca se queda trabado: siempre termina en una de tres cosas: **se repite
 
 | Qué pasa | Qué hace el juego |
 |---|---|
-| Se corta el internet o se cierra el juego de alguien en plena pelea | El game **se vuelve a jugar** cuando esa persona vuelve. El que se quedó ve: **"Kaine lost the connection. If they are not back in 4:59, the game is yours."** |
+| Se corta el internet, se cierra el juego, se desconecta un control o hay desync en plena pelea | El game queda **cortado**: **"GAME 2 WAS CUT"**. Ustedes eligen **repetirlo** o **disputarlo** (abajo). |
 | El que se desconectó no vuelve en **5 minutos** | Ese game es **para el que se quedó**. El set sigue. |
-| La misma persona se desconecta **2 veces en el mismo set** | Pierde ese game (no se repite). |
+| La misma persona corta **2 games en el mismo set** | Pierde ese game (no se repite). |
 | Solo llega el resultado de un juego y la pelea terminó completa | Cuenta ese resultado (después de 1 minuto). |
-| Los dos juegos dicen ganadores distintos | El game queda **en revisión**: **"IN REVIEW BY THE ORGANIZER"**. El organizador decide; ustedes esperan en la pantalla. |
+| Los dos juegos dicen ganadores distintos | El game queda **cortado**: ustedes eligen repetirlo o disputarlo. |
 | No llega ningún resultado en 9 minutos | El game se vuelve a jugar. |
-| Desync (la pelea se ve distinta en cada PC) | El game se vuelve a jugar. Si pasa 2 veces en el set, el organizador recibe un aviso. |
 | Tu rival no se presenta (no da **+**) a tiempo: **15 minutos** en su primer set del torneo, **5 minutos** en los siguientes | Ganas el set. La pantalla muestra la cuenta regresiva: **"Kaine has 4:32 to show up"**. |
 | **Ninguno de los dos** se presenta a tiempo | Pasa **uno de los dos al azar**. |
 | Hay lag, escenario o reglas mal, o trampa | En **MY SET** presiona **Y** (**Report a problem**), elige el motivo y **A**. El organizador lo ve. Sigan jugando, a menos que él pause el set. |
+
+### Un game cortado: repetir o disputar
+
+La pantalla del torneo se abre sola con el panel **"GAME 2 WAS CUT"**: por qué se cortó, de qué lado se vio el corte, las stocks de cada uno y el tiempo que queda (**5:00**).
+
+1. **A** (**Play again**): repetir el game. Se repite solo si **los dos** eligen **A**.
+2. **X** (**Dispute**): pasa a **"IN REVIEW BY THE ORGANIZER"**; decide el organizador o un mod del torneo.
+
+Si nadie elige en 5 minutos, si disputan sin organizador ni mod conectado, o si no deciden antes de que acabe el reloj, decide la **regla del servidor**: nadie había perdido una stock: se repite; el que lo cortó no iba ganando (empatado o con menos stocks): lo pierde; el que lo cortó iba ganando: se repite; no se sabe quién lo cortó: gana el de más stocks (iguales: se repite). Cortar el game a propósito (internet, cerrar el juego, desconectar el control) no sirve.
+
+Espectadores: entre un game y otro, los jugadores esperan hasta **1 minuto** a que los espectadores vuelvan al menú principal, y los espectadores ven la pelea unos 3 segundos atrasada (sin trabas, con el final completo).
 
 ## 7. Controles de la pantalla
 
@@ -115,9 +125,10 @@ El set nunca se queda trabado: siempre termina en una de tres cosas: **se repite
 
 - **Programar (recomendado):** en la página web **http://160.34.219.118:8080/tournaments**, entra con tu código de cuenta, abre **Crear un torneo** y pon el nombre y **Empieza (día y hora)**. Ten el juego abierto al crearlo. A esa hora empieza solo con los inscritos (si hay menos de 2, se cancela). La hora se puede cambiar o quitar en la página del torneo.
 - **Crear al momento:** en la lista de torneos presiona **Y** (**Create a tournament**), escribe el nombre y acepta. Ya tiene las reglas de arriba. Solo el dueño del servidor puede crear torneos.
+- **Mods:** en la página web del torneo, en **Mods**, escribe los nombres de cuenta separados por comas (hasta 8). Deciden disputas y pausan sets como tú; en su juego aparece la pestaña **MOD** cuando un set los necesita.
 - Aparece la pestaña **ORGANIZER**. Ahí: **Open the check-in**, **Start the tournament** (arma el bracket por rating) y **Cancel the tournament**. Cada una pide confirmar con **A**.
 - **Descalificar:** en **PLAYERS**, marca al jugador y presiona **Y**.
-- **Disputas:** en **ORGANIZER**, abajo, salen los sets que te necesitan (resultados distintos, problemas reportados, sets pausados). Cuando llega uno, sale un aviso. Marca el set, presiona **A** y elige: **darle el game a uno**, **repetir el game** o **pausar el set**.
+- **Disputas:** en **ORGANIZER**, abajo, salen los sets que te necesitan (games cortados o disputados, problemas reportados, sets pausados). Cuando llega uno, sale un aviso. Marca el set, presiona **A** y elige: **darle el game a uno**, **repetir el game** o **pausar el set**.
 - También puedes manejar todo desde la página web: **http://160.34.219.118:8080/tournaments**.
 
 ## Para transmitir (overlays)
