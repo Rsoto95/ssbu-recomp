@@ -164,7 +164,7 @@ static volatile LONG64 g_rp_tk_at, g_rp_seek;            /* (2026-12-06) the fra
 static volatile LONG g_rp_back;
 /* (2026-12-06) the frame advantage (rpl_fadv_note, below) */
 /* (2026-12-06) every hit on a shield: its own count (by attacker), from the hit to when each fighter can act */
-typedef struct { int on, n, a_at, d_at; } FaHit;
+typedef struct { int on, n, a_at, d_at, hits; } FaHit;      /* hits: touches of one string the one on shield could not act between: one number, "x<hits>" */
 static FaHit g_fsh[2]; static int g_fa_sh[2], g_fa_shwas[2], g_fa_stwas[2];
 typedef struct { int seq, att, adv, approx; } FaEv;
 static FaEv g_fev[16]; static volatile LONG g_fev_n;
@@ -360,8 +360,9 @@ void rpl_fadv_reset(void) { g_fa_seen = g_fa_count = 0; g_fa_was[0] = g_fa_was[1
 static void fa_publish(int att, int adv, int kind, int approx) {
     g_fa_att = att; g_fa_adv = adv; g_fa_shown_kind = kind;
     InterlockedIncrement(&g_fa_seq);
-    if (kind == 1) { LONG k = g_fev_n; FaEv *e = &g_fev[k % 16]; e->att = att; e->adv = adv; e->approx = approx; e->seq = (int)k + 1; InterlockedExchange(&g_fev_n, k + 1); }
-    if (g_fa_seq <= 400) { printf("[replay] frame advantage: player %d %s%+d on %s\n", att + 1, approx == 1 ? ">=" : approx == 2 ? "<=" : "", adv, kind == 1 ? "shield" : "hit"); fflush(stdout); }
+    int hits = kind == 1 && g_fsh[att].hits > 1 ? g_fsh[att].hits : 1;
+    if (kind == 1) { LONG k = g_fev_n; FaEv *e = &g_fev[k % 16]; e->att = att; e->adv = adv; e->approx = approx | (hits << 4); e->seq = (int)k + 1; InterlockedExchange(&g_fev_n, k + 1); }
+    if (g_fa_seq <= 400) { printf("[replay] frame advantage: player %d %s%+d on %s (%d touch%s)\n", att + 1, approx == 1 ? ">=" : approx == 2 ? "<=" : "", adv, kind == 1 ? "shield" : "hit", hits, hits > 1 ? "es" : ""); fflush(stdout); }
 }
 /* the shield hits' counts, one step (both fighters' state of this frame in g_fa_act / g_fa_st / g_fa_sh) */
 static void fa_shield_step(void) {
@@ -371,7 +372,9 @@ static void fa_shield_step(void) {
         FaHit *t = &g_fsh[p];
         if (ev) {
             {   static int nlog; if (++nlog <= 200) { printf("[replay] shield touched: player %d on player %d's shield (%s)\n", p + 1, d + 1, g_fa_sh[p] && !g_fa_shwas[p] ? "the attack's hit" : "shieldstun began"); fflush(stdout); } }
+            int chain = t->on && t->a_at < 0 && t->d_at < 0;      /* the attacker could not act yet, nor the one on shield: the same string */
             if (t->on && t->a_at >= 0 && t->d_at < 0) fa_publish(p, t->n - t->a_at, 1, 1);      /* the next hit came first: at least this */
+            t->hits = chain ? t->hits + 1 : 1;
             t->on = 1; t->n = 0; t->a_at = t->d_at = -1;  /* (a hit of the same move before the attacker could act: only the last counts) */
             continue;
         }

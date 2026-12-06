@@ -357,7 +357,9 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
             if (!fl[j].on) continue;
             float age = (float)(now - fl[j].t) / 1600.0f; if (age >= 1.0f) { fl[j].on = 0; continue; }
             int stack = 0; for (int q = 0; q < FN; q++) if (q != j && fl[q].on && fl[q].side == fl[j].side && fl[q].t > fl[j].t) stack++;
-            char v_[16]; snprintf(v_, sizeof v_, "%s%+d", fl[j].approx == 1 ? ">=" : fl[j].approx == 2 ? "<=" : "", fl[j].adv);
+            char v_[24]; int ax_ = fl[j].approx & 15, hx_ = fl[j].approx >> 4;      /* (several touches of one string: one number, "x<touches>") */
+            if (hx_ > 1) snprintf(v_, sizeof v_, "%s%+d x%d", ax_ == 1 ? ">=" : ax_ == 2 ? "<=" : "", fl[j].adv, hx_);
+            else snprintf(v_, sizeof v_, "%s%+d", ax_ == 1 ? ">=" : ax_ == 2 ? "<=" : "", fl[j].adv);
             float s_ = H * 0.05f, x_ = W * (fl[j].side ? 0.66f : 0.34f) - hs_w(f, s_, v_) * 0.5f + (stack % 2 ? W * 0.03f : 0.0f), y_ = H * (0.74f - 0.06f * age) - stack * H * 0.035f;
             int a_ = (int)(215.0f * (age < 0.7f ? 1.0f : (1.0f - age) / 0.3f));
             ImU32 c_ = fl[j].adv > 0 ? IM_COL32(60, 230, 80, a_) : fl[j].adv < 0 ? IM_COL32(255, 70, 60, a_) : IM_COL32(245, 245, 250, a_);
