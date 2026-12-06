@@ -380,10 +380,14 @@ static void fa_shield_step(void) {
         if (t->a_at < 0 && g_fa_act[p]) t->a_at = t->n;
         if (t->d_at < 0 && g_fa_act[d] && s != 0x1E) t->d_at = t->n;
         if (t->a_at < 0 && ((g_fa_st[p] >= 0x47 && g_fa_st[p] <= 0x4F) || g_fa_st[p] == 0x1E)) {      /* the attacker hit (punished) before it could act */
-            if (t->d_at >= 0) fa_publish(p, t->d_at - t->n, 1, 2);      /* at most this */
+            if (t->d_at >= 0 && t->d_at - t->n >= -60) fa_publish(p, t->d_at - t->n, 1, 2);      /* at most this */
             t->on = 0; continue;
         }
-        if (t->a_at >= 0 && t->d_at >= 0) { fa_publish(p, t->d_at - t->a_at, 1, 0); t->on = 0; }
+        if (t->d_at < 0 && g_fa_st[d] >= 0x47 && g_fa_st[d] <= 0x4F) {      /* the one on shield hit before it could act (a true string) */
+            if (t->a_at >= 0 && t->n - t->a_at <= 60) fa_publish(p, t->n - t->a_at, 1, 1);      /* at least this */
+            t->on = 0; continue;
+        }
+        if (t->a_at >= 0 && t->d_at >= 0) { int v = t->d_at - t->a_at; if (v >= -60 && v <= 60) fa_publish(p, v, 1, 0); t->on = 0; }      /* (beyond 60: not a shield's advantage any more: a shield break, a late punish) */
         else if (t->n > 180) t->on = 0;
     }
     for (int p = 0; p < 2; p++) { g_fa_shwas[p] = g_fa_sh[p]; g_fa_stwas[p] = g_fa_st[p]; }
