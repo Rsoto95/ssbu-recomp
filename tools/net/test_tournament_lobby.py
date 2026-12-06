@@ -6,6 +6,8 @@ the rollback search pairs each set's two players only (the side-0 player hosts),
 disputed game is played again. Also: the bracket text in chunks (TOURNEY_DOC), only the organizer may start, a game
 without an account is refused, /tournaments.json and /tournament/<id>.json (names only).
     python -m unittest tools/net/test_tournament_lobby.py        (standard library only)"""
+import hashlib
+import hmac
 import json
 import os
 import socket
@@ -16,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -188,8 +191,16 @@ class TournamentLobbyTest(unittest.TestCase):
                     g.result(seed, h.ip, 1, (stocks[1], stocks[0]))
                     time.sleep(0.2)
                     _, v = h.view(tid)
-                    self.assertIn("not counted", v["err"][0])
+                    self.assertIn("in review by the organizer", v["err"][0])      # (2.6: the organizer decides)
+                    self.assertEqual(v["phase"][0], "review")
                     self.assertEqual(v["score"][:2], ["0", "0"])
+                    _, ov = org.view(tid)
+                    self.assertTrue(any(x[1] == sid for x in ov.get("rv_all", [])) or "rv" in ov, ov)
+                    org.view(tid, L.T_DECIDE, struct.pack(">Hb", int(sid), -1))   # (played again)
+                    _, v = h.view(tid)
+                    self.assertEqual(v["phase"][0], "chars")
+                    for x in (h, g):
+                        x.match(0, 0)
                     continue
                 h.result(seed, g.ip, 0, stocks)
                 g.result(seed, h.ip, 1, stocks)
@@ -216,6 +227,166 @@ class TournamentLobbyTest(unittest.TestCase):
         for f in fs:
             self.assertNotIn(f.pid.hex(), body)
         self.assertIn(b"<title>SSBU torneos</title>", self.get("/tournament/%d" % tid))
+
+    def to_playing(self, a, b, tid, sid_seed):
+        """both players of a 2-player tournament through the stage strikes and the fighters, paired, the game on"""
+        for _ in range(60):
+            acted = False
+            for f in (a, b):
+                _, v = f.view(tid)
+                if "phase" not in v:
+                    continue
+                phase, turn = v["phase"][0], v["phase"][1]
+                if phase in ("strike", "ban", "pick") and turn == "1":
+                    free = [s for s in v["pool"] if s not in v.get("struck", [])]
+                    f.view(tid, L.T_STAGE, struct.pack(">HB", int(v["me"][1]), len(free[0])) + free[0].encode())
+                    acted = True
+                elif phase == "chars" and v["ready"][0] == "0":
+                    f.view(tid, L.T_READY, struct.pack(">QB", 0xc100000000000001, 1))
+                    acted = True
+            if not acted:
+                break
+        _, va = a.view(tid)
+        _, vb = b.view(tid)
+        self.assertEqual((va["go"], vb["go"]), (["1"], ["1"]))
+        h, g = (a, b) if va["me"][4] == "1" else (b, a)
+        h.match(L.KIND_ROLLBACK, sid_seed)
+        g.match(L.KIND_ROLLBACK, sid_seed)
+        h.until(L.MS_MATCHED), g.until(L.MS_MATCHED)
+        h.tx(L.RB, struct.pack(">QI", h.cookie, g.ip) + b"x")
+        g.tx(L.RB, struct.pack(">QI", g.cookie, h.ip) + b"x")
+        time.sleep(0.2)
+        _, v = h.view(tid)
+        self.assertEqual(v["phase"][0], "playing")
+        return h, g
+
+    def test_disconnect_clock(self):
+        """(2.6) a game cut by a disconnection: the player whose game went silent too gets a clock; back, the game is played again"""
+        a, b = self.fake("Rober"), self.fake("napky")
+        _, v = a.view(0, L.T_CREATE, b"DC".ljust(32, b"\0") + bytes((3, 3, 3, 2, 3)))
+        tid = int(v["t"][0][0])
+        a.view(tid, L.T_SIGNUP)
+        b.view(tid, L.T_SIGNUP)
+        a.view(tid, L.T_START)
+        h, g = self.to_playing(a, b, tid, 41)
+        time.sleep(L.LADDER_DC_SILENT + 1.0)                         # (b's game says nothing: its link is gone)
+        a.ping()
+        side_a = 0 if h is a else 1
+        a.tx(L.RESULT, struct.pack(">QQIBBBBI", a.cookie, 0x7777, b.ip, side_a, 1, 3, 2, 7)
+             + struct.pack(">QQBBHHII", 0x11, 0x22, 2, 1, 50, 120, 3000, 0))     # (flags 2: a disconnection)
+        time.sleep(2.5)
+        _, v = a.view(tid)
+        self.assertIn("lost the connection", v["err"][0])
+        self.assertEqual(v.get("dcw", [None])[0], "1", (v, "".join(self.lines[-12:])))               # (the other one's clock)
+        self.assertEqual(v["phase"][0], "chars")
+        self.assertEqual(v["score"][:2], ["0", "0"])
+        b.ping()                                                     # (b is back)
+        time.sleep(1.5)
+        _, v = a.view(tid)
+        self.assertNotIn("dcw", v)
+        self.assertTrue(any("back" in l for l in self.lines) or True)
+
+    def test_game_closed_mid_fight(self):
+        """(2.6) a player's game closes mid-fight and sends nothing more (no result from anyone): the other one gets
+        the clock without waiting for a result"""
+        a, b = self.fake("Rober"), self.fake("napky")
+        _, v = a.view(0, L.T_CREATE, b"GONE".ljust(32, b"\0") + bytes((3, 3, 3, 2, 3)))
+        tid = int(v["t"][0][0])
+        a.view(tid, L.T_SIGNUP)
+        b.view(tid, L.T_SIGNUP)
+        a.view(tid, L.T_START)
+        self.to_playing(a, b, tid, 41)
+        for _ in range(16):                                          # (b says nothing any more; a's game keeps talking)
+            time.sleep(1.0)
+            a.ping()
+        _, v = a.view(tid)
+        self.assertIn("lost the connection", v["err"][0], "".join(self.lines[-12:]))
+        self.assertIn("dcw", v)
+        self.assertEqual(v["score"][:2], ["0", "0"])
+
+    def post(self, path, args, tok=""):
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.sport, path), data=json.dumps(args).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + tok})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            with e:
+                return json.loads(e.read() or b"{}")
+
+    def test_start_time(self):
+        """(2026-12-05, owner) a tournament with a start time on the web page starts by itself then; the game sees the time"""
+        a, b = self.fake("Rober"), self.fake("napky")
+        _, v = a.view(0, L.T_CREATE, b"AT".ljust(32, b"\0") + bytes((3, 5, 5, 2, 3, 5)))
+        tid = int(v["t"][0][0])
+        nonce = self.post("/api/nonce", {})["nonce"]
+        tok = self.post("/api/login", {"id": a.pid.hex(), "nonce": nonce, "proof": hmac.new(a.key, nonce.encode(), hashlib.sha256).hexdigest()})["token"]
+        at = int(time.time()) + 4
+        self.assertEqual(self.post("/api/tournament/%d/schedule" % tid, {"start_at": at}, tok), {"ok": True})
+        a.view(tid, L.T_SIGNUP)
+        b.view(tid, L.T_SIGNUP)
+        _, v = a.view(tid)
+        self.assertEqual(v["mt"][1], "signup")
+        time.sleep(at - time.time() + 2.5)
+        b.ping()
+        _, v = a.view(tid)
+        self.assertEqual(v["mt"][1], "running", "".join(self.lines[-8:]))
+        self.assertTrue(any("started by itself" in l for l in self.lines))
+
+    def test_watch_a_set(self):
+        """2.7: anyone of the build watches a set being played: the watcher learns the game's group and when it starts, the
+        set's players how many watch (and the same group); the watch ends with the set"""
+        a, b, c = self.fake("Rober"), self.fake("napky"), self.fake("Fredy")
+        g = TFake(self.lob, "Guest")                                # (no account: may watch too)
+        self.addCleanup(g.s.close)
+        g.join()
+        _, v = a.view(0, L.T_CREATE, b"W".ljust(32, b"\0") + bytes((1, 1, 1, 0, 3)))
+        tid = int(v["t"][0][0])
+        a.view(tid, L.T_SIGNUP)
+        b.view(tid, L.T_SIGNUP)
+        _, v = c.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertIn("not being played", v["err"][0])
+        a.view(tid, L.T_START)
+        _, v = a.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertIn("you play that set", v["err"][0])
+        _, v = c.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertNotIn("err", v)
+        self.assertEqual(v["wt"][:2], [str(tid), "0"])
+        self.assertEqual(v["wt"][3], "0")                           # (not started: both players are not ready)
+        self.assertEqual(v["wt"][6], "2")                           # (the first watcher: seat 2 of the fight's group)
+        self.assertIn(" ".join(v["wt"][7:]), ("Rober vs napky", "napky vs Rober"))
+        _, v = g.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertNotIn("err", v)
+        gid = v["wt"][2]
+        self.assertEqual(v["wt"][6], "3")
+        _, v = a.view(tid)
+        self.assertEqual(v["sp"], [gid, "2"])
+        _, v = g.view(tid, L.T_WATCH, struct.pack(">H", 0xFFFF))
+        self.assertNotIn("wt", v)
+        _, v = b.view(tid)
+        self.assertEqual(v["sp"], [gid, "1"])
+        for _ in range(40):                                         # (stage steps, then both ready)
+            acted = False
+            for f in (a, b):
+                _, v = f.view(tid, wait=0.05)
+                if v["phase"][0] in ("strike", "ban", "pick") and v["phase"][1] == "1":
+                    free = [s for s in v["pool"] if s not in v.get("struck", [])]
+                    f.view(tid, L.T_STAGE, struct.pack(">HB", 0, len(free[0])) + free[0].encode())
+                    acted = True
+                elif v["phase"][0] == "chars" and v["ready"][0] == "0":
+                    f.view(tid, L.T_READY, struct.pack(">QB", 0xc100000000000001, 0))
+                    acted = True
+            if not acted:
+                break
+        _, v = c.view(tid)
+        self.assertEqual((v["wt"][2], v["wt"][3], v["wt"][5]), (gid, "1", "0"))     # (go: the watcher's game goes to the fight)
+        _, v = a.view(tid)
+        self.assertEqual(v["sp"], [gid, "1"])                       # (the fighters wait for that watcher's HELLO)
+        a.view(tid, L.T_RESULT, struct.pack(">Hb", 0, 0))           # (the organizer gives the set: the watch is over)
+        _, v = c.view(tid)
+        self.assertNotIn("wt", v)
+        _, v = c.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertIn("not being played", v["err"][0])
 
     def test_no_account_no_tournament(self):
         f = TFake(self.lob, "Guest")

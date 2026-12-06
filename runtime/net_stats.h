@@ -98,6 +98,9 @@ enum { NET_RANK_NONE = 0, NET_RANK_PLACEMENT = 1, NET_RANK_FIRST = 2, NET_RANK_L
 enum { NET_WHY_COUNTED = 0, NET_WHY_SAME_NET, NET_WHY_PAIR_CAP, NET_WHY_REVIEW, NET_WHY_DISPUTED, NET_WHY_DRAW, NET_WHY_UNRANKED,
        NET_WHY_OPP_LEFT, NET_WHY_YOU_LEFT, NET_WHY_REDUCED, NET_WHY_VOID, NET_WHY_PLACEMENT_OPP /* (2026-12-01) */ };
 void net_ladder_get(NetLadder *out);        /* never blocks */
+/* (2026-12-04) this game's account code ("SSBU-" + base32 of graphics.ini ladder_id / ladder_key with a check), to log in on
+ * the lobby's web pages; 0 without an identity (online play or the ladder off). n >= 96. */
+int net_account_code(char *out, int n);
 /* (2026-11-22) a Battle Arena's table as the lobby last said it (ROOM_SCORE, every 2 s while this player is of the room):
  * every player of the room, most wins first. n = 0 or age_ms large: none to show. */
 typedef struct { int n, age_ms; unsigned gid; struct { char name[33]; int w, l, me, rank, rating; } row[16]; } NetRoomScore;   /* rank: NET_RANK_* (2026-12-01) */
@@ -144,16 +147,106 @@ void net_arena_create(void);                /* make a room and be its host (and 
 void net_arena_close(void);                 /* the host closes its room */
 void net_arena_kick(const char *name);      /* the host removes a player from its room */
 
+/* (2026-12-05, owner) TOURNAMENTS inside the game (lobby 2.6, tools/net/tournament.py; the main menu's "Tournament"):
+ * double elimination, best of 3 (top 8 and the finals best of 5), 3 stocks, the 8 legal stages. What the lobby last said
+ * (TOURNEY_STATE: the list and this player's set; TOURNEY_DOC: the bracket of the tournament looked at) and the requests
+ * (each sent until the lobby acknowledges it). The rollback search (net_session.c) holds a tournament player at the
+ * set-up until both players of its set are ready (net_tourney_turn). Ported from the feature/torneos-ladder branch. */
+#define NET_T_LIST 8
+#define NET_T_MAX 128
+#define NET_T_SETS 256
+#define NET_T_GAMES 640
+#define NET_T_STAGES 12
+#define NET_T_FLAGS 6
+typedef struct { int id, players, signed_up, organizer; char state[12]; char name[33]; } NetTourneyItem;
+typedef struct { int dq, rating; char name[33]; } NetTourneyEntrant;          /* rating -1: none yet */
+typedef struct { int id, round, p[2], winner, score[2], bo; char br; char state[10];   /* br W / L / G; p: entrant, -1 a bye, -2 not known yet */
+                 int live, live_game, flag; char live_phase[8], live_stage[24]; } NetTourneySet;   /* live: being played now (its game, phase, stage); flag: waits for the organizer */
+typedef struct { int set, game, winner; char stage[24]; uint64_t chara[2]; } NetTourneyGame;   /* a game played: winner side, its stage, the fighters (0 unknown) */
+typedef struct { int tid, set, review; char text[160]; } NetTourneyFlag;       /* a set waiting for this organizer (review 1: its game is held) */
+typedef struct {
+    int known, off, account, can_create, pending;  /* off: the lobby has none; pending: a request not acknowledged yet */
+    char err[160];                                 /* the lobby's answer to the last request ("" = done) */
+    int n; NetTourneyItem list[NET_T_LIST];
+    int focus, version;                            /* the tournament looked at (0 none), its bracket's version here (0: not here yet) */
+    char tstate[12], seed_mode[10], organizer[33], name[33];
+    int bo, bo_top8, bo_finals, bans, stocks;
+    int nstarters, ncps; char starters[NET_T_STAGES][24], cps[NET_T_STAGES][24];
+    int nent; NetTourneyEntrant ent[NET_T_MAX];
+    int nsets; NetTourneySet sets[NET_T_SETS];
+    int ngames; NetTourneyGame games[NET_T_GAMES];
+    int nplaces; int places[NET_T_MAX][2];         /* place, entrant */
+    /* this player in the tournament looked at */
+    int me, set, side, host;                       /* entrant (-1: not in it), its set now (-1: none), its side, it hosts the match */
+    char status[8]; int place;                     /* without a set now: "wait", "out", "dq" or "done" (place) */
+    char opp[33]; int mine, theirs, need, game, rule_stocks;
+    char phase[8]; int my_turn, left; char stage[24];   /* phase strike / ban / pick / chars / go / playing / review; my_turn: a stage step is ours */
+    int npool, nstruck; char pool[NET_T_STAGES][24], struck[NET_T_STAGES][24];
+    int first;                                     /* the fighter order: 0 both blind (game 1), 1 this player first, 2 the other first */
+    int ready_me, ready_them; uint64_t their_chara; char their_chara_name[33];   /* (their fighter: when they chose first) */
+    int go;                                        /* both ready: the match may start */
+    int own_id, own_in; char own_state[12], own_name[33];   /* the player's own tournament, whatever the list looks at ("mt"); own_in: checked in */
+    char br; int round, set_bo, turn_secs;         /* its set: W / L / G, round, best of; seconds left of a stage step (-1 none) */
+    char next_br; int next_round; char next_who[80];   /* without a set: the next one (next_br 0: none known) */
+    /* (lobby 2.6) failures and disputes */
+    int dcw_who, dcw_secs;                         /* a disconnected player's clock: -1 none, 0 this player, 1 the other one; seconds left */
+    char review[120];                              /* the set's game waits for the organizer ("" no): why */
+    int nlog; char log[3][160];                    /* the set's last history lines */
+    int nflags; NetTourneyFlag flags[NET_T_FLAGS]; /* the organizer: sets waiting for a decision */
+    /* (2026-12-05) */
+    long long start_at;                            /* the tournament starts by itself then (epoch s, UTC; 0: the organizer starts it) */
+    int ns_secs, ns_me;                            /* the set waits for a player to show up: seconds left (-1: no clock); ns_me 1: this player is the one awaited */
+    /* (2026-12-05, lobby 2.7) a set watched from the bracket ("wt"; w_tid 0: none): its game's group, go (both its players
+     * ready: the game starts now), the game's number, on (that game is being played), this game's seat among the watchers
+     * (2.., 255: not waited for), "A vs B"; this player's own set: its watchers' group and how many to wait for ("sp") */
+    int w_tid, w_set, w_go, w_game, w_on, w_seat; uint32_t w_gid; char w_names[80];
+    uint32_t sp_gid; int sp_n;
+} NetTourney;
+void net_tourney_get(NetTourney *out);           /* never blocks; while the Tournament screen asks, the lobby is asked every second. (big: keep it static) */
+void net_tourney_peek(NetTourney *out);          /* the same, without asking the lobby more often */
+void net_tourney_look(int tid);
+void net_tourney_create(const char *name, int bo, int bo_top8, int bo_finals, int bans, int stocks, int noshow_min);   /* noshow_min: 0 = never */
+enum { NET_T_SIGNUP = 1, NET_T_WITHDRAW = 2, NET_T_START = 4, NET_T_CANCEL = 5, NET_T_CHECKIN = 13, NET_T_OPEN_CHECKIN = 14 };
+void net_tourney_simple(int op, int tid);        /* NET_T_* */
+void net_tourney_seed_mode(int tid, int mode);   /* 0 rating, 1 random, 2 manual */
+void net_tourney_move(int tid, int from, int to);
+void net_tourney_dq(int tid, int entrant);
+void net_tourney_result(int tid, int set, int winner);   /* the organizer's: the set to side 0 / 1, -1 clears it */
+void net_tourney_decide(int tid, int set, int side);     /* (2.6) the organizer on a set's game: side 0 / 1 wins it, -1 played again */
+void net_tourney_hold(int tid, int set);                 /* (2.6) the organizer stops a set (until a decision) */
+enum { NET_T_PROBLEM_LAG = 0, NET_T_PROBLEM_RULES, NET_T_PROBLEM_CHEAT, NET_T_PROBLEM_OTHER };
+void net_tourney_problem(int reason);                    /* (2.6) this player reports a problem with its set (NET_T_PROBLEM_*) */
+void net_tourney_stage(int tid, int set, const char *stage);
+const char *net_tourney_stage_name(const char *stage);   /* "battle_field" -> "Battlefield" */
+int net_tourney_queued(void);                    /* (net_session.c) this player has a set to play now */
+int net_tourney_turn(void);                      /* ... and both players are ready: the match may start */
+void net_tourney_ready(uint64_t chara, int confirm);     /* at the set-up with that fighter (sent until acknowledged) */
+void net_tourney_unready(void);
+int net_tourney_match(char *stage, int n, int *stocks);  /* the set's stage (internal name) and stocks for the host's proposal; 0: none */
+int net_tourney_start(void);                     /* (2026-12-05, the Tournament screen) both ready: the fight from the main menu now (1: asked for) */
+int net_tourney_in_match(void);                  /* a tournament game started here is on */
+long long net_tourney_over_ms(void);             /* ms since the last tournament game here ended (-1: none) */
+void net_tourney_watch(int tid, int set);        /* (lobby 2.7) watch that set of that tournament from its next game on (set -1: stop) */
+int net_tourney_watch_start(void);               /* (the Tournament screen) the watched set's game starts: the fight from the main menu, to watch it (1: asked for) */
+int net_tourney_watch_pending(uint32_t *gid, int *seat);  /* (net_session.c) this game's fight is a watched set's game: its group, this game's seat */
+int net_tourney_spec(uint32_t *gid, int *n);     /* (net_session.c) this player's set: its watchers' group, how many to wait for (0: no set) */
+
 /* (2026-11-21, lobby 1.9) A HALL: a room where several pairs play rollback matches at the same time (Smash versus). It
  * has a code of 5 characters and stations of two players, who play each other until one stands up. A player sits at a
  * station (and waits there for a rival) or challenges a free player; when the other accepts both sit at a new station.
  * While this player sits at a station a Smash (versus) match waits for the rival and searches the lobby for it by itself
  * (net_session.c rbn_handshake, through net_arena_queued / net_arena_turn). */
 enum { NET_HALL_OUT = 0, NET_HALL_IN, NET_HALL_NONE, NET_HALL_FULL };                 /* status */
-enum { NET_HP_FREE = 0, NET_HP_SEATED, NET_HP_MATCHED, NET_HP_PLAYING };              /* a player's state */
-enum { NET_HALL_LEAVE = 0, NET_HALL_ENTER = 1, NET_HALL_MAKE = 3, NET_HALL_CHALLENGE, NET_HALL_ACCEPT, NET_HALL_DECLINE, NET_HALL_SIT, NET_HALL_STAND, NET_HALL_CANCEL };
-typedef struct { uint32_t ip; char name[33]; int state, station; } NetHallMember;
-typedef struct { int number, playing; uint32_t p1, p2; int w1, w2; } NetHallStation;
+enum { NET_HP_FREE = 0, NET_HP_SEATED, NET_HP_MATCHED, NET_HP_PLAYING, NET_HP_QUEUED /* (lobby 2.2) in a station's line: watches its matches */ };              /* a player's state */
+enum { NET_HALL_LEAVE = 0, NET_HALL_ENTER = 1, NET_HALL_LOOK = 2 /* (2.1) the open halls: net_hall_list */, NET_HALL_MAKE = 3, NET_HALL_CHALLENGE, NET_HALL_ACCEPT, NET_HALL_DECLINE, NET_HALL_SIT, NET_HALL_STAND, NET_HALL_CANCEL,
+       NET_HALL_READY, NET_HALL_NOT_READY /* (2026-12-04, lobby 2.1) + in the hall's screen: the match starts when both players are */,
+       NET_HALL_QUEUE, NET_HALL_UNQUEUE /* (2026-12-04, lobby 2.2) in line at the station `argument` / out of the line */,
+       NET_HALL_BACK /* (2026-12-04, lobby 2.3) this game is back in the hall after its match (its results over): the station's next match waits for everyone */ };
+#define NET_HALL_STATIONS 30                    /* (2026-12-05, owner, lobby 2.4) stations of the one Custom Room */
+typedef struct { uint32_t ip; char name[33]; int state, station; int rank, rating; } NetHallMember;      /* (lobby 2.5) rank: NET_RANK_* (0 none), rating (0 none) */
+#define NET_HALL_MEMBERS 100                    /* (2026-12-05, lobby 2.5) the whole room (HALL_ROSTER) */
+typedef struct { int number, playing; uint32_t p1, p2; int w1, w2; int nq; uint32_t q[6];
+                 int fl[2]; uint8_t qf[6]; int fl_known, left; uint32_t ch[2]; } NetHallStation;      /* (2.2) nq, q: its line; (2.3) fl: its players' flags (1 ready, 2 its game at the match start), qf: its line's (2 here to watch); (2.8) ch: its players' fighters (CRC-32 of "ui_chara_<name>", 0 unknown) */
 typedef struct {
     int known;                              /* the lobby answered lately (0: not yet, or an older lobby without halls) */
     int asked;                              /* this game asks to be in a hall */
@@ -164,21 +257,50 @@ typedef struct {
     uint32_t opp; char opp_name[33];        /* the other player of its station */
     uint32_t from; char from_name[33];      /* who challenges this player (0 nobody) */
     uint32_t to;                            /* whom this player challenges (0 nobody) */
-    int nmembers; NetHallMember members[30];
-    int nstations; NetHallStation stations[16];
+    int nmembers; NetHallMember members[NET_HALL_MEMBERS];      /* (lobby 2.5: everyone, with rank and rating, from HALL_ROSTER) */
+    int total;                              /* (lobby 2.4) everyone in the hall (members[] holds the ones that matter to this player first) */
+    int nstations; NetHallStation stations[NET_HALL_STATIONS];
+    int ready_me, ready_opp;                /* (lobby 2.1) this player / the other one of its station ready to start; -1: an older lobby (+ starts at once) */
+    int sp_watch;                           /* (2.2) this player was in line before that match started: it watches it (a match already on: the next one) */
+    int sp_known; uint32_t sp_gid; int sp_seat, sp_station, sp_playing, sp_both, sp_nq;      /* (lobby 2.2) this player's station or line: its match id, the seat (0 / 1 fighters, 2 + place in line, 255 none), playing, both ready, line length */
 } NetHall;
 void net_hall_get(NetHall *out);            /* never blocks */
 void net_hall_op(int op, uint32_t arg, const char *code);    /* NET_HALL_*: arg = a player's address or a station number; code for ENTER */
 const char *net_hall_name(const NetHall *h, uint32_t ip);    /* a member's name ("" unknown) */
+/* (2026-12-04, lobby 2.1) every hall is public: net_hall_op(NET_HALL_LOOK) asks the lobby for the open halls of this
+ * build and lobby code (the Custom Room page's "Join a room"); the answer, the fullest first: */
+typedef struct { char code[6]; int members, playing; char owner[33]; } NetHallListEntry;
+typedef struct { int known; unsigned long long age_ms; int n; NetHallListEntry halls[20]; } NetHallList;      /* known 0: no answer yet (an older lobby) */
+void net_hall_list(NetHallList *out);       /* never blocks */
 /* the fighter chosen in the hall's screen (its internal name, as in ui_chara_<name>; "" = the one of the game's own
  * character select): used for this player's side of a hall's match (debug_mode.c hs_apply, net_session.c) */
 void net_hall_pick_set(const char *internal);
 const char *net_hall_pick(void);
+int net_pick_colour(void);                       /* (2026-12-05, owner) the colour chosen in the Custom Room / Tournament fighter grid: 0..7, -1 none */
+void net_pick_colour_set(int colour);
+/* (2026-12-04) the stage chosen in the hall's screen (its internal name, as in ui_stage_<name>, one of the legal ones;
+ * "" = none): this player's stage pick for the hall's matches (debug_mode.c hs_apply; the handshake draws one of the two
+ * players' picks), hazards off */
+/* (2026-12-04) the name-tag profile (controls) chosen in the hall's screen for this player's matches: its index in the save,
+ * -1 = none (the game's default controls) */
+void net_hall_ctl_set(int profile, const char *name);
+int net_hall_ctl(void);
+const char *net_hall_ctl_name(void);
+void net_hall_stage_set(const char *internal);
+const char *net_hall_stage(void);
+uint64_t net_hall_stage_id(void);
+uint64_t net_hall_stage_music(uint64_t stage_id);      /* (2026-12-04) a music track of that legal stage, as its Stage screen sets it (0: unknown) */          /* its ui_stage value, 0 = none (not in a hall, halls off, nothing chosen) */
 uint64_t net_hall_chara(void);              /* its ui_chara value, 0 = none (not in a hall, halls off, nothing chosen) */
 /* (2026-11-22) matches started from the hall's screen. net_hall_member: in a hall (halls on). net_hall_get_ready: the port
  * plays the game's screens itself until the game waits for the hall's matches (nnhid.c: the hall's pilot). After a match the
  * two of a station play again only when each has said so (net_hall_ready_set(1): "Rematch"); a new rival needs no word. */
 int net_hall_member(void);
+/* (2026-12-04, lobby 2.2) the match of this player's station or line: 1 = known (gid its id, seat 0 / 1 a fighter, >= 2 in its
+ * line: a spectator; nq the line's length; go: it is being played or both players are ready) */
+int net_hall_watch(uint32_t *gid, int *seat, int *nq, int *go);
+/* (2026-12-04, owner) in line at a station whose match is already on: watch that one now (from its start, faster until the
+ * view catches up) instead of the next one */
+void net_hall_watch_now(void);
 void net_hall_get_ready(void);
 int net_hall_ready(void);
 void net_hall_ready_set(int on);

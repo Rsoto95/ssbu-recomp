@@ -57,6 +57,38 @@ class P(T.Fake):
             num, playing, p1, p2, w1, w2 = struct.unpack_from(">BBIIHH", b, o)
             d["stations"][num] = (playing, p1, p2, w1, w2)
             o += 14
+        d["ready"] = None
+        if b[o:o + 2] == b"RD":                     # 2.1: this player ready, the other one of its station ready
+            d["ready"] = (b[o + 2], b[o + 3])
+            o += 4
+        d["sp"], d["lines"] = None, {}
+        if b[o:o + 2] == b"SP":                     # 2.2: gid, seat, station, playing, both ready, line length
+            d["sp"] = struct.unpack_from(">IBBBBB", b, o + 2)
+            o += 11
+        if b[o:o + 2] == b"QU":                     # 2.2: every station's line
+            n, o = b[o + 2], o + 3
+            for _ in range(n):
+                num, ln = b[o], b[o + 1]
+                d["lines"][num] = list(struct.unpack_from(">%dI" % ln, b, o + 2))
+                o += 2 + 4 * ln
+        d["st"] = {}
+        if b[o:o + 2] == b"ST":                     # 2.3: every station: its players' flags, its line's flags
+            n, o = b[o + 2], o + 3
+            for _ in range(n):
+                num, f1, f2, ln = b[o], b[o + 1], b[o + 2], b[o + 3]
+                d["st"][num] = ((f1, f2), list(b[o + 4:o + 4 + ln]), b[o + 4 + ln])      # (2.3: + the seconds left to press +)
+                o += 5 + ln
+        d["total"] = None
+        if b[o:o + 2] == b"NM":                     # 2.4: everyone in the hall
+            d["total"], o = b[o + 2], o + 3
+        d["ch"] = {}
+        if b[o:o + 2] == b"CH":                     # 2.8: every station's fighters
+            n, o = b[o + 2], o + 3
+            for _ in range(n):
+                d["ch"][b[o]] = struct.unpack_from(">II", b, o + 1)
+                o += 9
+        if status != L.HS_IN:                       # (out of a hall: the fixed part only)
+            return d
         assert o == len(b), (o, len(b))
         return d
 
@@ -71,6 +103,9 @@ class P(T.Fake):
 
 def play(a, b, sid):
     """a and b search a rollback match and exchange messages both ways: (a's state, b's state) at MATCHED"""
+    for x in (a, b):                                # 2.3: their games are back in the hall (after the last match), and + pressed
+        x.ask(L.H_BACK)
+        x.ask(L.H_READY)
     a.match(2, sid)
     time.sleep(0.15)
     b.match(2, sid + 1)
@@ -99,6 +134,17 @@ def run(lob):
     check("four more came in by the code", s["status"] == L.HS_IN and sorted(s["members"]) == ["Ana", "Beto", "Caro", "Dani", "Eva"], s)
     check("everyone is told (Ana sees five)", len(a.ask()["members"]) == 5)
 
+    # ---- 2.1: every hall is public: a player in no hall asks for the list (the Custom Room page's "Join a room")
+    out.hall(L.H_LOOK)
+    b_ = out.rx(L.HALL_LIST, 1.5)
+    n, o, got = b_[0], 1, []
+    for _ in range(n):
+        hc, members, playing, ln = b_[o:o + 5], b_[o + 5], b_[o + 6], b_[o + 7]
+        got.append((hc, members, playing, b_[o + 8:o + 8 + ln].decode()))
+        o += 8 + ln
+    check("the hall list: Ana's hall, its code, five in it, nobody playing", got == [(code, 5, 0, "Ana")] and o == len(b_), got)
+    check("asking for the list does not put the player in a hall", out.ask()["status"] == L.HS_OUT)
+
     # ---- a station: two sit, they are paired with each other only
     s = a.ask(L.H_SIT, 0)
     check("Ana sits: station 1, alone", s["state"] == L.HP_SEATED and s["station"] == 1 and s["stations"] == {1: (0, a.ip, 0, 0, 0)}, s)
@@ -113,6 +159,18 @@ def run(lob):
     check("Beto sits at station 1: both matched", s["state"] == L.HP_MATCHED and s["opp"] == a.ip and s["opp_name"] == b"Ana", s)
     check("Ana is told: matched against Beto", a.hstate()["opp"] == b.ip)
     check("Caro cannot sit at the full station", c.ask(L.H_SIT, 1)["state"] == L.HP_FREE)
+    # ---- 2.1: ready, both
+    check("nobody ready yet", a.ask()["ready"] == (0, 0))
+    s = a.ask(L.H_READY)
+    check("Ana ready: Ana sees herself ready, Beto not", s["ready"] == (1, 0), s["ready"])
+    check("Beto is told Ana is ready", b.hstate()["ready"] == (0, 1))
+    s = b.ask(L.H_READY)
+    check("Beto ready too: both", s["ready"] == (1, 1), s["ready"])
+    check("Ana sees both ready", a.hstate()["ready"] == (1, 1))
+    s = a.ask(L.H_NOT_READY)
+    check("not ready again", s["ready"] == (0, 1))
+    cs = c.ask()["st"]; check("2.3: Caro sees each player's flag at station 1 (Ana not, Beto ready)", cs.get(1, ((9, 9), []))[0] == (0, 1), cs)
+    a.ask(L.H_READY)
 
     # ---- a challenge: another pair, at the same time
     out.ping()
@@ -127,6 +185,7 @@ def run(lob):
     check("the challenger is player 1 of the station", s["stations"].get(2, (0, 0, 0))[1:3] == (c.ip, d.ip) and s["to"] == 0, s)
 
     # ---- both pairs search at once: each one meets its own rival
+    c.ask(L.H_READY), d.ask(L.H_READY)
     a.match(2, 200), c.match(2, 300)
     time.sleep(0.2)
     d.match(2, 301), b.match(2, 201)
@@ -197,11 +256,99 @@ def run(lob):
     time.sleep(0.2)
 
 
+def run_line(lob):
+    """2.2: a station's line (the ones in it watch), the winner stays, the loser to the back"""
+    X, C = b"ssbu-recomp-ldn1-13.0.5", b"public"
+    h, i, j, k = (P(lob, n, X, T.mods(), C) for n in ("Hugo", "Ines", "Juan", "Kim"))
+    for x in (h, i, j, k):
+        x.join()
+    code = h.ask(L.H_MAKE)["code"]
+    for x in (i, j, k):
+        x.ask(L.H_STAY, 0, code)
+    h.ask(L.H_SIT, 1)
+    s = i.ask(L.H_SIT, 1)
+    check("line: Hugo and Ines at station 1", s["stations"][1][1:3] == (h.ip, i.ip) and s["sp"][1] == 1 and s["sp"][5] == 0, s)
+    s = j.ask(L.H_QUEUE, 1)
+    check("line: Juan in line at station 1: queued, seat 2 (place 1)", s["state"] == L.HP_QUEUED and s["sp"][1:3] == (2, 1) and s["lines"] == {1: [j.ip]}, s)
+    s = k.ask(L.H_QUEUE, 1)
+    check("line: Kim behind him: seat 3, line of 2", s["sp"][1] == 3 and s["sp"][5] == 2 and s["lines"][1] == [j.ip, k.ip], s)
+    gid = s["sp"][0]
+    h.ask(L.H_READY)
+    i.ask(L.H_READY)
+    s = j.hstate()
+    check("line: both fighters ready: the line sees it (same match id)", s["sp"][4] == 1 and s["sp"][0] == gid, s["sp"])
+    j.match(2, 980)
+    time.sleep(0.5)
+    check("line: a player in line is never paired", j.state()[1] != L.MS_MATCHED)
+    j.match(0, 980)
+    play(h, i, 990)
+    s = j.ask()
+    check("line: the match is being played (the line sees it)", s["sp"][3] == 1 and s["sp"][0] == gid, s["sp"])
+    h.result(7101, i.ip, 0, 2, 0)
+    i.result(7101, h.ip, 1, 2, 0)
+    time.sleep(0.3)
+    s = h.ask()
+    check("line: Hugo won: he stays (player 1), Juan sits (player 2)", s["stations"][1][1:3] == (h.ip, j.ip) and s["state"] == L.HP_MATCHED, s["stations"])
+    check("line: Kim first now, Ines at the back; a new match id", s["lines"].get(1) == [k.ip, i.ip] and s["sp"][0] != gid, (s["lines"], s["sp"]))
+    s = i.ask()
+    check("line: Ines is queued, seat 3", s["state"] == L.HP_QUEUED and s["sp"][1] == 3, s)
+    # 2.3: the next match waits until everyone is back (Hugo and Ines played it); Juan was not in it
+    h.ask(L.H_READY)
+    j.ask(L.H_READY)
+    h.match(2, 1001)
+    time.sleep(0.15)
+    j.match(2, 1002)
+    time.sleep(0.5)
+    h.match(2, 1001), j.match(2, 1002)
+    check("2.3: Hugo and Juan search, but Ines (the loser) is not back: not paired", h.state()[1] != L.MS_MATCHED and j.state()[1] != L.MS_MATCHED)
+    st1 = i.ask()["st"][1]
+    check("2.3: the line's flags say Ines (second in line) is away, Kim is not", (st1[1][1] & 4) and not (st1[1][0] & 4), st1)
+    h.ask(L.H_BACK)
+    time.sleep(0.3)
+    h.match(2, 1001)                                # (the game says its search again every 2 s: how it stands)
+    check("2.3: Hugo back, Ines still away: not paired", h.state()[1] != L.MS_MATCHED)
+    i.ask(L.H_BACK)
+    check("2.3: Ines back: everyone is: the station's two are paired", h.until(L.MS_MATCHED)[4] == j.ip)
+    h.match(0, 1001), j.match(0, 1002)
+    time.sleep(0.2)
+    s = k.ask(L.H_UNQUEUE)
+    check("line: Kim leaves the line: free", s["state"] == L.HP_FREE and s["lines"].get(1) == [i.ip], s)
+    j.ask(L.H_STAND)
+    s = i.ask()
+    check("line: Juan stands up: Ines, first in line, sits", s["stations"][1][1:3] == (h.ip, i.ip) and s["state"] == L.HP_MATCHED and not s["lines"], s)
+    s = k.ask(L.H_QUEUE, 1)
+    j.ask(L.H_QUEUE, 1)
+    play(h, i, 995)
+    i.result(7102, h.ip, 1, 1, 1, L.F_STOCKS_FALLS | 2)
+    time.sleep(0.3)
+    s = h.ask()
+    check("line: a match with no winner: nobody moves", s["stations"][1][1:3] == (h.ip, i.ip) and s["lines"].get(1) == [k.ip, j.ip], (s["stations"], s["lines"]))
+    # 2.3: + within HALL_READY_FOR s (4 here) once everyone is back; who does not press it goes to the back of the line
+    h.ask(L.H_BACK)
+    time.sleep(1.2)
+    s = h.ask(); check("2.3: Ines not back yet: no countdown", s["st"][1][2] == 0, (s["st"], s["stations"], s["lines"]))
+    i.ask(L.H_BACK)
+    time.sleep(1.2)
+    s = h.ask(L.H_READY)
+    check("2.3: everyone back: the countdown runs (seconds left 1..4)", 1 <= s["st"][1][2] <= 4, s["st"])
+    for _ in range(5):                              # (everyone still here: the lobby drops a player silent for 10 s)
+        time.sleep(0.9)
+        for x in (i, j, k):
+            x.hall(L.H_STAY)
+    s = h.ask()
+    check("2.3: Ines did not press +: to the back of the line, Kim sits; Hugo (ready) stays", s["stations"][1][1:3] == (h.ip, k.ip) and s["lines"].get(1) == [j.ip, i.ip], (s["stations"], s["lines"]))
+    check("2.3: Hugo stays ready, Kim must press +", s["ready"] == (1, 0), s["ready"])
+    for x in (h, i, j, k):
+        x.hall(L.H_LEAVE)
+        x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
+    time.sleep(0.2)
+
+
 def main():
     port = T.free_port()
     proc = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "ssbu_lobby.py"), "--bind", "127.0.0.1", "--port", str(port), "--stats", "0",
                              "--status-port", str(T.free_tcp_port()), "--search-secs", "30", "--match-secs", "60"],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ, SSBU_LOBBY_HALL_READY_FOR="4"))
     lines = []
     threading.Thread(target=lambda: lines.extend(iter(proc.stdout.readline, "")), daemon=True).start()
     try:
@@ -209,6 +356,7 @@ def main():
         while time.time() < deadline and not any("UDP" in l for l in lines) and proc.poll() is None:
             time.sleep(0.05)
         run(("127.0.0.1", port))
+        run_line(("127.0.0.1", port))
     except Exception:
         global fails
         fails += 1

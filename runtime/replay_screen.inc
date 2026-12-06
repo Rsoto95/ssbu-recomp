@@ -1,0 +1,323 @@
+/* replay_screen.inc - (2026-12-05, owner: "dentro de Ranked Room haya un boton de replays que te lleve a otra pantalla en
+ * donde esten guardadas todas las peleas solo para repetir y dentro de las peleas que podas ponerlo x2 x3 x4 y ponerle
+ * pausa y retroceso") THE REPLAYS SCREEN and the bar shown while a replay plays. Included by menu.cpp after the Tournament
+ * screen (the same hs_* helpers, the game's font and pictures). plan/replays.md.
+ *
+ * Every online fight of the group is kept on the server (tools/net/replays.py); run.py's replay agent answers this screen
+ * through small files in the replays folder (replay.c rpl_dir): want_list.txt -> list.tsv / list_err.txt, want_get.txt ->
+ * <id>.ssbr / get_err.txt. With no server (or no answer) the list is this PC's own files.
+ *
+ * Opened from the Ranked Room's screen (Y, while free). A: watch (the game goes from the main menu to the fight, played
+ * from the file: replay.c), Y: search a player's name, B: back to the Ranked Room. Down past the last row: older ones.
+ * While a replay plays: + pause, R faster (x2 x3 x4), L slower, left: back 5 s (up to 30 s), hold B: leave. At its end the screen comes back. */
+extern "C" {
+const char *rpl_dir(void);
+int rpl_play_start(const char *path, char *err, int n);
+int rpl_play_take_done(void);
+void rpl_play_pause(int on);
+int rpl_play_paused(void);
+void rpl_play_set_speed(int k);
+int rpl_play_speed(void);
+void rpl_play_quit(void);
+int rpl_play_quitting(void);
+int rpl_play_info(char names[2][32], long long *frames);
+void rpl_play_rewind(int frames);
+int rpl_play_can_rewind(void);
+int rpl_file_summary(const char *path, char names[2][32], uint32_t *frames, uint64_t *created, int *winner, int stocks[2], uint64_t chara[2]);
+long long rbn_cur_frame(void);
+int match_start_on_main_menu(void);
+}
+enum { RS_MAX = 300, RS_PAGE = 50 };
+typedef struct {
+    long long id;                                       /* the server's id; 0: a file of this PC only (path) */
+    long long created; uint32_t frames; int winner, stocks[2];
+    char name[2][32], fighter[2][24], stage[40], art[2][24];
+    char path[300];
+} RsRow;
+static RsRow g_rs_rows[RS_MAX]; static int g_rs_n, g_rs_row, g_rs_more, g_rs_local;
+static volatile LONG g_rs_q_busy, g_rs_q_done;          /* (g_rs_open: menu.cpp) */
+static int g_rs_state;                                  /* 0 idle, 1 the list asked for, 2 a file asked for */
+static ULONGLONG g_rs_t;                                /* when it was asked */
+static long long g_rs_want;                             /* the replay asked for */
+static char g_rs_q[48], g_rs_q_new[48], g_rs_msg[200];
+static int g_rs_reopen;                                 /* a replay is over: the screen again once the main menu is up */
+static ULONGLONG g_rs_b_t0;                             /* B held while a replay plays */
+
+static int rs_has(const char *s, const char *q) {      /* q in s, case ignored (ASCII) */
+    for (; *s; s++) { size_t k = 0; while (q[k] && s[k] && tolower((unsigned char)s[k]) == tolower((unsigned char)q[k])) k++; if (!q[k]) return 1; }
+    return !q[0];
+}
+static void rs_path(char *out, size_t n, const char *name) { snprintf(out, n, "%s/%s", rpl_dir(), name); }
+static int rs_exists(const char *name) { char p[400]; rs_path(p, sizeof p, name); DWORD a = GetFileAttributesA(p); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
+static void rs_remove(const char *name) { char p[400]; rs_path(p, sizeof p, name); DeleteFileA(p); }
+static int rs_write(const char *name, const char *text) {
+    char p[400], t[420]; rs_path(p, sizeof p, name); snprintf(t, sizeof t, "%s.tmp", p);
+    CreateDirectoryA(rpl_dir(), NULL);
+    FILE *f = fopen(t, "wb"); if (!f) return 0;
+    fputs(text, f); fclose(f);
+    DeleteFileA(p); return MoveFileExA(t, p, 1) != 0;
+}
+static int rs_read(const char *name, char *out, size_t n) {
+    char p[400]; rs_path(p, sizeof p, name);
+    FILE *f = fopen(p, "rb"); if (!f) return -1;
+    size_t k = fread(out, 1, n - 1, f); fclose(f); out[k] = 0;
+    return (int)k;
+}
+static void rs_fighter(const char *hex, char *art, size_t n) {          /* a ui_chara value (hex) -> the picture's id */
+    art[0] = 0;
+    int i = tt_fighter_of(strtoull(hex, NULL, 16));
+    if (i >= 0) snprintf(art, n, "%s", k_hall_fighters[i].id);
+}
+static void rs_ask_list(int older) {
+    char t[100];
+    if (!older) { g_rs_n = 0; g_rs_row = 0; g_rs_more = 0; g_rs_local = 0; }
+    long long before = older && g_rs_n ? g_rs_rows[g_rs_n - 1].id : 0;
+    rs_remove("list.tsv"); rs_remove("list_err.txt");
+    snprintf(t, sizeof t, "%lld\t%s", before, g_rs_q);
+    rs_write("want_list.txt", t);
+    g_rs_state = 1; g_rs_t = GetTickCount64(); g_rs_msg[0] = 0;
+    printf("menu: replays: the list asked for (older than %lld, search \"%s\")\n", before, g_rs_q); fflush(stdout);
+}
+static void rs_take_list(void) {                        /* list.tsv (replays.py ReplayStore.tsv) */
+    static char buf[256 * 1024];
+    if (rs_read("list.tsv", buf, sizeof buf) < 0) return;
+    rs_remove("list.tsv");
+    int got = 0;
+    for (char *line = buf, *nx; line && *line; line = nx) {
+        nx = strchr(line, '\n'); if (nx) *nx++ = 0;
+        char *c[16]; int k = 0;
+        for (char *p = line; k < 16; ) { c[k++] = p; char *tab = strchr(p, '\t'); if (!tab) break; *tab = 0; p = tab + 1; }
+        if (k < 15 || g_rs_n >= RS_MAX) continue;
+        RsRow *r = &g_rs_rows[g_rs_n++]; memset(r, 0, sizeof *r);
+        r->id = atoll(c[0]); r->created = atoll(c[1]); r->frames = (uint32_t)atol(c[2]); r->winner = atoi(c[3]); r->stocks[0] = atoi(c[4]); r->stocks[1] = atoi(c[5]);
+        snprintf(r->name[0], 32, "%s", c[6]); snprintf(r->name[1], 32, "%s", c[7]);
+        snprintf(r->fighter[0], 24, "%s", c[8]); snprintf(r->fighter[1], 24, "%s", c[9]); snprintf(r->stage, sizeof r->stage, "%s", strcmp(c[10], "?") ? c[10] : "");
+        rs_fighter(c[11], r->art[0], 24); rs_fighter(c[12], r->art[1], 24);
+        got++;
+    }
+    g_rs_more = got >= RS_PAGE; g_rs_state = 0;
+    printf("menu: replays: %d in the list (%d new)\n", g_rs_n, got); fflush(stdout);
+}
+static void rs_list_local(const char *why) {            /* no server: this PC's own replays (newest first) */
+    char pat[400]; rs_path(pat, sizeof pat, "*.ssbr");
+    g_rs_n = 0; g_rs_row = 0; g_rs_more = 0; g_rs_local = 1; g_rs_state = 0;
+    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (g_rs_n >= RS_MAX) break;
+            RsRow *r = &g_rs_rows[g_rs_n]; memset(r, 0, sizeof *r);
+            rs_path(r->path, sizeof r->path, fd.cFileName);
+            uint64_t ch[2], cr; uint32_t fr;
+            if (!rpl_file_summary(r->path, r->name, &fr, &cr, &r->winner, r->stocks, ch)) continue;
+            if (g_rs_q[0] && !rs_has(r->name[0], g_rs_q) && !rs_has(r->name[1], g_rs_q)) continue;
+            r->frames = fr; r->created = (long long)cr;
+            for (int i = 0; i < 2; i++) { int fi = tt_fighter_of(ch[i]); if (fi >= 0) { snprintf(r->art[i], 24, "%s", k_hall_fighters[fi].id); snprintf(r->fighter[i], 24, "%s", k_hall_fighters[fi].name); } }
+            g_rs_n++;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    for (int i = 1; i < g_rs_n; i++) for (int j = i; j > 0 && g_rs_rows[j].created > g_rs_rows[j - 1].created; j--) { RsRow t = g_rs_rows[j]; g_rs_rows[j] = g_rs_rows[j - 1]; g_rs_rows[j - 1] = t; }
+    snprintf(g_rs_msg, sizeof g_rs_msg, "%s: the replays kept on this PC (%d).", why, g_rs_n);
+    printf("menu: replays: %s: this PC's own files (%d)\n", why, g_rs_n); fflush(stdout);
+}
+static void rs_show(int on, const char *why) {
+    if (on == (g_rs_open != 0)) return;
+    InterlockedExchange(&g_rs_open, on ? 1 : 0);
+    InterlockedExchange(&g_guard, 1);                    /* (closing: nothing reaches the game until every button is up) */
+    if (!on) g_closed_at = g_frame;
+    if (on) rs_ask_list(0);
+    printf("menu: replays screen %s (%s)\n", on ? "opened" : "closed", why); fflush(stdout);
+}
+static DWORD WINAPI rs_search_thread(LPVOID) {
+    wchar_t out[48] = L"", init[48]; MultiByteToWideChar(CP_UTF8, 0, g_rs_q, -1, init, 48);
+    int r = osk_run(L"Search replays", L"A player's name (empty: every replay)", init, 32, 0, 0, out);
+    if (r == 1) WideCharToMultiByte(CP_UTF8, 0, out, -1, g_rs_q_new, sizeof g_rs_q_new, NULL, NULL);
+    InterlockedExchange(&g_rs_q_done, r == 1 ? 1 : 2);
+    InterlockedExchange(&g_rs_q_busy, 0);
+    return 0;
+}
+static void rs_start(const RsRow *r) {
+    char path[400], err[200];
+    if (r->path[0]) snprintf(path, sizeof path, "%s", r->path);
+    else { char nm[40]; snprintf(nm, sizeof nm, "%lld.ssbr", r->id); rs_path(path, sizeof path, nm); }
+    if (!match_start_on_main_menu()) { snprintf(g_rs_msg, sizeof g_rs_msg, "A replay starts from the main menu: wait for it, then press A again."); return; }
+    if (!rpl_play_start(path, err, sizeof err)) { snprintf(g_rs_msg, sizeof g_rs_msg, "Could not play it: %s.", err); return; }
+    rs_show(0, "a replay starts");
+}
+/* (menu.cpp, every frame, before the Ranked Room's screen) 1 = this screen took the pads */
+static int replay_screen_tick(uint64_t b, uint64_t down) {
+    if (rpl_play_take_done()) g_rs_reopen = 1;
+    if (g_rs_reopen && !rpl_play_active() && match_start_on_main_menu() && !g_open) { g_rs_reopen = 0; rs_show(1, "the replay is over"); }
+    {   /* (TEST ONLY) SSBU_REPLAY_TEST=<file>: played once from the main menu by itself; SSBU_REPLAY_TEST_ACTS=<frame>:<act>,...
+         * acts: x1..x4 (speed), p<ms> (pause that long), r<frames> (back), q (leave) */
+        static const char *rt = getenv("SSBU_REPLAY_TEST"); static int started; static ULONGLONG t0;
+        if (rt && *rt && !started && match_start_on_main_menu() && !g_open && (!t0 || GetTickCount64() - t0 > 3000)) {
+            if (!t0) t0 = GetTickCount64();
+            else { char err[200]; started = rpl_play_start(rt, err, sizeof err); printf("replay test: start %s: %s\n", rt, started ? "ok" : err); fflush(stdout); }
+        }
+        static const char *acts = getenv("SSBU_REPLAY_TEST_ACTS"); static int ai; static ULONGLONG pause_until;
+        if (acts && rpl_play_active() == 2) {
+            long long cur = rbn_cur_frame();
+            if (pause_until && GetTickCount64() >= pause_until) { pause_until = 0; rpl_play_pause(0); printf("replay test: pause over at %lld\n", cur); fflush(stdout); }
+            const char *p = acts; for (int k = 0; k < ai && p; k++) { p = strchr(p, ','); if (p) p++; }
+            long long af; char ac[16];
+            if (p && *p && sscanf(p, "%lld:%15[^,]", &af, ac) == 2 && cur >= af && !pause_until) {
+                ai++;
+                if (ac[0] == 'x') rpl_play_set_speed(atoi(ac + 1));
+                else if (ac[0] == 'p') { rpl_play_pause(1); pause_until = GetTickCount64() + (ULONGLONG)atoi(ac + 1); }
+                else if (ac[0] == 'r') rpl_play_rewind(atoi(ac + 1));
+                else if (ac[0] == 'q') rpl_play_quit();
+                printf("replay test: %s at frame %lld\n", ac, cur); fflush(stdout);
+            }
+        }
+    }
+    if (rpl_play_active() == 2) {                        /* the replay's bar: its keys */
+        if (g_open) return 0;
+        if (down & BIT(B_PLUS)) { rpl_play_pause(!rpl_play_paused()); printf("menu: replay %s\n", rpl_play_paused() ? "paused" : "goes on"); fflush(stdout); }
+        if (down & BIT(B_R)) { rpl_play_set_speed(rpl_play_speed() + 1); printf("menu: replay x%d\n", rpl_play_speed()); fflush(stdout); }
+        if (down & BIT(B_L)) { rpl_play_set_speed(rpl_play_speed() - 1); printf("menu: replay x%d\n", rpl_play_speed()); fflush(stdout); }
+        if ((down & BIT(B_LEFT)) && rpl_play_can_rewind()) { rpl_play_rewind(5 * 60); printf("menu: replay: back 5 s\n"); fflush(stdout); }
+        if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 800 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)\n"); fflush(stdout); } }
+        else g_rs_b_t0 = 0;
+        return 0;                                        /* (the game's pads are the file's: nothing to keep from it) */
+    }
+    if (!g_rs_open) return 0;
+    if (g_open) { rs_show(0, "F1 opened"); return 0; }
+    LONG qd = InterlockedExchange(&g_rs_q_done, 0);
+    if (qd == 1) { snprintf(g_rs_q, sizeof g_rs_q, "%s", g_rs_q_new); rs_ask_list(0); }
+    if (g_rs_q_busy) return 1;
+    ULONGLONG now = GetTickCount64();
+    if (g_rs_state == 1) {                               /* the list asked for */
+        if (rs_exists("list.tsv")) rs_take_list();
+        else if (rs_exists("list_err.txt")) { char e[120]; rs_read("list_err.txt", e, sizeof e); rs_remove("list_err.txt"); char w[160]; snprintf(w, sizeof w, "No list from the server (%s)", e); rs_list_local(w); }
+        else if (now - g_rs_t > 8000) { rs_remove("want_list.txt"); rs_list_local("No answer from the server"); }
+    } else if (g_rs_state == 2) {                        /* a replay asked for */
+        char nm[40]; snprintf(nm, sizeof nm, "%lld.ssbr", g_rs_want);
+        if (rs_exists(nm)) { g_rs_state = 0; for (int i = 0; i < g_rs_n; i++) if (g_rs_rows[i].id == g_rs_want) { rs_start(&g_rs_rows[i]); break; } }
+        else if (rs_exists("get_err.txt")) { char e[120]; rs_read("get_err.txt", e, sizeof e); rs_remove("get_err.txt"); g_rs_state = 0; snprintf(g_rs_msg, sizeof g_rs_msg, "Could not download it (%s): press A to try again.", e); }
+        else if (now - g_rs_t > 30000) { rs_remove("want_get.txt"); g_rs_state = 0; snprintf(g_rs_msg, sizeof g_rs_msg, "The download took too long: press A to try again."); }
+        if (down & BIT(B_B)) { g_rs_state = 0; g_rs_msg[0] = 0; }
+        return 1;
+    }
+    int rows = g_rs_n + (g_rs_more ? 1 : 0);
+    if (rows) {
+        if (down & BIT(B_UP)) g_rs_row = (g_rs_row + rows - 1) % rows;
+        if (down & BIT(B_DOWN)) g_rs_row = (g_rs_row + 1) % rows;
+        if (g_rs_row >= rows) g_rs_row = rows - 1;
+    }
+    if (down & BIT(B_A) && g_rs_state == 0 && rows) {
+        if (g_rs_row >= g_rs_n) rs_ask_list(1);          /* "Older replays" */
+        else {
+            RsRow *r = &g_rs_rows[g_rs_row];
+            char nm[40]; snprintf(nm, sizeof nm, "%lld.ssbr", r->id);
+            if (r->path[0] || rs_exists(nm)) rs_start(r);
+            else {
+                char t[32]; snprintf(t, sizeof t, "%lld", r->id);
+                rs_remove("get_err.txt"); rs_write("want_get.txt", t);
+                g_rs_state = 2; g_rs_want = r->id; g_rs_t = now; g_rs_msg[0] = 0;
+                printf("menu: replays: replay %lld asked for\n", r->id); fflush(stdout);
+            }
+        }
+    }
+    if (down & BIT(B_Y)) { InterlockedExchange(&g_rs_q_busy, 1); CloseHandle(CreateThread(NULL, 0, rs_search_thread, NULL, 0, NULL)); }
+    if (down & BIT(B_X)) { if (g_rs_q[0]) { g_rs_q[0] = 0; rs_ask_list(0); } }
+    if (down & BIT(B_B)) {
+        rs_show(0, "B");
+        NetHall h; net_hall_get(&h);
+        if (h.known && h.status == NET_HALL_IN) hall_screen_show(1, "back from the replays");
+    }
+    return 1;
+}
+static void rs_time(char *out, size_t n, long long frames) { long long s = frames / 60; snprintf(out, n, "%lld:%02lld", s / 60, s % 60); }
+static void rs_when(char *out, size_t n, long long t) {
+    time_t tt = (time_t)t; struct tm lt; time_t now = time(NULL);
+    localtime_s(&lt, &tt);
+    long long ago = (long long)(now - tt);
+    if (ago < 3600) snprintf(out, n, "%lld min ago", ago < 60 ? 1 : ago / 60);
+    else if (ago < 86400) snprintf(out, n, "%lld h ago", ago / 3600);
+    else strftime(out, n, "%d/%m %H:%M", &lt);
+}
+static void draw_replay_bar(void) {                     /* while a replay plays: who, where, speed, keys */
+    char names[2][32]; long long frames;
+    if (g_open || !rpl_play_info(names, &frames)) return;
+    ImGuiIO &io = ImGui::GetIO(); ImDrawList *dl = ImGui::GetForegroundDrawList(); ImFont *f = ImGui::GetFont();
+    const float W = io.DisplaySize.x, H = io.DisplaySize.y;
+    long long cur = rbn_cur_frame(); if (cur > frames) cur = frames;
+    float y0 = H * 0.905f, y1 = H;
+    dl->AddRectFilledMultiColor(ImVec2(0, y0), ImVec2(W, y1), IM_COL32(0, 0, 0, 60), IM_COL32(0, 0, 0, 60), IM_COL32(0, 0, 0, 215), IM_COL32(0, 0, 0, 215));
+    char t[160], a[24], z[24]; rs_time(a, sizeof a, cur); rs_time(z, sizeof z, frames);
+    float fs = H * 0.026f, x = W * 0.03f, ty = y0 + H * 0.012f;
+    hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(255, 205, 60, 255), "REPLAY");
+    x += hs_w(f, fs, "REPLAY") + W * 0.015f;
+    snprintf(t, sizeof t, "%s  vs  %s", names[0][0] ? names[0] : "Player 1", names[1][0] ? names[1] : "Player 2");
+    hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(245, 245, 250, 255), t);
+    const char *state = rpl_play_quitting() ? "Leaving..." : rpl_play_paused() ? "PAUSED" : "";
+    char sp[16]; snprintf(sp, sizeof sp, "x%d", rpl_play_speed());
+    snprintf(t, sizeof t, "%s / %s   %s   %s", a, z, sp, state);
+    hs_text(dl, f, fs, ImVec2(W * 0.97f - hs_w(f, fs, t), ty), IM_COL32(245, 245, 250, 255), t);
+    float px0 = W * 0.03f, px1 = W * 0.97f, py = y0 + H * 0.05f;      /* the time line */
+    dl->AddRectFilled(ImVec2(px0, py), ImVec2(px1, py + H * 0.006f), IM_COL32(255, 255, 255, 50), H * 0.003f);
+    dl->AddRectFilled(ImVec2(px0, py), ImVec2(px0 + (px1 - px0) * (frames ? (float)cur / frames : 0), py + H * 0.006f), IM_COL32(255, 191, 64, 255), H * 0.003f);
+    float bx = px0, by = y0 + H * 0.072f, bs = H * 0.022f;
+    hs_button(dl, f, bs, &bx, by, "+", rpl_play_paused() ? "Play" : "Pause");
+    hs_button(dl, f, bs, &bx, by, "L", "Slower");
+    hs_button(dl, f, bs, &bx, by, "R", "Faster (x2 x3 x4)");
+    if (rpl_play_can_rewind()) hs_button(dl, f, bs, &bx, by, "Left", "Back 5 s");
+    hs_button(dl, f, bs, &bx, by, "B", "Hold to leave");
+}
+static void draw_replay_screen(void) {
+    draw_replay_bar();
+    if (!g_rs_open) return;
+    ImGuiIO &io = ImGui::GetIO(); ImDrawList *dl = ImGui::GetForegroundDrawList(); ImFont *f = ImGui::GetFont();
+    const float W = io.DisplaySize.x, H = io.DisplaySize.y;
+    const ImU32 white = IM_COL32(245, 245, 250, 255), dim = IM_COL32(160, 165, 185, 255), amber = IM_COL32(255, 205, 60, 255), gold = IM_COL32(255, 191, 64, 255),
+                panel = IM_COL32(30, 28, 62, 235), edge = IM_COL32(110, 96, 200, 255), sel_fill = IM_COL32(120, 70, 215, 255);
+    hs_background(dl, W, H);
+    hs_text_outline(dl, f, H * 0.07f, ImVec2(W * 0.035f, H * 0.04f), white, IM_COL32(110, 0, 10, 255), "REPLAYS");
+    {   char t[120];
+        if (g_rs_q[0]) snprintf(t, sizeof t, "Fights of \"%s\"", g_rs_q); else snprintf(t, sizeof t, "%s", g_rs_local ? "The fights kept on this PC" : "Every online fight of the group, newest first");
+        hs_text(dl, f, H * 0.028f, ImVec2(W * 0.035f, H * 0.125f), dim, t); }
+    const float lx = W * 0.035f, lw = W * 0.93f, rh = H * 0.082f, gap = H * 0.008f, top = H * 0.175f;
+    int rows = g_rs_n + (g_rs_more ? 1 : 0), show = 8, first = g_rs_row >= show - 1 ? g_rs_row - (show - 2) : 0;
+    if (first > rows - show) first = rows - show > 0 ? rows - show : 0;
+    for (int v = 0; v < show && first + v < rows; v++) {
+        int i = first + v, sel = g_rs_row == i;
+        float y = top + v * (rh + gap);
+        hs_slant(dl, ImVec2(lx, y), ImVec2(lx + lw, y + rh), H * 0.012f, sel ? sel_fill : panel, sel ? IM_COL32(80, 40, 160, 255) : IM_COL32(20, 18, 44, 235));
+        hs_slant_edge(dl, ImVec2(lx, y), ImVec2(lx + lw, y + rh), H * 0.012f, sel ? white : edge, sel ? H * 0.004f : H * 0.0015f);
+        float fs = H * 0.03f, ty = y + (rh - fs) * 0.5f;
+        if (i >= g_rs_n) { hs_text(dl, f, fs, ImVec2(lx + lw * 0.03f, ty), white, g_rs_state == 1 ? "Loading..." : "Older replays..."); continue; }
+        const RsRow *r = &g_rs_rows[i];
+        float sq = rh * 0.86f, sx = lx + lw * 0.02f, sy = y + (rh - sq) * 0.5f;
+        for (int p = 0; p < 2; p++) {                    /* the two fighters' pictures, the winner's name in gold */
+            float px = sx + p * (lw * 0.43f);
+            if (!r->art[p][0] || !hs_slant_image(dl, ART_SQUARE, r->art[p], ImVec2(px, sy), ImVec2(px + sq, sy + sq), 0, IM_COL32(255, 255, 255, 255)))
+                dl->AddRectFilled(ImVec2(px, sy), ImVec2(px + sq, sy + sq), IM_COL32(60, 60, 90, 255));
+            char nm[64]; hs_fit(nm, sizeof nm, f, fs, lw * 0.25f, r->name[p]);
+            hs_text(dl, f, fs, ImVec2(px + sq + lw * 0.012f, y + rh * 0.14f), r->winner == p ? gold : white, nm);
+            char sub[64];
+            if (r->stocks[p] >= 0 && r->winner >= 0) snprintf(sub, sizeof sub, "%s   %d stock%s left", r->fighter[p], r->stocks[p], r->stocks[p] == 1 ? "" : "s");
+            else snprintf(sub, sizeof sub, "%s", r->fighter[p]);
+            hs_text(dl, f, H * 0.021f, ImVec2(px + sq + lw * 0.012f, y + rh * 0.56f), dim, sub);
+            if (p == 0) hs_text(dl, f, H * 0.03f, ImVec2(sx + lw * 0.395f, ty), amber, "VS");
+        }
+        char when[40], len_[24], t[120]; rs_when(when, sizeof when, r->created); rs_time(len_, sizeof len_, r->frames);
+        snprintf(t, sizeof t, "%s", r->stage[0] ? r->stage : "");
+        hs_text(dl, f, H * 0.024f, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.024f, t), y + rh * 0.14f), white, t);
+        snprintf(t, sizeof t, "%s   %s", len_, when);
+        hs_text(dl, f, H * 0.021f, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.021f, t), y + rh * 0.56f), dim, t);
+    }
+    const char *st = g_rs_msg;
+    if (g_rs_q_busy) st = "Type a player's name on the keyboard...";
+    else if (g_rs_state == 1 && !g_rs_n) st = "Asking the server for the replays...";
+    else if (g_rs_state == 2) st = "Downloading the replay... (B: stop)";
+    else if (!st[0] && !g_rs_n) st = g_rs_q[0] ? "No replays of that player." : "No replays yet: every online fight is kept here when it ends.";
+    if (st[0]) { float s = H * 0.026f; hs_text(dl, f, s, ImVec2((W - hs_w(f, s, st)) * 0.5f, H * 0.87f), amber, st); }
+    dl->AddRectFilledMultiColor(ImVec2(0, H * 0.918f), ImVec2(W, H), IM_COL32(0, 0, 0, 90), IM_COL32(0, 0, 0, 90), IM_COL32(0, 0, 0, 200), IM_COL32(0, 0, 0, 200));
+    float bx = W * 0.035f, by = H * 0.955f, bs = H * 0.026f;
+    hs_button(dl, f, bs, &bx, by, "A", "Watch");
+    hs_button(dl, f, bs, &bx, by, "Y", "Search a player");
+    if (g_rs_q[0]) hs_button(dl, f, bs, &bx, by, "X", "Every replay");
+    hs_button(dl, f, bs, &bx, by, "B", "Back");
+    if (g_rs_state == 2 || (g_rs_state == 1 && !g_rs_n)) hs_spinner(dl, ImVec2(W * 0.5f, H * 0.8f), H * 0.02f, gold);
+}

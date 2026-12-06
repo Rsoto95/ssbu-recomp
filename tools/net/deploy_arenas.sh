@@ -22,7 +22,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
-for f in nex_server.py ssbu_lobby.py deploy_lobby.sh; do [ -f "$HERE/$f" ] || { echo "$f not found next to this script"; exit 1; }; done
+for f in nex_server.py ssbu_lobby.py ratelimit.py deploy_lobby.sh; do [ -f "$HERE/$f" ] || { echo "$f not found next to this script"; exit 1; }; done
 command -v python3 >/dev/null || { apt-get update -q && apt-get install -y -q python3; }
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || { echo "python 3.8 or newer needed"; exit 1; }
 
@@ -41,6 +41,7 @@ LADDER="${LADDER:-on}" LADDER_OPEN="${LADDER_OPEN:-1}" STATUS_BIND="${STATUS_BIN
 # 2. the Online menu's server
 install -d -m 755 /opt/ssbu-arenas
 install -m 644 "$HERE/nex_server.py" /opt/ssbu-arenas/nex_server.py
+install -m 644 "$HERE/ratelimit.py" /opt/ssbu-arenas/ratelimit.py      # (2026-12-05, security: its limits)
 id ssbu-arenas >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ssbu-arenas
 install -d -m 755 -o ssbu-arenas /var/lib/ssbu-arenas
 cat > /etc/systemd/system/ssbu-arenas.service <<EOF
@@ -57,6 +58,13 @@ RestartSec=3
 User=ssbu-arenas
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
+# (2026-12-05, security) sandboxed, and never able to take the whole machine's memory
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/ssbu-arenas /var/lib/ssbu-logs
+MemoryMax=256M
+TasksMax=400
 
 [Install]
 WantedBy=multi-user.target

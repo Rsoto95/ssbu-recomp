@@ -95,6 +95,15 @@ void rb_input_remote_put(int p, int frame, RbPad pad) {
         r->guess_frame[frame & RING_MASK] = 0;
     }
 }
+/* (2026-12-05, replays) remote player `p`'s pads forgotten: the next ones put are from `frame` on (frames before it count as
+ * received). A replay rewound (net_session.c rbn_replay_seek): its pads are put again from the frame the state was loaded at. */
+void rb_input_remote_rewind(int p, int frame) {
+    if (p < 0 || p >= g_nplayers || p == g_local_player) return;
+    RemotePlayer *r = &g_remote[p];
+    memset(r->pad_frame, 0, sizeof r->pad_frame); memset(r->guess_frame, 0, sizeof r->guess_frame);
+    r->newest_consecutive = frame > 1 ? frame - 1 : 0;
+    g_first_mismatch_frame = 0;
+}
 /* Newest frame such that player `p`'s pads for every frame up to it have arrived (0 = none, or `p` is not a valid player). */
 int rb_input_remote_newest_consecutive_frame(int p) { return p >= 0 && p < g_nplayers ? g_remote[p].newest_consecutive : 0; }
 

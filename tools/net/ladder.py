@@ -30,13 +30,14 @@ AGAINST BOOSTING (one person feeding another):
 RANKS (the code the game is told, u8): 0 none (no account), 1 placement (fewer than PLACEMENT_GAMES counted games this
 season), 2 .. 19 Hierro III .. Diamante I (each rank RANK_STEP * 3 wide, three divisions), 20 Maestro (MAESTRO_AT), 21 Gran
 Maestro (GRAN_MAESTRO_AT; 2026-12-01: it came in between, Leyenda was 21 before and no season had ended), 22 Leyenda (the
-#1 of the table, at least Diamante). A player drops a division only RANK_HYSTERESIS below its line. Seasons: new_season()
+#1 of the table, at least Gran Maestro: 2026-12-03, owner: every rank first; it was Diamante). A player drops a division only RANK_HYSTERESIS below its line. Seasons: new_season()
 keeps each player's final rank and pulls every rating halfway back to 1500.
 
 Python 3.8+, standard library only (sqlite3). No game content."""
 import hashlib
 import hmac
 import math
+import os
 import re
 import secrets
 import sqlite3
@@ -60,7 +61,9 @@ MAESTRO_AT = 1950.0
 GRAN_MAESTRO_AT = 2100.0
 T_NONE, T_PLACEMENT, T_FIRST, T_LAST_DIV, T_MAESTRO, T_GRAN_MAESTRO, T_LEYENDA = 0, 1, 2, 19, 20, 21, 22
 RANK_NAMES = ("Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante")
-VARIETY = ((14, 3), (17, 5), (20, 8), (21, 10))   # (lowest rank code, distinct opponents beaten this season it needs)
+VARIETY = ((14, 3), (17, 5), (20, 8), (21, 10))
+LEYENDA_FROM = 21                 # (2026-12-03, owner: "para llegar a leyenda tiene que pasar por todos los rangos primero"):
+                                  # the #1 is Leyenda only once Gran Maestro (it was Diamante: a 12-0 newcomer at 1838 got it)   # (lowest rank code, distinct opponents beaten this season it needs)
 PAIR_WINDOW, PAIR_FULL = 24 * 3600.0, 10
 # the net rating one player may take from one opponent in PAIR_WINDOW (0: no limit; 2026-12-01, owner: no limit; it was
 # 60, and 200 in placement: in the arenas sessions of 15-24 games against one person are normal and one game in five hit it)
@@ -82,14 +85,17 @@ COUNTED_STATES = ("ok", "left")   # games that moved the ratings
 # (2026-12-03, owner: "que los altos no holdeen puntos": a Platino who stops playing so a Bronce cannot take its points,
 # and the Bronces stay in Bronce because only Bronces play them) two rules (a third, an idle penalty shown in the table,
 # waits: the owner wants it easier to understand first):
-#  1. DECAY: a player of Platino or above that played no counted game for DECAY_GRACE days loses DECAY_PER_DAY points a
-#     day, down to DECAY_FLOOR (the start of Oro I) at most; points really lost (decay(), run by the lobby every hour).
-#  3. UPSET CAP: a placed player who loses to one UPSET_GAP or more points below loses UPSET_MAX_LOSS at most (rate()):
-#     playing the lower ranks is not feared any more, and they climb by beating the higher ones.
+#  1. DECAY: a player of Platino or above that played no counted game against its level (an opponent less than UPSET_GAP
+#     below it, or above it: players.active) for DECAY_GRACE days loses DECAY_PER_DAY points a day, down to DECAY_FLOOR
+#     (the start of Oro I) at most; points really lost (decay(), run by the lobby every hour). Games against players far
+#     below do not keep it away (owner: else a player far up stays there playing only the low ranks).
+#  3. UPSET CAP: against one UPSET_GAP or more points below, a placed player wins UPSET_MAX_GAIN at most (rate()):
+#     beating them is no way to climb or to stay up. A loss to them costs what Glicko says (owner 2026-12-03: the 12-point
+#     loss cap is gone, "se pierde lo que se tiene que perder"); the lower player's gain or loss is not capped.
 DAY = 24 * 3600.0
 DECAY_FROM, DECAY_GRACE, DECAY_PER_DAY = 14, 3, 15.0     # (14: Platino III; owner 2026-12-03: 3 days of grace, 15 a day)
 DECAY_FLOOR = RANK_BASE + (DECAY_FROM - 1 - T_FIRST) * RANK_STEP     # 1600: Oro I's line
-UPSET_GAP, UPSET_MAX_LOSS = 300.0, 12.0
+UPSET_GAP, UPSET_MAX_GAIN = 300.0, 5.0
 
 
 # (2026-12-02, owner) the table's order is what it shows: the rank, then the points (it was rating - 2 * RD, Glicko's
@@ -230,6 +236,8 @@ CREATE TABLE IF NOT EXISTS games (
     dmg1 INTEGER, dmg2 INTEGER, frames INTEGER, winner INTEGER);
 CREATE TABLE IF NOT EXISTS aliases (id BLOB PRIMARY KEY, key BLOB NOT NULL, account BLOB NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS names (account BLOB NOT NULL, name TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS homes (account BLOB NOT NULL, net BLOB NOT NULL, seen REAL NOT NULL, PRIMARY KEY (account, net));
+CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS season_results (season INTEGER NOT NULL, account BLOB NOT NULL, rank INTEGER NOT NULL,
     rating REAL NOT NULL, place INTEGER NOT NULL, PRIMARY KEY (season, account));
 """
@@ -241,7 +249,11 @@ ADD_COLUMNS = (
     ("games", "r1", "REAL"), ("games", "r2", "REAL"), ("games", "d1", "REAL"), ("games", "d2", "REAL"),
     ("games", "w1", "REAL"), ("games", "w2", "REAL"), ("games", "why1", "INTEGER"), ("games", "why2", "INTEGER"),
     ("games", "flags", "INTEGER"), ("games", "stock", "INTEGER"),
-    ("players", "decayed", "INTEGER NOT NULL DEFAULT 0"),      # (2026-12-03) days of decay applied since the last game (rule 1)
+    ("players", "decayed", "INTEGER NOT NULL DEFAULT 0"),      # (2026-12-03) days of decay applied since `active` (rule 1)
+    ("players", "active", "REAL"),          # (2026-12-03) the last counted game against its level (rule 1; NULL: `played`)
+    # (2026-12-04) live streams (live.py): the account's stream on this server (its path, public, and its key, secret) and
+    # its YouTube channel (the id UC..., and the channel's title as YouTube shows it)
+    ("players", "stream_id", "TEXT"), ("players", "stream_key", "TEXT"), ("players", "yt_channel", "TEXT"), ("players", "yt_title", "TEXT"),
 )
 
 
@@ -260,6 +272,11 @@ class Ladder:
         self.db.execute("CREATE INDEX IF NOT EXISTS games_p1 ON games (p1, at)")
         self.db.execute("CREATE INDEX IF NOT EXISTS games_p2 ON games (p2, at)")
         self.db.execute("CREATE INDEX IF NOT EXISTS players_machine ON players (machine)")
+        row = self.db.execute("SELECT value FROM secrets WHERE name = 'net'").fetchone()      # (2026-12-05) for home_net
+        if row is None:
+            self.db.execute("INSERT INTO secrets (name, value) VALUES ('net', ?)", (os.urandom(32),))
+            row = self.db.execute("SELECT value FROM secrets WHERE name = 'net'").fetchone()
+        self.net_secret = bytes(row[0])
         self.db.execute("UPDATE sets SET state = 'void', closed = ? WHERE state = 'open'", (self.now(),))   # (a restarted lobby: those sets' games are lost)
         if self.db.execute("SELECT COUNT(*) FROM seasons WHERE ended IS NULL").fetchone()[0] == 0:
             self.db.execute("INSERT INTO seasons (name, started) VALUES (?, ?)", ("Season 1", self.now()))
@@ -297,7 +314,30 @@ class Ladder:
         row = self.db.execute("SELECT id FROM players WHERE machine = ? ORDER BY wins + losses DESC, created DESC LIMIT 1", (bytes(machine),)).fetchone()
         return bytes(row[0]) if row is not None else None
 
-    def identify(self, pid, name, nonce=None, proof=None, key=None, invite=None, machine=None):
+    def home_net(self, ip):
+        """(2026-12-05, security) a player's network as kept: a keyed hash of its IPv4 /24 (the address itself is never
+        stored). None: not known (an IPv6 or a test address)"""
+        try:
+            a = [int(x) for x in str(ip).split(".")]
+        except ValueError:
+            return None
+        if len(a) != 4 or a[0] == 127:
+            return None
+        return hmac.new(self.net_secret, bytes(a[:3]), hashlib.sha256).digest()[:16]
+
+    def at_home(self, acc, net):
+        """True when acc has no homes yet (older accounts), or net is one of them"""
+        rows = [bytes(r[0]) for r in self.db.execute("SELECT net FROM homes WHERE account = ?", (acc,))]
+        return not rows or net in rows
+
+    def note_home(self, acc, net):
+        if net is None:
+            return
+        self.db.execute("INSERT OR REPLACE INTO homes (account, net, seen) VALUES (?, ?, ?)", (acc, net, self.now()))
+        self.db.execute("DELETE FROM homes WHERE account = ? AND net NOT IN (SELECT net FROM homes WHERE account = ? ORDER BY seen DESC LIMIT 8)",
+                        (acc, acc))
+
+    def identify(self, pid, name, nonce=None, proof=None, key=None, invite=None, machine=None, ip=None):
         """The account of a joining game: (account id, name) if it is ranked, else (None, why). A known id (an account's,
         or an alias) must prove its key (proof = join_proof(key, nonce)). machine: the game's PC id (None: an older game,
         not checked). An unknown id signs up with its key: on a PC with an account it becomes an alias of it, else a new
@@ -306,6 +346,7 @@ class Ladder:
         if len(pid) != ID_LEN:
             return None, "bad id"
         machine = bytes(machine) if machine else None
+        net = self.home_net(ip) if ip is not None else None
         got = self.resolve(pid)
         if got is not None:
             acc, akey = got
@@ -326,6 +367,10 @@ class Ladder:
             if key is None or len(key) != KEY_LEN:
                 return None, "unknown id"
             mine = self.by_machine(machine)
+            if mine is not None and net is not None and not self.at_home(mine, net):
+                # (2026-12-05, security) a new identity naming a PC's id from a network that account was never seen on:
+                # the PC id is no secret (a forged one took over the account); a reinstall at home still gets it back
+                return None, "a new game far from home"
             if mine is not None:                                  # (a reinstalled game: the PC's account)
                 self.db.execute("INSERT OR REPLACE INTO aliases (id, key, account, created) VALUES (?, ?, ?, ?)", (pid, key, mine, self.now()))
                 acc = mine
@@ -357,6 +402,7 @@ class Ladder:
             self.set_name(acc, want)
             cur = want
         self.db.execute("UPDATE players SET seen = ? WHERE id = ?", (self.now(), acc))
+        self.note_home(acc, net)
         self.db.commit()
         return acc, cur
 
@@ -522,13 +568,15 @@ class Ladder:
         return None
 
     def decay(self):
-        """(2026-12-03, rule 1) a placed player of Platino or above (stored rank) idle more than DECAY_GRACE days loses
+        """(2026-12-03, rule 1) a placed player of Platino or above (stored rank) with no game against its level (`active`,
+        else `played` for a database from before the column) for more than DECAY_GRACE days loses
         DECAY_PER_DAY points for each further day, down to DECAY_FLOOR at most; its rank follows. Idempotent (the days
         already applied are kept in `decayed`); the lobby runs it every hour. Returns [(name, points lost, rank before,
         rank after)]."""
         now, out = self.now(), []
         for pid, name, rating, code, played, done in self.db.execute(
-                "SELECT id, name, rating, rank, played, decayed FROM players WHERE banned = 0 AND rank >= ? AND rank <= ? AND played IS NOT NULL",
+                "SELECT id, name, rating, rank, COALESCE(active, played), decayed FROM players WHERE banned = 0 AND rank >= ? AND rank <= ?"
+                " AND COALESCE(active, played) IS NOT NULL",
                 (DECAY_FROM, T_GRAN_MAESTRO)).fetchall():
             due = int((now - played) // DAY) - DECAY_GRACE
             if due <= done:
@@ -555,9 +603,9 @@ class Ladder:
 
     @staticmethod
     def board_leader(board):
-        """the id at the top of a board among the placed ones when it is Leyenda (shown at least Diamante), else None"""
+        """the id at the top of a board among the placed ones when it is Leyenda (shown at least Gran Maestro), else None"""
         top = next((r for r in board if r[8] >= T_FIRST), None)
-        return bytes(top[0]) if top is not None and top[8] >= VARIETY[1][0] else None
+        return bytes(top[0]) if top is not None and top[8] >= LEYENDA_FROM else None
 
     def rank(self, pid):
         """pid's place in the table (1 = first), 0 = not ranked"""
@@ -568,6 +616,32 @@ class Ladder:
 
     def player(self, pid):
         return self.db.execute("SELECT name, rating, rd, vol, wins, losses FROM players WHERE id = ?", (pid,)).fetchone()
+
+    # ---- (2026-12-04) live streams (live.py, /live)
+    def stream_info(self, pid, new_key=False):
+        """an account's stream settings, made the first time: {"stream_id": its path on this server's video server
+        (s + 8 hex digits, public), "stream_key": the secret OBS sends, "youtube": its channel id or None, "yt_title"}.
+        new_key: a new secret (the old one stops working)."""
+        row = self.db.execute("SELECT stream_id, stream_key, yt_channel, yt_title FROM players WHERE id = ?", (pid,)).fetchone()
+        if row is None:
+            return None
+        sid, key, yt, title = row
+        if not sid:
+            while True:
+                sid = "s" + secrets.token_hex(4)
+                if self.db.execute("SELECT 1 FROM players WHERE stream_id = ?", (sid,)).fetchone() is None:
+                    break
+        if not key or new_key:
+            key = secrets.token_hex(12)
+        if (sid, key) != row[:2]:
+            self.db.execute("UPDATE players SET stream_id = ?, stream_key = ? WHERE id = ?", (sid, key, pid))
+            self.db.commit()
+        return {"stream_id": sid, "stream_key": key, "youtube": yt, "yt_title": title}
+
+    def set_youtube(self, pid, channel, title):
+        """an account's YouTube channel (None: none)"""
+        self.db.execute("UPDATE players SET yt_channel = ?, yt_title = ? WHERE id = ?", (channel or None, (title or "")[:80] or None, pid))
+        self.db.commit()
 
     # ---- ranks
     def beaten(self, acc, season=None):
@@ -597,7 +671,7 @@ class Ladder:
         return code
 
     def leader(self):
-        """the account at the top of the table among the placed ones (Leyenda when it is at least Diamante)"""
+        """the account at the top of the table among the placed ones (Leyenda when it is at least Gran Maestro)"""
         return self.board_leader(self.board())
 
     def standing(self, acc):
@@ -623,7 +697,7 @@ class Ladder:
         if row is None or row[1]:
             return T_NONE
         code = row[0]
-        if code >= VARIETY[1][0]:
+        if code >= LEYENDA_FROM:
             t = self.now()
             if getattr(self, "_lead_at", None) is None or t - self._lead_at > 5.0 or t < self._lead_at:
                 self._lead, self._lead_at = self.leader(), t
@@ -786,8 +860,9 @@ class Ladder:
             nr, nrd, nv = glicko2(r0, rd0, v0, [(cur[o][0], cur[o][1], s)])
             w = pair_w * (PLACEMENT_OPP_WEIGHT if placed[x] and not placed[o] else 1.0)
             d = w * (nr - r0)
-            if d < 0 and placed[x] and cur[o][0] <= r0 - UPSET_GAP:
-                d = max(d, -UPSET_MAX_LOSS)              # (2026-12-03, rule 3) a loss to one far below costs little
+            far_below = cur[o][0] <= r0 - UPSET_GAP
+            if placed[x] and far_below:                  # (2026-12-03, rule 3) a win against one far below gives little
+                d = min(d, UPSET_MAX_GAIN)                # (a loss: Glicko's own, not capped)
             cap = PAIR_NET_CAP if placed[x] else PAIR_NET_CAP_PLACEMENT
             capped = False
             net = self.pair_history(x, o, gid)[1] if cap else 0.0
@@ -800,8 +875,10 @@ class Ladder:
             deltas[x], weights[x] = d, w
             why[x] = (WHY_OPP_LEFT if s else WHY_YOU_LEFT) if state == "left" else WHY_PAIR_CAP if capped else WHY_REDUCED if pair_w < 1.0 \
                 else WHY_PLACEMENT_OPP if w < 1.0 else WHY_COUNTED
-            self.db.execute("UPDATE players SET rating = ?, rd = ?, vol = ?, played = ?, wins = wins + ?, losses = losses + ?, decayed = 0 WHERE id = ?",
+            self.db.execute("UPDATE players SET rating = ?, rd = ?, vol = ?, played = ?, wins = wins + ?, losses = losses + ? WHERE id = ?",
                             (r0 + d, rd0 + w * (nrd - rd0), v0 + w * (nv - v0), now, int(s == 1.0), int(s == 0.0), x))
+            if not far_below:                            # (rule 1) a game against its level keeps the decay away
+                self.db.execute("UPDATE players SET active = ?, decayed = 0 WHERE id = ?", (now, x))
         self.db.execute("UPDATE games SET r1 = ?, r2 = ?, d1 = ?, d2 = ?, w1 = ?, w2 = ?, why1 = ?, why2 = ? WHERE id = ?",
                         (cur[a][0], cur[b][0], deltas[a], deltas[b], weights[a], weights[b], why[a], why[b], gid))
         for x in (a, b):
@@ -867,7 +944,7 @@ class Ladder:
                             (old, pid, T_LEYENDA if bytes(pid) == lead else code, rating, place))
         self.db.execute("UPDATE seasons SET ended = ? WHERE id = ?", (self.now(), old))
         cur = self.db.execute("INSERT INTO seasons (name, started) VALUES (?, ?)", (name, self.now()))
-        self.db.execute("UPDATE players SET rating = 1500 + (rating - 1500) / 2, rd = MAX(rd, 200), rank = ?, decayed = 0", (T_PLACEMENT,))
+        self.db.execute("UPDATE players SET rating = 1500 + (rating - 1500) / 2, rd = MAX(rd, 200), rank = ?, decayed = 0, active = NULL", (T_PLACEMENT,))
         self.db.commit()
         return cur.lastrowid
 

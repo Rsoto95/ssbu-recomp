@@ -295,7 +295,9 @@ static void pilot_tick(void) {                           /* once per poll of pla
     if (!g_pilot_state) return;
     if (g_pilot_hold > 0 && --g_pilot_hold == 0) g_pilot_vk = 0;
     if (rbn_hs_waiting()) { pilot_end("the game waits for the hall's match", 0); return; }
-    if (!gfx_hall() || !net_hall_member()) { pilot_end("in no hall any more", 0); return; }
+    {   long long net_tourney_over_ms(void);          /* (2026-12-05) a tournament game's results (the set's last one too): the pilot runs outside a hall */
+        long long tov = net_tourney_over_ms();
+        if ((!gfx_hall() || !net_hall_member()) && !(g_pilot_state == PL_RESULTS && tov >= 0 && tov < 90000)) { pilot_end("in no hall any more", 0); return; } }
     if (GetTickCount64() - g_pilot_t0 > 75000) { pilot_end("time limit", 1); return; }
     LONG d = g_frame_draws_seen;
     int st = g_pilot_state, n = ++g_pilot_n, gap = d <= 60;
@@ -307,7 +309,11 @@ static void pilot_tick(void) {                           /* once per poll of pla
     switch (st) {
     case PL_RESULTS:                                     /* A every 45 polls until 10 black polls in a row */
         g_pilot_run = d <= 12 ? g_pilot_run + 1 : 0;
-        if (g_pilot_run >= 10 && n > 90) { void rbg_after_stop(void); rbg_after_stop(); g_pilot_gap = 1; pilot_go(PL_SETTLE); printf("hall pilot: the results are over (poll %lld)\n", (long long)g_seq_polls); fflush(stdout); break; }
+        if (g_pilot_run >= 10 && n > 90) { void rbg_after_stop(void); rbg_after_stop(); g_pilot_gap = 1; pilot_go(PL_SETTLE); printf("hall pilot: the results are over (poll %lld)\n", (long long)g_seq_polls); fflush(stdout);
+            {   int match_start_home_pending(void);    /* (2026-12-05) the game goes back to the main menu: nothing more is pressed */
+                if (match_start_home_pending()) { void net_hall_op(int op, uint32_t arg, const char *code); pilot_end("the results are over: back to the main menu", 0); net_hall_op(14 /* NET_HALL_BACK */, 0, ""); return; } }
+            { void net_hall_op(int op, uint32_t arg, const char *code); net_hall_op(14 /* NET_HALL_BACK */, 0, ""); }      /* (lobby 2.3) back in the hall: the next match waits for everyone */
+            break; }
         if (n > 60 && n % 45 == 0 && !getenv("SSBU_RESULTS_AUTO_TEST")) pilot_press('Z', 8);      /* (test aid: left to results_auto_tick) */
         break;
     case PL_MAIN1: if (n == 20) pilot_press('Z', 8); if (n >= 170) pilot_go(PL_MAIN2); break;      /* Smash */
@@ -379,10 +385,15 @@ static int keyboard_ours(void) {
     static int ours;
     if (mode < 0) mode = (getenv("SSBU_SEQ") || getenv("SSBU_PLAY")) && !getenv("SSBU_SEQ_KEYBOARD") ? 0 : 1;
     if (!mode) return 0;
-    if (checked_at != g_sampling) {                       /* once per poll */
+    static ULONGLONG checked_ms;
+    ULONGLONG now_ms_ = GetTickCount64();
+    /* once per poll, and at least every 50 ms: (2026-12-04, owner: "the controller does not work even after clicking that
+     * game's window") while a hall match is awaited the game polls no pads, and the answer of its last poll (another window
+     * in front) stayed: the hall screen's + could never be pressed */
+    if (checked_at != g_sampling || now_ms_ - checked_ms >= 50) {
         DWORD pid = 0;
         HWND fg = GetForegroundWindow();
-        checked_at = g_sampling;
+        checked_at = g_sampling; checked_ms = now_ms_;
         ours = fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId();
     }
     return ours;
