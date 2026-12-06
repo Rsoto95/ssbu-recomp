@@ -9,7 +9,11 @@
  *
  * Opened from the Ranked Room's screen (Y, while free). A: watch (the game goes from the main menu to the fight, played
  * from the file: replay.c), Y: search a player's name, B: back to the Ranked Room. Down past the last row: older ones.
- * While a replay plays: + pause, R faster (x2 x3 x4), L slower, left: back 5 s (up to 30 s), hold B: leave. At its end the screen comes back. */
+ * While a replay plays: A (or +) pause, Up (or R) faster (x2 x3 x4), Down (or L) slower, Left: back 15 s, Z / ZR (or ZL):
+ * back 5 s (up to 30 s), hold B: leave. (2026-12-06: the D-pad, A and Z, which a GameCube pad has too.) At its end the screen comes back.
+ * (2026-12-06) The takeover: Y plays player 1, X player 2 from that moment (this PC's pad, the other fighter keeps the
+ * file's moves; net_session.c rbn_replay_takeover). Then every button is the fighter's but +: + pauses, and paused:
+ * A (or +) goes on, Left back 15 s, Z back 5 s (the same moment tried again, still playing), hold B: leave. */
 extern "C" {
 const char *rpl_dir(void);
 int rpl_play_start(const char *path, char *err, int n);
@@ -22,7 +26,20 @@ void rpl_play_quit(void);
 int rpl_play_quitting(void);
 int rpl_play_info(char names[2][32], long long *frames);
 void rpl_play_rewind(int frames);
+int rpl_play_desynced(void);
+const char *rpl_play_file(void);
 int rpl_play_can_rewind(void);
+void rpl_play_takeover(int player);
+int rpl_play_taken(void);
+long long rpl_play_taken_at(void);
+void rpl_play_back(void);
+int rpl_play_again_pending(void);
+int rpl_play_start_again(char *err, int n);
+long long rpl_play_seeking(void);
+long long rpl_play_countdown_ms(void);
+int rpl_fadv_get(int *adv, int *attacker, int *kind);
+int rpl_fadv_events(int after, int *seq, int *att, int *adv, int *approx, int max);
+int rpl_play_go_shown(void);
 int rpl_file_summary(const char *path, char names[2][32], uint32_t *frames, uint64_t *created, int *winner, int stocks[2], uint64_t chara[2]);
 long long rbn_cur_frame(void);
 int match_start_on_main_menu(void);
@@ -33,6 +50,7 @@ typedef struct {
     long long created; uint32_t frames; int winner, stocks[2];
     char name[2][32], fighter[2][24], stage[40], art[2][24];
     char path[300];
+    int suspect;                                        /* (2026-12-06) it did not play as the fight did (here or on another PC): POSSIBLY CORRUPTED */
 } RsRow;
 static RsRow g_rs_rows[RS_MAX]; static int g_rs_n, g_rs_row, g_rs_more, g_rs_local;
 static volatile LONG g_rs_q_busy, g_rs_q_done;          /* (g_rs_open: menu.cpp) */
@@ -42,6 +60,7 @@ static long long g_rs_want;                             /* the replay asked for 
 static char g_rs_q[48], g_rs_q_new[48], g_rs_msg[200];
 static int g_rs_reopen;                                 /* a replay is over: the screen again once the main menu is up */
 static ULONGLONG g_rs_b_t0;                             /* B held while a replay plays */
+static int g_rs_flagged;                                /* it was seen to differ from the fight: marked once */
 
 static int rs_has(const char *s, const char *q) {      /* q in s, case ignored (ASCII) */
     for (; *s; s++) { size_t k = 0; while (q[k] && s[k] && tolower((unsigned char)s[k]) == tolower((unsigned char)q[k])) k++; if (!q[k]) return 1; }
@@ -93,6 +112,7 @@ static void rs_take_list(void) {                        /* list.tsv (replays.py 
         snprintf(r->name[0], 32, "%s", c[6]); snprintf(r->name[1], 32, "%s", c[7]);
         snprintf(r->fighter[0], 24, "%s", c[8]); snprintf(r->fighter[1], 24, "%s", c[9]); snprintf(r->stage, sizeof r->stage, "%s", strcmp(c[10], "?") ? c[10] : "");
         rs_fighter(c[11], r->art[0], 24); rs_fighter(c[12], r->art[1], 24);
+        { char bad[48]; snprintf(bad, sizeof bad, "%lld.ssbr.bad", r->id); r->suspect = (k >= 16 && c[15][0] == '1') || rs_exists(bad); }
         got++;
     }
     g_rs_more = got >= RS_PAGE; g_rs_state = 0;
@@ -111,6 +131,7 @@ static void rs_list_local(const char *why) {            /* no server: this PC's 
             if (!rpl_file_summary(r->path, r->name, &fr, &cr, &r->winner, r->stocks, ch)) continue;
             if (g_rs_q[0] && !rs_has(r->name[0], g_rs_q) && !rs_has(r->name[1], g_rs_q)) continue;
             r->frames = fr; r->created = (long long)cr;
+            { char bad[300]; snprintf(bad, sizeof bad, "%s.bad", fd.cFileName); r->suspect = rs_exists(bad); }
             for (int i = 0; i < 2; i++) { int fi = tt_fighter_of(ch[i]); if (fi >= 0) { snprintf(r->art[i], 24, "%s", k_hall_fighters[fi].id); snprintf(r->fighter[i], 24, "%s", k_hall_fighters[fi].name); } }
             g_rs_n++;
         } while (FindNextFileA(h, &fd));
@@ -147,6 +168,11 @@ static void rs_start(const RsRow *r) {
 /* (menu.cpp, every frame, before the Ranked Room's screen) 1 = this screen took the pads */
 static int replay_screen_tick(uint64_t b, uint64_t down) {
     if (rpl_play_take_done()) g_rs_reopen = 1;
+    if (g_rs_reopen && !rpl_play_active() && rpl_play_again_pending()) {      /* (2026-12-06) played again up to the frame it was taken over at */
+        if (match_start_on_main_menu() && !g_open) { g_rs_reopen = 0; char err[200];
+            if (!rpl_play_start_again(err, sizeof err)) { printf("menu: replay: not played again: %s\n", err); fflush(stdout); rs_show(1, "the replay could not be played again"); snprintf(g_rs_msg, sizeof g_rs_msg, "Could not play it again: %s.", err); } }
+        return 0;
+    }
     if (g_rs_reopen && !rpl_play_active() && match_start_on_main_menu() && !g_open) { g_rs_reopen = 0; rs_show(1, "the replay is over"); }
     {   /* (TEST ONLY) SSBU_REPLAY_TEST=<file>: played once from the main menu by itself; SSBU_REPLAY_TEST_ACTS=<frame>:<act>,...
          * acts: x1..x4 (speed), p<ms> (pause that long), r<frames> (back), q (leave) */
@@ -167,16 +193,54 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
                 else if (ac[0] == 'p') { rpl_play_pause(1); pause_until = GetTickCount64() + (ULONGLONG)atoi(ac + 1); }
                 else if (ac[0] == 'r') rpl_play_rewind(atoi(ac + 1));
                 else if (ac[0] == 'q') rpl_play_quit();
+                else if (ac[0] == 't') rpl_play_takeover(atoi(ac + 1) - 1);      /* t1 / t2: the takeover */
+                else if (ac[0] == 'P') rpl_play_pause(1);       /* P / g: pause until g (acts go on while paused) */
+                else if (ac[0] == 'g') rpl_play_pause(0);
+                else if (ac[0] == 'b') rpl_play_back();         /* b: back to the frame it was taken over at */
                 printf("replay test: %s at frame %lld\n", ac, cur); fflush(stdout);
             }
         }
     }
+    if (rpl_play_active() == 2 && rpl_play_desynced() && !g_rs_flagged) {      /* (2026-12-06, owner) not as the fight was: marked */
+        g_rs_flagged = 1;
+        const char *fp_ = rpl_play_file(), *nm_ = fp_;
+        for (const char *q_ = fp_; *q_; q_++) if (*q_ == '/' || *q_ == '\\') nm_ = q_ + 1;
+        { char bad[620]; snprintf(bad, sizeof bad, "%s.bad", fp_); FILE *bf = fopen(bad, "wb"); if (bf) { fputs("it did not play as the fight did (checksums)\n", bf); fclose(bf); } }      /* this PC's list */
+        long long id_ = 0; const char *p_ = nm_; while (*p_ >= '0' && *p_ <= '9') id_ = id_ * 10 + (*p_++ - '0');
+        if (id_ > 0 && !strcmp(p_, ".ssbr")) { char sn[48]; snprintf(sn, sizeof sn, "suspect_%lld.txt", id_); rs_write(sn, "1\n"); }      /* the server (run.py) */
+        for (int i = 0; i < g_rs_n; i++) if (g_rs_rows[i].id == id_ && id_ > 0) g_rs_rows[i].suspect = 1;
+        printf("menu: replays: %s did not play as the fight did: marked POSSIBLY CORRUPTED%s\n", nm_, id_ > 0 ? " (here and on the server)" : " (here)"); fflush(stdout);
+    }
     if (rpl_play_active() == 2) {                        /* the replay's bar: its keys */
         if (g_open) return 0;
-        if (down & BIT(B_PLUS)) { rpl_play_pause(!rpl_play_paused()); printf("menu: replay %s\n", rpl_play_paused() ? "paused" : "goes on"); fflush(stdout); }
-        if (down & BIT(B_R)) { rpl_play_set_speed(rpl_play_speed() + 1); printf("menu: replay x%d\n", rpl_play_speed()); fflush(stdout); }
-        if (down & BIT(B_L)) { rpl_play_set_speed(rpl_play_speed() - 1); printf("menu: replay x%d\n", rpl_play_speed()); fflush(stdout); }
-        if ((down & BIT(B_LEFT)) && rpl_play_can_rewind()) { rpl_play_rewind(5 * 60); printf("menu: replay: back 5 s\n"); fflush(stdout); }
+        if (rpl_play_taken() && rpl_play_countdown_ms() > 0) {      /* (2026-12-06) the 3-2-1: the buttons are not read (hold B: leave) */
+            if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 2500 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)\n"); fflush(stdout); } }
+            else g_rs_b_t0 = 0;
+            return 0;
+        }
+        if (rpl_play_taken()) {                          /* (2026-12-06) taken over: the pad is the fighter's; + pauses */
+            if (!rpl_play_paused()) { if (down & BIT(B_PLUS)) { rpl_play_pause(1); printf("menu: replay (taken over) paused\n"); fflush(stdout); } g_rs_b_t0 = 0; return 0; }
+            if (down & (BIT(B_A) | BIT(B_PLUS))) { rpl_play_pause(0); printf("menu: replay (taken over) goes on\n"); fflush(stdout); }
+            if (down & BIT(B_Y)) { rpl_play_back(); printf("menu: replay (taken over): back to the frame it was taken at\n"); fflush(stdout); }      /* (2026-12-06) */
+            if ((down & BIT(B_LEFT)) && rpl_play_can_rewind()) { rpl_play_rewind(15 * 60); printf("menu: replay (taken over): back 15 s\n"); fflush(stdout); }
+            if ((down & (BIT(B_ZR) | BIT(B_ZL))) && rpl_play_can_rewind()) { rpl_play_rewind(5 * 60); printf("menu: replay (taken over): back 5 s\n"); fflush(stdout); }
+            if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 800 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)\n"); fflush(stdout); } }
+            else g_rs_b_t0 = 0;
+            return 0;
+        }
+        if (rpl_play_seeking()) {                        /* (2026-12-06) going back to the frame it was taken over at: hold B only */
+            if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 800 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)\n"); fflush(stdout); } }
+            else g_rs_b_t0 = 0;
+            return 0;
+        }
+        if (down & (BIT(B_Y) | BIT(B_X))) { int p_ = (down & BIT(B_Y)) ? 0 : 1; rpl_play_takeover(p_); printf("menu: replay: player %d taken over (%s)\n", p_ + 1, p_ ? "X" : "Y"); fflush(stdout); }
+        /* (2026-12-06, owner: "que funcionen con un control de gamecube y pro") every key on the D-pad / A / Z, which every
+         * pad has: a GameCube pad has no ZL, its Z is ZR, its L / R count only clicked all the way; the old keys stay too */
+        if (down & (BIT(B_A) | BIT(B_PLUS))) { rpl_play_pause(!rpl_play_paused()); printf("menu: replay %s\n", rpl_play_paused() ? "paused" : "goes on"); fflush(stdout); }
+        if (down & (BIT(B_UP) | BIT(B_R))) { rpl_play_set_speed(rpl_play_speed() + 1); printf("menu: replay x%d\n", rpl_play_speed()); fflush(stdout); }
+        if (down & (BIT(B_DOWN) | BIT(B_L))) { rpl_play_set_speed(rpl_play_speed() - 1); printf("menu: replay x%d\n", rpl_play_speed()); fflush(stdout); }
+        if ((down & BIT(B_LEFT)) && rpl_play_can_rewind()) { rpl_play_rewind(15 * 60); printf("menu: replay: back 15 s\n"); fflush(stdout); }      /* (2026-12-06, owner: "15 s antes") */
+        if ((down & (BIT(B_ZR) | BIT(B_ZL))) && rpl_play_can_rewind()) { rpl_play_rewind(5 * 60); printf("menu: replay: back 5 s\n"); fflush(stdout); }
         if (b & BIT(B_B)) { if (!g_rs_b_t0) g_rs_b_t0 = GetTickCount64(); else if (GetTickCount64() - g_rs_b_t0 >= 800 && !rpl_play_quitting()) { rpl_play_quit(); printf("menu: replay left (B held)\n"); fflush(stdout); } }
         else g_rs_b_t0 = 0;
         return 0;                                        /* (the game's pads are the file's: nothing to keep from it) */
@@ -251,18 +315,94 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
     x += hs_w(f, fs, "REPLAY") + W * 0.015f;
     snprintf(t, sizeof t, "%s  vs  %s", names[0][0] ? names[0] : "Player 1", names[1][0] ? names[1] : "Player 2");
     hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(245, 245, 250, 255), t);
+    if (rpl_play_desynced() && !rpl_play_taken()) {      /* (2026-12-06) red, over the bar */
+        const char *w_ = "POSSIBLY CORRUPTED: this replay does not play exactly as the real fight did";
+        float s_ = H * 0.024f; hs_text(dl, f, s_, ImVec2((W - hs_w(f, s_, w_)) * 0.5f, y0 - H * 0.035f), IM_COL32(255, 80, 70, 255), w_);
+    }
     const char *state = rpl_play_quitting() ? "Leaving..." : rpl_play_paused() ? "PAUSED" : "";
+    if (rpl_play_seeking() && !rpl_play_quitting()) {    /* (2026-12-06) going back to the frame it was taken over at */
+        char sk[24], w_[96]; rs_time(sk, sizeof sk, rpl_play_seeking()); snprintf(w_, sizeof w_, "Going back to %s...", sk);
+        float s_ = H * 0.03f; hs_text(dl, f, s_, ImVec2((W - hs_w(f, s_, w_)) * 0.5f, y0 - H * 0.042f), IM_COL32(90, 220, 255, 255), w_);
+    }
     char sp[16]; snprintf(sp, sizeof sp, "x%d", rpl_play_speed());
+    {   /* (2026-12-06) the frame advantage (replay.c), top left, as the Training Modpack shows it: green +, red -, white 0 */
+        int adv, att, kind, seq = rpl_fadv_get(&adv, &att, &kind);
+        static int seen_seq; static ULONGLONG seen_t;
+        if (seq != seen_seq) { seen_seq = seq; seen_t = GetTickCount64(); }
+        if (seq) {
+            int fresh = GetTickCount64() - seen_t < 1500;
+            const char *an = names[att][0] ? names[att] : att ? "Player 2" : "Player 1", *dn = names[1 - att][0] ? names[1 - att] : att ? "Player 1" : "Player 2";
+            char v_[24], l1[96], l2[96]; snprintf(v_, sizeof v_, "%+d", adv);
+            snprintf(l1, sizeof l1, "%.16s %s", an, kind == 1 ? "on shield" : "on hit");
+            snprintf(l2, sizeof l2, "(%.16s %+d)", dn, -adv);
+            float x0 = W * 0.025f, y0f = H * 0.11f, s1 = H * 0.022f, s2 = H * 0.06f, pw = W * 0.2f, ph = H * 0.135f;
+            dl->AddRectFilled(ImVec2(x0, y0f), ImVec2(x0 + pw, y0f + ph), IM_COL32(0, 0, 0, fresh ? 190 : 120), H * 0.01f);
+            hs_text(dl, f, s1, ImVec2(x0 + W * 0.008f, y0f + H * 0.008f), IM_COL32(255, 205, 60, fresh ? 255 : 170), "FRAME ADVANTAGE");
+            ImU32 vc = adv > 0 ? IM_COL32(40, 210, 60, 255) : adv < 0 ? IM_COL32(230, 40, 40, 255) : IM_COL32(245, 245, 250, 255);
+            if (!fresh) vc = (vc & 0x00ffffff) | (190u << 24);
+            hs_text(dl, f, s2, ImVec2(x0 + W * 0.008f, y0f + H * 0.032f), vc, v_);
+            float tx = x0 + W * 0.016f + hs_w(f, s2, v_);
+            hs_text(dl, f, s1, ImVec2(tx, y0f + H * 0.042f), IM_COL32(245, 245, 250, fresh ? 255 : 170), l1);
+            hs_text(dl, f, s1, ImVec2(tx, y0f + H * 0.07f), IM_COL32(170, 175, 195, fresh ? 255 : 150), l2);
+        } }
+    {   /* (2026-12-06, owner: "deberian de verse todos los que se tocan el escudo ... numeritos un poco transparentes encima de
+         * el escudo de cada quien") every hit on a shield: a small number on the shielding player's side (player 1 left,
+         * player 2 right, over their damage), rising and fading in 1.6 s; the attacker's advantage, as frame data says it */
+        enum { FN = 12 }; static struct { int on, adv, approx, side; ULONGLONG t; } fl[FN]; static int last;
+        int sq[8], at_[8], av[8], ap[8], n = rpl_fadv_events(last, sq, at_, av, ap, 8);
+        ULONGLONG now = GetTickCount64();
+        for (int i = 0; i < n; i++) { last = sq[i]; int s_ = 0; for (int j = 1; j < FN; j++) if (!fl[j].on || fl[j].t < fl[s_].t) s_ = j;
+            fl[s_].on = 1; fl[s_].adv = av[i]; fl[s_].approx = ap[i]; fl[s_].side = 1 - at_[i]; fl[s_].t = now; }
+        for (int j = 0; j < FN; j++) {
+            if (!fl[j].on) continue;
+            float age = (float)(now - fl[j].t) / 1600.0f; if (age >= 1.0f) { fl[j].on = 0; continue; }
+            int stack = 0; for (int q = 0; q < FN; q++) if (q != j && fl[q].on && fl[q].side == fl[j].side && fl[q].t > fl[j].t) stack++;
+            char v_[24]; int ax_ = fl[j].approx & 15, hx_ = fl[j].approx >> 4;      /* (several touches of one string: one number, "x<touches>") */
+            if (hx_ > 1) snprintf(v_, sizeof v_, "%s%+d x%d", ax_ == 1 ? ">=" : ax_ == 2 ? "<=" : "", fl[j].adv, hx_);
+            else snprintf(v_, sizeof v_, "%s%+d", ax_ == 1 ? ">=" : ax_ == 2 ? "<=" : "", fl[j].adv);
+            float s_ = H * 0.05f, x_ = W * (fl[j].side ? 0.66f : 0.34f) - hs_w(f, s_, v_) * 0.5f + (stack % 2 ? W * 0.03f : 0.0f), y_ = H * (0.74f - 0.06f * age) - stack * H * 0.035f;
+            int a_ = (int)(215.0f * (age < 0.7f ? 1.0f : (1.0f - age) / 0.3f));
+            ImU32 c_ = fl[j].adv > 0 ? IM_COL32(60, 230, 80, a_) : fl[j].adv < 0 ? IM_COL32(255, 70, 60, a_) : IM_COL32(245, 245, 250, a_);
+            hs_text_outline(dl, f, s_, ImVec2(x_, y_), c_, IM_COL32(0, 0, 0, a_ * 3 / 4), v_);
+        } }
+    int tk = rpl_play_taken();
+    {   long long cd = tk ? rpl_play_countdown_ms() : 0;      /* (2026-12-06) the takeover's 3-2-1, then GO! */
+        if (cd > 0 || (tk && rpl_play_go_shown())) {
+            char n_[8]; if (cd > 0) snprintf(n_, sizeof n_, "%lld", (cd + 999) / 1000); else snprintf(n_, sizeof n_, "GO!");
+            float s_ = H * 0.22f; ImVec2 at_((W - hs_w(f, s_, n_)) * 0.5f, H * 0.33f);
+            hs_text_outline(dl, f, s_, at_, cd > 0 ? IM_COL32(255, 255, 255, 255) : IM_COL32(90, 220, 255, 255), IM_COL32(10, 10, 40, 255), n_);
+            if (cd > 0) { const char *h_ = "Hold what you want to do: it counts at GO";
+                float s2 = H * 0.032f; hs_text(dl, f, s2, ImVec2((W - hs_w(f, s2, h_)) * 0.5f, H * 0.33f + s_ * 1.05f), IM_COL32(245, 245, 250, 255), h_); }
+        } }
+    if (tk) {                                            /* (2026-12-06) taken over: who this pad plays; the time from the start */
+        const char *nm = names[tk - 1][0] ? names[tk - 1] : tk == 1 ? "Player 1" : "Player 2";
+        char w_[120]; snprintf(w_, sizeof w_, "YOU PLAY %s", nm);
+        float s_ = H * 0.03f; hs_text(dl, f, s_, ImVec2((W - hs_w(f, s_, w_)) * 0.5f, y0 - H * 0.042f), IM_COL32(90, 220, 255, 255), w_);
+        long long now_ = rbn_cur_frame(); rs_time(a, sizeof a, now_);
+        snprintf(t, sizeof t, "%s   %s", a, state);
+        hs_text(dl, f, fs, ImVec2(W * 0.97f - hs_w(f, fs, t), ty), IM_COL32(245, 245, 250, 255), t);
+        float bx = W * 0.03f, by = y0 + H * 0.06f, bs = H * 0.022f;
+        if (!rpl_play_paused()) { hs_button(dl, f, bs, &bx, by, "+", "Pause (go back, leave)"); return; }
+        hs_button(dl, f, bs, &bx, by, "A", "Play");
+        {   char bk[64], tm[24]; rs_time(tm, sizeof tm, rpl_play_taken_at()); snprintf(bk, sizeof bk, "Back to %s (watch it again)", tm);      /* (2026-12-06) */
+            hs_button(dl, f, bs, &bx, by, "Y", bk); }
+        if (rpl_play_can_rewind()) { hs_button(dl, f, bs, &bx, by, "Left", "Back 15 s"); hs_button(dl, f, bs, &bx, by, "Z", "Back 5 s"); }
+        hs_button(dl, f, bs, &bx, by, "B", "Hold to leave");
+        return;
+    }
     snprintf(t, sizeof t, "%s / %s   %s   %s", a, z, sp, state);
     hs_text(dl, f, fs, ImVec2(W * 0.97f - hs_w(f, fs, t), ty), IM_COL32(245, 245, 250, 255), t);
     float px0 = W * 0.03f, px1 = W * 0.97f, py = y0 + H * 0.05f;      /* the time line */
     dl->AddRectFilled(ImVec2(px0, py), ImVec2(px1, py + H * 0.006f), IM_COL32(255, 255, 255, 50), H * 0.003f);
     dl->AddRectFilled(ImVec2(px0, py), ImVec2(px0 + (px1 - px0) * (frames ? (float)cur / frames : 0), py + H * 0.006f), IM_COL32(255, 191, 64, 255), H * 0.003f);
     float bx = px0, by = y0 + H * 0.072f, bs = H * 0.022f;
-    hs_button(dl, f, bs, &bx, by, "+", rpl_play_paused() ? "Play" : "Pause");
-    hs_button(dl, f, bs, &bx, by, "L", "Slower");
-    hs_button(dl, f, bs, &bx, by, "R", "Faster (x2 x3 x4)");
-    if (rpl_play_can_rewind()) hs_button(dl, f, bs, &bx, by, "Left", "Back 5 s");
+    hs_button(dl, f, bs, &bx, by, "A", rpl_play_paused() ? "Play" : "Pause");
+    hs_button(dl, f, bs, &bx, by, "Up", "Faster");
+    hs_button(dl, f, bs, &bx, by, "Down", "Slower");
+    if (rpl_play_can_rewind()) { hs_button(dl, f, bs, &bx, by, "Left", "Back 15 s"); hs_button(dl, f, bs, &bx, by, "Z", "Back 5 s"); }
+    {   char y_[48], x_[48];                             /* (2026-12-06) the takeover */
+        snprintf(y_, sizeof y_, "Play as %.14s", names[0][0] ? names[0] : "Player 1"); snprintf(x_, sizeof x_, "Play as %.14s", names[1][0] ? names[1] : "Player 2");
+        hs_button(dl, f, bs, &bx, by, "Y", y_); hs_button(dl, f, bs, &bx, by, "X", x_); }
     hs_button(dl, f, bs, &bx, by, "B", "Hold to leave");
 }
 static void draw_replay_screen(void) {
@@ -304,6 +444,10 @@ static void draw_replay_screen(void) {
         char when[40], len_[24], t[120]; rs_when(when, sizeof when, r->created); rs_time(len_, sizeof len_, r->frames);
         snprintf(t, sizeof t, "%s", r->stage[0] ? r->stage : "");
         hs_text(dl, f, H * 0.024f, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.024f, t), y + rh * 0.14f), white, t);
+        if (r->suspect) {                                /* (2026-12-06) left of the stage, red */
+            const char *sx_ = "POSSIBLY CORRUPTED"; float ss_ = H * 0.02f;
+            hs_text(dl, f, ss_, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.024f, t) - hs_w(f, ss_, sx_) - lw * 0.02f, y + rh * 0.16f), IM_COL32(255, 80, 70, 255), sx_);
+        }
         snprintf(t, sizeof t, "%s   %s", len_, when);
         hs_text(dl, f, H * 0.021f, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.021f, t), y + rh * 0.56f), dim, t);
     }

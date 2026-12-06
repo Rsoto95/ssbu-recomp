@@ -109,6 +109,7 @@ extern "C" int menu_enabled(void) {
 extern "C" int menu_is_open(void) { return g_enabled > 0 && g_open; }
 static volatile LONG g_hall_open, g_hall_req, g_room_open, g_t_open, g_tt_toggle;   /* (g_t_open: 2026-12-05, the Tournament screen: tourney_screen.inc) */   /* (g_room_open: the Custom Room page, below) */         /* (2026-11-21) the hall's own screen is shown; F3 / Capture asked to open or close it */
 static volatile LONG g_rs_open;                         /* (2026-12-05) the Replays screen is shown (replay_screen.inc) */
+extern "C" int rpl_play_paused(void);                   /* (replay.c) a replay paused: the redraw thread keeps the bar (its keys) alive */
 extern "C" int rpl_play_active(void);                   /* (replay.c) 2: a replay plays */
 static void rs_show(int on, const char *why);
 extern "C" int menu_input_blocked(void) { return g_enabled > 0 && (g_open || g_guard || g_hall_open || g_room_open || g_t_open || g_rs_open); }
@@ -143,6 +144,29 @@ static void popup_for(const char *title, const char *text, int ms) {
     InterlockedExchange(&g_popup_drawn, 0);
     InterlockedExchange64(&g_popup_until, (LONG64)GetTickCount64() + ms);
     ReleaseSRWLockExclusive(&g_popup_lock);
+}
+/* (2026-12-06, owner: "el online mode ya no deberia de ser accesible para los jugadores ya que esta ranked room bloquealo y
+ * cuando lo abran da instrucciones para ir a ranked") the game's own Online mode is closed: nn::nifm says "no internet"
+ * (the game's own offline path) and, on the main menu, a message points to the Ranked Room. (The answer is asked at the
+ * start too, before the main menu: no message then.) SSBU_ONLINE_MODE_OPEN=1: the old way (tests of the arenas). */
+extern "C" int match_start_on_main_menu(void);           /* match_start.c */
+static int online_mode_open(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_ONLINE_MODE_OPEN"); v = e && e[0] == '1'; } return v; }
+extern "C" int menu_online_mode_closed(void) { return !online_mode_open(); }
+static int online_mode_closed_tell(void) {      /* 1 = closed (the message on the main menu, at most every 15 s) */
+    if (!online_mode_open()) {
+        static ULONGLONG told; static int n;
+        ULONGLONG t = GetTickCount64();
+        if (match_start_on_main_menu() && t - told > 15000) {
+            told = t;
+            popup_for("ONLINE IS CLOSED: PLAY IN THE RANKED ROOM",
+                "The game's Online mode is not used any more: everybody plays in the Ranked Room.\n"
+                "On the main menu choose \"Ranked Room\": the green button at the bottom left.\n"
+                "There: ranked matches, tournaments, replays and watching fights.", 15000);
+        }
+        if (++n <= 20) { printf("menu: Online mode: closed (the Ranked Room instead)%s\n", match_start_on_main_menu() ? ", the message shown" : ", not on the main menu: no message"); fflush(stdout); }
+        return 1;
+    }
+    return 0;
 }
 static int popup_on(void) { return (ULONGLONG)g_popup_until > GetTickCount64(); }
 /* A short note at the bottom of the picture that goes by itself after ms (the screenshot key, nvn_vk_draw.c), any thread;
@@ -1714,6 +1738,12 @@ static void sec_online(void) {
     if (ns.state == NET_CONNECTED && ns.ping_ms >= 0) { ImGui::SameLine(); ImGui::Text("  ping %d ms", ns.ping_ms); }
     sec_rank();
     sec_account_code();
+    if (menu_online_mode_closed()) {      /* (2026-12-06) the Online mode is closed: rivals are found in the Ranked Room */
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.29f, 1), "Find a rival");
+        help("The game's Online mode (Battle Arenas) is closed: everybody plays in the Ranked Room. Main menu > Ranked Room (the green button at the bottom left).");
+        ImGui::Separator();
+    } else
     {   /* (2026-12-01) who waits for a rival now: the Battle Arenas where a host is alone (the lobby's "OA" block) */
         NetOpenArenas oa; net_open_arenas_get(&oa);
         ImGui::Separator();
@@ -2202,7 +2232,7 @@ static void draw_online_alerts(void) {
     }
     fight_was = fight;
     /* a new arena where a host waits alone */
-    if (oa.known && oa.n > 0 && arena_alerts_on() && !oa.in_arena && !fight && !g_open && now - shown_at > ARENA_ALERT_GAP) {
+    if (oa.known && oa.n > 0 && arena_alerts_on() && !menu_online_mode_closed() && !oa.in_arena && !fight && !g_open && now - shown_at > ARENA_ALERT_GAP) {      /* (2026-12-06: no arena alerts while the Online mode is closed) */
         const NetOpenArena *a = &oa.a[0];
         int old = 0;
         for (int k = 0; k < nseen; k++) if (seen[k] == a->gid) old = 1;
@@ -2492,6 +2522,8 @@ static const char *hs_fighter_of_crc(uint32_t crc) {   /* (lobby 2.8) a station 
     }
     for (int i = 0; i < HALL_FIGHTERS; i++) if (crcs[i] == crc) return k_hall_fighters[i].id;
     if (crc == 0xe9e44d4cu) return "eflame_first";      /* ("element": an older game's Pyra / Mythra) */
+    {   static uint32_t pz; if (!pz) { const char *q = "ui_chara_pzenigame"; uint32_t c = 0xffffffffu; for (; *q; q++) { c ^= (uint8_t)*q; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1))); } pz = ~c; }
+        if (crc == pz) return "ptrainer"; }              /* (2026-12-06) Pokemon Trainer is sent as the trainer who starts with Squirtle (net_hall_pick_set) */
     return "";
 }
 static int g_hs_pick_open, g_hs_pick_at;                /* the fighter list is shown; the entry under the cursor */
@@ -2617,6 +2649,8 @@ static void room_page_tick(const NetHall *h, uint64_t down) {
     int in = h->known && h->status == NET_HALL_IN;
     if (InterlockedExchange(&g_hall_open_ask, 0) && in) hall_screen_show(1, "a spectator's view differed from the fight: back to the hall");
     if (InterlockedExchange(&g_room_req, 0) > 0) {
+        int ver_rr_blocked(void);                           /* (2026-12-06, owner: "el rank room no deberia de poder abrirse si no esta el juego en la ultima actualizacion") */
+        if (!in && ver_rr_blocked()) return;
         if (in) hall_screen_show(1, "the Ranked Room button");
         else if (!g_open) {
             if (!gfx_hall()) { gfx_set_hall(1); printf("menu: custom room: halls turned on for this session\n"); fflush(stdout); }
@@ -4074,7 +4108,22 @@ void ver_result(int old) {
     if (InterlockedExchange(&g_ver_old, old) != old || old) { printf("menu: version check: this game program is %s (%s here, %s published on %s)\n", old ? "OLD: the Online button is blocked until it is updated" : "the newest", g_chk_rt_have, g_chk_rt, g_chk_branch); fflush(stdout); }
 }
 static int ver_gate_off(void) { static int off = -1; if (off < 0) { const char *e = getenv("SSBU_VERSION_CHECK"); off = e && e[0] == '0'; } return off; }
+/* (2026-12-06, owner) the Ranked Room opens only with the newest game program of this copy's branch (the same check;
+ * GitHub not reachable or not answered yet: open). SSBU_VERSION_CHECK=0: no gate. */
+int ver_rr_blocked(void) {
+    if (ver_gate_off() || !g_ver_old) return 0;
+    popup_for("UPDATE THE GAME TO ENTER THE RANKED ROOM", getenv("SSBU_UPDATE_CMD")
+        ? "Your version of the game is old: the Ranked Room opens only with the newest one.\n"
+          "Press F1 (or Home on the controller) > About > \"Update and restart\".\n"
+          "The game closes, installs the new version (about a minute) and opens again by itself."
+        : "Your version of the game is old: the Ranked Room opens only with the newest one.\n"
+          "Close the game and open it again with \"Play SSBU.bat\": it updates by itself at the start.\n"
+          "(Linux / macOS: run the installer of the guide again.)", 15000);
+    printf("menu: Ranked Room button: blocked, this game program is old (%s here, %s published)\n", g_chk_rt_have, g_chk_rt); fflush(stdout);
+    return 1;
+}
 extern "C" int menu_online_blocked(void) {
+    if (online_mode_closed_tell()) return 1;
     if (ver_gate_off() || !g_ver_block) return 0;
     ULONGLONG t = GetTickCount64();
     if (t - g_ver_told > 15000) {
@@ -4216,7 +4265,8 @@ static void update_banner(void) {                          /* the top of every F
 }
 #else
 static void ver_tick(void) {}
-extern "C" int menu_online_blocked(void) { return 0; }
+int ver_rr_blocked(void) { return 0; }
+extern "C" int menu_online_blocked(void) { return online_mode_closed_tell(); }
 extern "C" void menu_online_entered(void) {}
 static void update_check(void) {}
 static void update_banner(void) {}
@@ -4297,7 +4347,9 @@ static DWORD WINAPI redraw_thread(LPVOID) {
     ULONGLONG at = 0;
     for (;;) {
         Sleep(50);
-        if (!g_open || osk_active()) { seen = -1; continue; }
+        /* (2026-12-06, owner: "cuando le pongo pause se queda trabado") a paused replay presents nothing new either: without
+         * this the bar's keys (read in menu_frame, at a present) were never read again, + could not end the pause */
+        if ((!g_open && !(rpl_play_active() == 2 && rpl_play_paused())) || osk_active()) { seen = -1; continue; }
         long long p = nvn_front_presents();
         ULONGLONG now = GetTickCount64();
         if (p != seen) { seen = p; at = now; continue; }
@@ -4534,7 +4586,27 @@ extern "C" int menu_osk_ready(void) { return 1; }
 #endif
 
 /* ------------------------------------------------------------------ once per presented frame (render thread) */
+/* (2026-12-05, Suko: frames of 80-270 ms in the present job's "blit recorded" part, CPU idle, in whole refreshes of his
+ * 120 Hz monitor) menu_frame timed in parts: the stamps of the last call; nvn_vk_draw.c prints them with a slow present */
+static LARGE_INTEGER g_mf_t[48];
+static const char *g_mf_l[48];
+static int g_mf_n;
+#define MFS(l) do { if (g_mf_n < 48) { QueryPerformanceCounter(&g_mf_t[g_mf_n]); g_mf_l[g_mf_n++] = (l); } } while (0)
+extern "C" int menu_frame_parts(char *buf, int n, double min_ms) {
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    double k = 1000.0 / (double)f.QuadPart;
+    int o = 0;
+    if (n > 0) buf[0] = 0;
+    for (int i = 1; i < g_mf_n && o < n - 1; i++) {
+        double ms = (double)(g_mf_t[i].QuadPart - g_mf_t[i - 1].QuadPart) * k;
+        if (ms >= min_ms) o += snprintf(buf + o, (size_t)(n - o), " %s %.1f", g_mf_l[i], ms);
+    }
+    if (o >= n) o = n - 1;
+    return g_mf_n > 1 ? (int)((double)(g_mf_t[g_mf_n - 1].QuadPart - g_mf_t[0].QuadPart) * k) : 0;
+}
+
 extern "C" int menu_frame(int width, int height, MenuDraw *out) {
+    g_mf_n = 0; MFS("start");
 #ifdef _WIN32
     if (!menu_enabled() || width <= 0 || height <= 0) return 0;
 #else
@@ -4550,7 +4622,9 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     if (!g_sections_inited) { settings_init(width, height); g_sections_inited = 1; CreateThread(NULL, 0, redraw_thread, NULL, 0, NULL); }
     test_tick();
     rooms_test_tick();
+    MFS("test_ticks");
     uint64_t b = nnhid_menu_buttons(), down = b & ~g_pad_prev;
+    MFS("buttons");
     g_pad_prev = b;
     if (!osk_active()) {
         {   /* U2: - and + held together for 1 s open the menu too: a controller whose Home / Guide button is taken (the Steam
@@ -4575,23 +4649,29 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     }
     if (g_open) capture_tick(down);
     for (LONG t = InterlockedExchange(&g_toggle_req, 0); t > 0; t--) set_open(!g_open);
+    MFS("open_close");
     int rs_took = !osk_active() && replay_screen_tick(b, down);      /* (2026-12-05) the Replays screen / a replay's bar */
+    MFS("replay_tick");
     if (!osk_active() && !rs_took) hall_screen_tick(b, down);
+    MFS("hall_tick");
     if (!osk_active()) tourney_screen_tick(b, down);
+    MFS("tourney_tick");
     if (!g_open && !g_hall_open && !g_t_open && !g_rs_open && g_guard && b == 0 && g_frame - g_closed_at >= 6) InterlockedExchange(&g_guard, 0);      /* closed and every pad button released */
     for (LONG t = InterlockedExchange(&g_stats_req, 0); t > 0; t--) apply_stats(!S.stats);
-    update_check();
-    ver_tick();
-    gc_pro_notice();
-    firewall_notice();
+    update_check(); MFS("update_check");
+    ver_tick(); MFS("ver_tick");
+    gc_pro_notice(); MFS("gc_pro_notice");
+    firewall_notice(); MFS("firewall_notice");
 #ifndef _WIN32
     if (!g_open) InterlockedExchange(&g_text_want, 0);      /* the window thread turns SDL's text input off */
 #endif
     NetLadder score_ld;
 #ifdef _WIN32
-    if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && rpl_play_active() != 2) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
+    /* (2026-12-06, Chino) the full-screen pages draw by themselves: the Tournament screen was skipped here (a black screen) for
+     * a player in no Ranked Room, whose hall HUD did not keep the frame on */
+    if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && !g_t_open && !g_hall_open && !g_room_open && rpl_play_active() != 2) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
 #else
-    if (!g_open && !osk_active() && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && rpl_play_active() != 2) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
+    if (!g_open && !osk_active() && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && !g_t_open && !g_hall_open && !g_room_open && rpl_play_active() != 2) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
 #endif
     if (!g_im_ready) im_init(height);
     ImGuiIO &io = ImGui::GetIO();
@@ -4632,19 +4712,23 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     if (g_open && !capturing() && (down & BIT(B_L))) { g_section = (g_section + SEC_N - 1) % SEC_N; g_section_req = g_section; }
     if (g_open && !capturing() && (down & BIT(B_R))) { g_section = (g_section + 1) % SEC_N; g_section_req = g_section; }
     io.MouseDrawCursor = false;
+    MFS("input");
     game_font_try();                                    /* (2026-12-04) the game's menu font, once it is loaded (between frames) */
-    ImGui::NewFrame();
+    MFS("game_font");
+    ImGui::NewFrame(); MFS("new_frame");
     if (S.overlay) draw_overlay();
-    draw_score();
-    draw_hall();
-    draw_room_score();
-    draw_rank_toast();
-    draw_online_alerts();
-    draw_hall_screen();
-    draw_tourney_screen();
-    draw_room_page();
-    draw_replay_screen();
+    MFS("overlay");
+    draw_score(); MFS("score");
+    draw_hall(); MFS("hall_hud");
+    draw_room_score(); MFS("room_score");
+    draw_rank_toast(); MFS("rank_toast");
+    draw_online_alerts(); MFS("alerts");
+    draw_hall_screen(); MFS("hall_screen");
+    draw_tourney_screen(); MFS("tourney_screen");
+    draw_room_page(); MFS("room_page");
+    draw_replay_screen(); MFS("replay_screen");
     if (S.stats) draw_stats();
+    MFS("stats");
     if (g_notice_on && !g_hall_open && !g_t_open && !g_rs_open) {                   /* R3: the online match's message, in the middle (the hall's screen says it itself) */
         char text[512];
         AcquireSRWLockShared(&g_notice_lock); snprintf(text, sizeof text, "%s", g_notice); ReleaseSRWLockShared(&g_notice_lock);
@@ -4686,11 +4770,13 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         ImGui::TextUnformatted(text);
         ImGui::End();
     }
+    MFS("notices");
     if (g_open && !osk_active()) draw_menu(width, height);
 #ifndef _WIN32
     if (osk_active()) osk_draw_ui(width, height);          /* over the menu and the notices, while the game waits for text */
 #endif
-    ImGui::Render();
+    MFS("settings_menu");
+    ImGui::Render(); MFS("render");
 #ifndef _WIN32
     InterlockedExchange(&g_text_want, g_open && io.WantTextInput ? 1 : 0);      /* a text box is active: SDL's text input on (window thread) */
 #endif
@@ -4712,6 +4798,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
             g_cmd.push_back(m);
         }
     }
+    MFS("lists");
     if (!g_cmd.Size) return 0;
     out->vtx = g_vtx.Data; out->idx = g_idx.Data; out->cmd = g_cmd.Data;
     out->nvtx = g_vtx.Size; out->nidx = g_idx.Size; out->ncmd = g_cmd.Size;

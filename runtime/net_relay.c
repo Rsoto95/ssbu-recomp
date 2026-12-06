@@ -2315,6 +2315,7 @@ void net_hall_pick_set(const char *internal) {
     uint64_t v = 0;
     char nm[48];
     if (internal && !strcmp(internal, "element")) internal = "eflame_first";      /* (2026-12-05) the panel is no fighter: Pyra (the match got Mario) */
+    if (internal && !strcmp(internal, "ptrainer")) internal = "pzenigame";        /* (2026-12-06, Laslow) the same with Pokemon Trainer: the trainer who starts with Squirtle (the game's own order) */
     AcquireSRWLockExclusive(&g_hall_lock);
     snprintf(g_hall_pick, sizeof g_hall_pick, "%s", internal ? internal : "");
     if (g_hall_pick[0]) {                               /* the game's hash of "ui_chara_<name>": crc32 | length << 32, in a 0xc1 id (debug_mode.c hash40) */
@@ -2407,6 +2408,8 @@ uint64_t net_hall_stage_id(void) {
     return v;
 }
 uint64_t net_hall_chara(void) {                         /* the hall's screen's fighter; with none, and the pilot at the select screen, the player's own last one */
+    {   static const char *t = (const char *)1; if (t == (const char *)1) { t = getenv("SSBU_HALL_TEST_LOCAL_PICK"); if (t && *t) net_hall_pick_set(t); }      /* (test) a local / loop match with this hall pick, through net_hall_pick_set */
+        if (t && *t) return (uint64_t)g_hall_pick_chara; }
     if (!hall_raw()) { uint64_t c = 0; return tourney_pick(&c, NULL, 0) ? c : 0; }     /* (tournament: the fighter it is ready with) */
     uint64_t v = (uint64_t)g_hall_pick_chara;
     return v ? v : g_hall_by_pilot ? (uint64_t)g_hall_own_chara : 0;
@@ -2969,6 +2972,7 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
     a->next_br = 0; a->next_round = 0; a->next_who[0] = 0;
     a->dcw_who = -1; a->dcw_secs = 0; a->review[0] = 0; a->nlog = 0; a->nflags = 0; a->ns_secs = -1; a->ns_me = 0;
     a->w_tid = 0; a->w_set = -1; a->w_go = a->w_game = a->w_on = 0; a->w_seat = 255; a->w_gid = 0; a->w_names[0] = 0; a->sp_gid = 0; a->sp_n = 0;
+    a->cut_secs = -1; a->cut_culprit = 0; a->cut_mine = a->cut_theirs = -1; a->cut_cmine = a->cut_ctheirs = 0; a->cut_why[0] = 0; a->spw_n = a->spw_secs = 0;
     int focus = 0; char *ctx = NULL;
     for (char *line = strtok_s(text, "\n", &ctx); line; line = strtok_s(NULL, "\n", &ctx)) {
         char *rest = strchr(line, ' '); if (rest) *rest++ = 0; else rest = line + strlen(line);
@@ -3003,6 +3007,11 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
         else if (!strcmp(line, "sp")) { unsigned g = 0; if (sscanf(rest, "%x %d", &g, &a->sp_n) == 2) a->sp_gid = g; }   /* (lobby 2.7) this player's set's watchers */
         else if (!strcmp(line, "dcw")) { if (sscanf(rest, "%d %d", &a->dcw_who, &a->dcw_secs) != 2) a->dcw_who = -1; }   /* (2.6) */
         else if (!strcmp(line, "review")) snprintf(a->review, sizeof a->review, "%s", rest);
+        else if (!strcmp(line, "cut")) {                 /* (2.9) a cut game: s left, culprit, stocks, choices, why */
+            if (sscanf(rest, "%d %d %d %d %d %d", &a->cut_secs, &a->cut_culprit, &a->cut_mine, &a->cut_theirs, &a->cut_cmine, &a->cut_ctheirs) == 6) t_rest(rest, 6, a->cut_why, sizeof a->cut_why);
+            else a->cut_secs = -1;
+        }
+        else if (!strcmp(line, "spw")) { if (sscanf(rest, "%d %d", &a->spw_n, &a->spw_secs) != 2) a->spw_n = 0; }   /* (2.9) */
         else if (!strcmp(line, "log") && a->nlog < 3) snprintf(a->log[a->nlog++], sizeof a->log[0], "%s", rest);
         else if (!strcmp(line, "rv") && a->nflags < NET_T_FLAGS) {     /* (2.6) the organizer: tournament, set, in review, text */
             NetTourneyFlag *f = &a->flags[a->nflags];
@@ -3030,7 +3039,7 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
     char m[400];
     if (now.err[0] && strcmp(now.err, old.err)) {
         say("tournament: %s", now.err);
-        if (strstr(now.err, "not counted") || strstr(now.err, "connection") || strstr(now.err, "review")) menu_popup("Tournament", now.err);
+        if (strstr(now.err, "not counted") || strstr(now.err, "connection") || strstr(now.err, "review") || strstr(now.err, "choice") || strstr(now.err, "decides")) menu_popup("Tournament", now.err);
     }
     if (now.set >= 0 && (old.set != now.set || old.game != now.game)) say("tournament: set %d, game %d against %s", now.set, now.game, now.opp);
     if (!now.w_go) g_t_watched_gid = 0;                 /* (lobby 2.7) the watched game's start is over: its next start may be watched */
@@ -3045,6 +3054,12 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
         else { say("tournament: the watched set (%s) is over", old.w_names); snprintf(m, sizeof m, "The set %s is over: you are not watching it any more.\nTo watch another one: Tournament > Bracket > a LIVE set > Y.", old.w_names); menu_popup("Tournament", m); }
     }
     if (now.review[0] && !old.review[0]) say("tournament: in review by the organizer: %s", now.review);
+    if (now.set >= 0 && now.cut_secs >= 0 && old.cut_secs < 0 && !strcmp(now.phase, "cut")) {      /* (2026-12-06, lobby 2.9) a cut game: the players choose */
+        say("tournament: game %d was cut (%s): culprit %d, stocks %d / %d", now.game, now.cut_why, now.cut_culprit, now.cut_mine, now.cut_theirs);
+        snprintf(m, sizeof m, "Game %d was cut: %s.\nOpen the Tournament screen and choose:\n  A: play the game again (both of you must choose it)\n  X: dispute it (the organizer or a mod decides)\nIf nobody chooses in %d:%02d, the lobby decides by the stocks and who cut the game.",
+                 now.game, now.cut_why[0] ? now.cut_why : "the connection was lost", now.cut_secs / 60, now.cut_secs % 60);
+        menu_popup("Tournament", m);
+    }
     if (now.nflags > old.nflags && old.known) {          /* the organizer: a set waits for a decision */
         snprintf(m, sizeof m, "A set needs you: %s\nOpen the Tournament screen > Organizer to decide.", now.flags[now.nflags - 1].text);
         menu_popup("Tournament", m);
@@ -3143,6 +3158,7 @@ void net_tourney_dq(int tid, int entrant) { uint8_t a[2] = {8, (uint8_t)entrant}
 void net_tourney_result(int tid, int set, int winner) { uint8_t a[4] = {9, 0, 0, (uint8_t)(int8_t)winner}; s16(a + 1, (uint16_t)set); t_request(tid, a, 4); }
 void net_tourney_decide(int tid, int set, int side) { uint8_t a[4] = {17, 0, 0, (uint8_t)(int8_t)side}; s16(a + 1, (uint16_t)set); say("tournament: the organizer's decision on set %d: %d", set, side); t_request(tid, a, 4); }
 void net_tourney_hold(int tid, int set) { uint8_t a[3] = {19, 0, 0}; s16(a + 1, (uint16_t)set); t_request(tid, a, 3); }
+void net_tourney_cut(int tid, int choice) { uint8_t a[2] = {21, (uint8_t)choice}; say("tournament: the cut game: %s", choice == 1 ? "play it again" : "dispute it"); t_request(tid, a, 2); }
 void net_tourney_problem(int reason) {
     AcquireSRWLockShared(&g_t_lock); int tid = g_t.focus; ReleaseSRWLockShared(&g_t_lock);
     uint8_t a[2] = {18, (uint8_t)reason}; say("tournament: reporting a problem (%d)", reason); t_request(tid, a, 2);
@@ -3214,10 +3230,23 @@ int net_tourney_in_match(void) { return g_t_in_match != 0; }
  * ready: "wt" go) this game goes from the main menu straight to a fight, as a tournament player's does, and its handshake
  * watches the game fed by the fighters through the lobby's group of that game (net_session.c rbs_spectate, the Ranked
  * Room line's way); after it, the main menu and the Tournament screen again, until the set is over. */
+static volatile LONG g_t_wready = 1;                   /* (lobby 2.9) this game can go to the watched fight now (the lobby was told) */
 void net_tourney_watch(int tid, int set) {
-    uint8_t a[3] = {20, 0, 0}; s16(a + 1, (uint16_t)(set < 0 ? 0xFFFF : set));
+    uint8_t a[4] = {20, 0, 0, (uint8_t)g_t_wready}; s16(a + 1, (uint16_t)(set < 0 ? 0xFFFF : set));
     if (set < 0) { AcquireSRWLockShared(&g_t_lock); tid = g_t.w_tid ? g_t.w_tid : tid; ReleaseSRWLockShared(&g_t_lock); InterlockedExchange(&g_t_watch_stop, 1); }
     say("tournament: %s", set < 0 ? "stop watching" : "watch a set");
+    t_request(tid, a, sizeof a);
+}
+/* (2026-12-06, lobby 2.9, owner: "the others have to wait 1 min for the spectators") the watched set's players wait (up
+ * to the tournament's watch_wait) until its watchers are on the main menu, able to go to its next game: the lobby is told
+ * whenever that changes (the Tournament screen's frame) */
+void net_tourney_watch_ready(int ready) {
+    ready = ready ? 1 : 0;
+    if (InterlockedExchange(&g_t_wready, ready) == ready) return;
+    AcquireSRWLockShared(&g_t_lock); int tid = g_t.w_tid, set = g_t.w_set; ReleaseSRWLockShared(&g_t_lock);
+    if (!tid || set < 0) return;
+    uint8_t a[4] = {20, 0, 0, (uint8_t)ready}; s16(a + 1, (uint16_t)set);
+    say("tournament: the watched set: this game is %s", ready ? "ready for its next game" : "not on the main menu (its players wait up to a minute)");
     t_request(tid, a, sizeof a);
 }
 int net_tourney_watch_start(void) {

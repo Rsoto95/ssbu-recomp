@@ -255,7 +255,10 @@ static void menu_vk_draw(uint32_t index) {
 #endif
     mu_shot_write();
     MenuDraw d;
-    if (!menu_frame((int)V.extent.width, (int)V.extent.height, &d) || !d.nidx || !d.nvtx) return;
+    g_tb_mf0 = tk();
+    int mf_ = menu_frame((int)V.extent.width, (int)V.extent.height, &d);
+    g_tb_mf1 = tk();
+    if (!mf_ || !d.nidx || !d.nvtx) return;
     VkFormat fmt = V.format.format;
     mu_pipeline(fmt);
     mu_font();

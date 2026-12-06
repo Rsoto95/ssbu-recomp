@@ -415,6 +415,116 @@ class FailureTest(unittest.TestCase):
         self.assertEqual(t2.score(sid), [1, 0])
 
 
+class CutTest(FailureTest):
+    """(2026-12-06, owner) a cut game: Play again / Dispute, the organizer or a mod, else the lobby's rule after 5 min"""
+    def test_both_play_again(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        self.assertEqual(t.cut(sid, "a desync", [2, 3])[0], "cut")
+        self.assertEqual(t.proc(sid)["phase"], "cut")
+        with self.assertRaises(T.Error):
+            t.ready(sid, t.view[sid]["p"][0], 0xc100000000000000)
+        self.assertIsNone(t.cut_choice(sid, 0, 1))
+        self.assertEqual(t.cut_choice(sid, 1, 1), "replay")
+        self.assertEqual(t.proc(sid)["phase"], "chars")
+        self.assertIsNone(t.cut_left(sid))
+        self.to_playing()
+
+    def test_dispute_then_mod_decides(self):
+        t, sid = self.t, self.sid
+        t.set_mod("mod1", "Mod One", True)
+        self.assertTrue(t.is_staff("mod1"))
+        self.assertTrue(t.is_staff("org"))
+        self.assertFalse(t.is_staff("p0"))
+        self.to_playing()
+        t.cut(sid, "a player left the match", [1, 3])
+        self.assertEqual(t.cut_choice(sid, 1, 2), "review")
+        self.assertEqual(t.proc(sid)["phase"], "review")
+        self.assertEqual([x[0] for x in t.flags()], [sid])
+        with self.assertRaises(T.Error):
+            t.cut_choice(sid, 0, 1)                              # (in review: no more Play again)
+        t.decide(sid, 0)
+        self.assertEqual(t.score(sid), [1, 0])
+        self.assertEqual(t.flags(), [])
+
+    def test_rule_before_the_first_stock_replays(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.cut(sid, "a disconnection", [3, 3], culprit=0)
+        self.clock[0] += 301
+        t.sweep()
+        self.assertEqual(t.score(sid), [0, 0])
+        self.assertEqual(t.proc(sid)["phase"], "chars")
+
+    def test_rule_culprit_behind_or_tied_loses(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.cut(sid, "a disconnection", [2, 2], culprit=1)
+        self.assertEqual(t.cut_rule(sid)[0], 0)
+        self.clock[0] += 301
+        t.sweep()
+        self.assertEqual(t.score(sid), [1, 0])
+        self.assertIn("lobby's rule", t.results[str(sid)]["games"][-1]["note"])
+
+    def test_rule_culprit_ahead_replays(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.cut(sid, "a disconnection", [3, 1], culprit=0)
+        self.assertIsNone(t.cut_rule(sid)[0])
+
+    def test_rule_no_culprit_more_stocks_wins_even_replays(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.cut(sid, "a desync", [1, 2])
+        self.assertEqual(t.cut_rule(sid)[0], 1)
+        t.cut_choice(sid, 0, 2)                                  # (a dispute nobody decides: the rule too, after the time)
+        self.clock[0] += 301
+        t.sweep()
+        self.assertEqual(t.score(sid), [0, 1])
+        self.to_playing()
+        t.cut(sid, "a desync", [2, 2])
+        self.assertIsNone(t.cut_rule(sid)[0])
+        self.assertEqual(t.auto_cut(sid)[1], None)
+        self.assertEqual(t.proc(sid)["phase"], "chars")
+
+    def test_unknown_stocks_replay(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.cut(sid, "no result from either game", None, culprit=1)
+        self.assertIsNone(t.cut_rule(sid)[0])
+
+    def test_second_cut_by_the_same_player_loses_at_once(self):
+        t, sid = self.t, self.sid
+        self.to_playing()
+        t.cut(sid, "a disconnection", [3, 3], culprit=1)
+        t.cut_choice(sid, 0, 1)
+        t.cut_choice(sid, 1, 1)
+        self.to_playing()
+        self.assertEqual(t.cut(sid, "a disconnection", [3, 3], culprit=1)[0], "lost")
+        self.assertEqual(t.score(sid), [1, 0])
+
+    def test_cut_survives_a_restart(self):
+        t, sid = self.t, self.sid
+        t.set_mod("mod1", "Mod One", True)
+        self.to_playing()
+        t.cut(sid, "a desync", [1, 3])
+        t2 = T.Tournament.from_dict(t.to_dict(), now=lambda: self.clock[0])
+        self.assertEqual(t2.proc(sid)["phase"], "cut")
+        self.assertEqual(t2.cut_left(sid), 300)
+        self.assertTrue(t2.is_staff("mod1"))
+        self.clock[0] += 301
+        t2.sweep()
+        self.assertEqual(t2.score(sid), [0, 1])
+
+    def test_mods_are_not_shared_between_tournaments(self):
+        a = T.Tournament(2, "A", "org", None, salt=1)
+        b = T.Tournament(3, "B", "org", None, salt=1)
+        a.set_mod("m", "M", True)
+        self.assertFalse(b.is_staff("m"))
+        with self.assertRaises(T.Error):
+            a.set_mod("org", "Org", True)
+
+
 class StoreTest(unittest.TestCase):
     def test_restart_in_the_middle(self):
         with tempfile.TemporaryDirectory() as d:

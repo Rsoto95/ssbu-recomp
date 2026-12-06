@@ -54,7 +54,11 @@ name), 11 ready at the set-up (fighter u64, confirm u8), 12 not ready, 13 check 
 Ops 10-12 always act on the player's own set (the tournament id is not read).
 (2.7) 20 watch a set (set u16; 0xFFFF stops): any game of the build, no account needed. The watcher's TOURNEY_STATE then has
 "wt <tournament> <set> <group key hex> <go 0/1> <game> <on 0/1> <seat> <A> vs <B>" while the set is played; the set's players get
-"sp <group key hex> <watchers>": player 1 waits a few seconds for the watchers' HELLO in that RB_GROUP before it proposes. TOURNEY_STATE (30): acknowledged seq u16 + text
+"sp <group key hex> <watchers>": player 1 waits a few seconds for the watchers' HELLO in that RB_GROUP before it proposes.
+(2.9, 2026-12-06) op 20 may end with ready u8 (1: the watcher's game is on its main menu, able to go to the fight; an
+older game sends nothing: always ready). Both players ready, the game starts only when every seated watcher is ready, or
+after rules["watch_wait"] s ("spw <watchers not ready> <s left>" to the players). 21 a cut game's choice (u8: 1 play
+again, 2 dispute; "cut ..." line, see t_set_lines). 22 a mod (organizer: on u8 + account name[32]). TOURNEY_STATE (30): acknowledged seq u16 + text
 lines (the player's own view: the list, its set, the stage procedure; see t_state). TOURNEY_DOC (31): tournament id u32 +
 version u32 + chunk index u8 + chunks u8 + a piece of the bracket's text (t_doc), sent when the game's version is older.
 A tournament player who searches a rollback match (MATCH op 2) is paired only with the opponent of its set, once both are
@@ -242,7 +246,7 @@ ARENA_TURN_FOR, ARENA_PLAY_FOR, ARENA_WATCH_FOR, ARENA_LIST = 120.0, 900.0, 3.0,
 TOURNEY, TOURNEY_STATE, TOURNEY_DOC = 29, 30, 31   # 1.7 tournaments (tournament.py; 26 is the games' own RB_DIRECT, net_relay.c)
 (T_LOOK, T_SIGNUP, T_WITHDRAW, T_CREATE, T_START, T_CANCEL, T_SEEDMODE, T_MOVE, T_DQ, T_RESULT, T_STAGE, T_READY,
  T_UNREADY, T_CHECKIN, T_OPEN_CHECKIN, T_LADDER_JOIN, T_LADDER_LEAVE,
- T_DECIDE, T_PROBLEM, T_HOLD, T_WATCH) = range(21)       # 2.6 (2026-12-05): the organizer decides a game (sid u16, side i8: -1 again) / holds a set (sid u16); a player reports a problem (reason u8)
+ T_DECIDE, T_PROBLEM, T_HOLD, T_WATCH, T_CUT, T_MOD) = range(23)       # 2.6 (2026-12-05): the organizer decides a game (sid u16, side i8: -1 again) / holds a set (sid u16); a player reports a problem (reason u8)
 # 2.7 (2026-12-05, owner: "pick a set in the bracket and watch it, as in the Ranked rooms"): T_WATCH (set u16; 0xFFFF stops)
 # any player of the tournament's build watches that set from its next game on (see t_watch_set)
 T_PLAY_FOR = 9 * 60.0            # 2.6: s a game is "playing" with no result from either game (7:00 + 2 min): it is played again
@@ -255,7 +259,9 @@ LADDER_RESULT_FOR = 180.0     # s: the game shows the last ladder set's result (
 LADDER_DC_FRAMES = 2 * 60 * 60  # (2026-11-03) a ladder game cut by a disconnection after 2 min of fight (frames):
 LADDER_DC_SILENT = 5.0          #   the player whose game lost the lobby too (gone, or silent this many s) loses the set
 LADDER_GONE_FOR = float(os.environ.get("SSBU_LADDER_GONE_FOR", "180"))   # s: a ladder player's game gone this long: the other wins the set (both gone: no set, no rating)
-T_PLAYER_OPS = (T_STAGE, T_READY, T_UNREADY, T_PROBLEM)        # (they act on the player's own set, whatever tournament it looks at)
+T_PLAYER_OPS = (T_STAGE, T_READY, T_UNREADY, T_PROBLEM, T_CUT)
+# (2.9, 2026-12-06) the RESULT flags a cut game's culprit is read from (runtime net_stats.h NET_LADDER_F_*)
+F_PEER_GONE, F_PAD_LOST, F_PEER_STALLED = 2, 8, 16        # (they act on the player's own set, whatever tournament it looks at)
 T_CHUNK, T_LIST, T_REPORT_WAIT, T_ERR_FOR = 1000, 8, 60.0, 8.0
 T_WATCH_SEATS = 6                 # 2.7: watchers of a set player 1 waits for (seats 2..7 of the fight's group); more are fed, not waited for
 LD_UNRANKED, LD_RANKED, LD_UNKNOWN = 0, 1, 2
@@ -369,6 +375,7 @@ class Client:
         self.t_have = 0
         self.t_watch = None       # 2.7: (tournament id, set id) this game watches (T_WATCH), since when
         self.t_watch_at = 0.0
+        self.t_watch_ready = 1    # 2.9: its game is on the main menu, able to go to the watched fight (an older game: always)
 
 
 class Station:
@@ -750,9 +757,31 @@ class TourneyMixin:
             return None
         t, e, sid = a
         side = t.view[sid]["p"].index(e)
-        if not t.go(sid):
+        if not self.t_go(t, sid, time.monotonic()):
             return None, side
         return self.t_client(t, t.view[sid]["p"][1 - side]), side
+
+    def t_go(self, t, sid, now):
+        """2.9 (2026-12-06, owner: "the players wait for the spectators 1 min, give everyone a chance to come"): set sid's game
+        starts once both players are ready (tournament.py go) and every seated watcher's game is ready to watch it, or
+        rules["watch_wait"] s after both were ready"""
+        key = (t.id, sid, (t.procs.get(str(sid)) or {}).get("game"))
+        if not t.go(sid):
+            self.t_go_at.pop(key, None)
+            self.t_go_open.discard(key)
+            return False
+        at = self.t_go_at.setdefault(key, now)
+        return not self.t_watch_wait(t, sid, now, at)[0]
+
+    def t_watch_wait(self, t, sid, now, at=None):
+        """(watchers not ready yet, s left) of set sid's start; (0, 0): nobody is waited for"""
+        key = (t.id, sid, (t.procs.get(str(sid)) or {}).get("game"))
+        at = self.t_go_at.get(key) if at is None else at
+        if at is None:
+            return 0, 0
+        left = int(t.rules.get("watch_wait", 60) - (now - at))
+        waiting = sum(1 for x in self.t_watchers(t, sid)[:T_WATCH_SEATS] if not x.t_watch_ready)
+        return (waiting, left) if waiting and left > 0 else (0, 0)
 
     def on_tourney(self, c, p, now):
         seq, op, tid, have = struct.unpack_from(">HBII", p, 12)
@@ -813,6 +842,12 @@ class TourneyMixin:
             elif op == T_PROBLEM:
                 t.problem(sid, t.view[sid]["p"].index(e), args[0] if args else 3)
                 self.say("tournament %d: set %d: %s reported a problem" % (t.id, sid, t.entrants[e]["name"]))
+            elif op == T_CUT:                          # 2.9: Play again / Dispute for a cut game
+                ch = args[0] if args else 0
+                res = t.cut_choice(sid, t.view[sid]["p"].index(e), ch)
+                self.say("tournament %d: set %d: %s chose %s for the cut game" % (t.id, sid, t.entrants[e]["name"], t.CHOICES[ch]))
+                if res == "review" and not self.t_staff_online(t, now):
+                    self.t_auto_cut(t, sid, "disputed, and no organizer or mod is online", now)
             elif op == T_READY:
                 chara, confirm = struct.unpack_from(">QB", args, 0)
                 t.seen_at_setup(sid, e)
@@ -836,6 +871,19 @@ class TourneyMixin:
         elif op == T_CHECKIN:
             t.check_in(pid)
             self.say("tournament %d: %s checked in" % (t.id, c.ladder_why))
+        elif op in (T_DECIDE, T_HOLD) and t.is_staff(pid) and not org:      # 2.9: a mod decides disputes and holds sets
+            sid, w = struct.unpack_from(">Hb", args + b"\0", 0)
+            if op == T_DECIDE:
+                t.decide(sid, w)
+            else:
+                t.hold(sid)
+            self.say("tournament %d: set %d: the mod %s %s" % (t.id, sid, c.ladder_why, "held it" if op == T_HOLD else "ordered a replay" if w < 0 else "gave the game to side %d" % w))
+        elif op == T_MOD:
+            if not org:
+                return "only the organizer (%s) can do that" % t.rules.get("organizer_name", "?")
+            mid, mname = self.t_account(t_text(args[1:33]))
+            t.set_mod(mid, mname, bool(args[0]))
+            self.say("tournament %d: %s is %s" % (t.id, mname, "a mod" if args[0] else "no mod any more"))
         elif op in (T_START, T_CANCEL, T_SEEDMODE, T_MOVE, T_DQ, T_RESULT, T_OPEN_CHECKIN, T_DECIDE, T_HOLD):
             if not org:
                 return "only the organizer (%s) can do that" % t.rules.get("organizer_name", "?")
@@ -899,12 +947,14 @@ class TourneyMixin:
         a = self.t_active(c)
         if a is not None:
             return "you have a set to play: watch others after it" if not (a[0] is t and a[2] == sid) else "you play that set"
+        c.t_watch_ready = args[2] if len(args) > 2 else 1     # 2.9: its game can go to the fight now
         if old != (t.id, sid):
             c.t_watch_at = now
         c.t_watch = (t.id, sid)
         if old is not None and old != c.t_watch:
             self.t_tell_set(old, now)
-        self.say("tournament %d: %s watches set %d" % (t.id, c.name, sid))
+        if old != c.t_watch:
+            self.say("tournament %d: %s watches set %d" % (t.id, c.name, sid))
         self.t_tell_set(c.t_watch, now)
         return None
 
@@ -936,7 +986,7 @@ class TourneyMixin:
         p = t.procs.get(str(sid)) or {}
         names = [t.entrants[x]["name"] if x not in (None, tournament_mod.BYE) else "?" for x in t.view[sid]["p"]]
         place = self.t_watchers(t, sid).index(c)
-        return "wt %d %d %08x %d %d %d %d %s vs %s" % (t.id, sid, self.t_watch_gid(t, sid), 1 if t.go(sid) else 0, p.get("game", 1),
+        return "wt %d %d %08x %d %d %d %d %s vs %s" % (t.id, sid, self.t_watch_gid(t, sid), 1 if self.t_go(t, sid, time.monotonic()) else 0, p.get("game", 1),
                                                        1 if p.get("phase") == "playing" else 0, 2 + place if place < T_WATCH_SEATS else 255,
                                                        names[0], names[1])
 
@@ -1007,7 +1057,7 @@ class TourneyMixin:
             out.append("f %d %d %d" % (focus.id, focus.version, (len(self.t_doc(focus)) + T_CHUNK - 1) // T_CHUNK))
         # 2.6: "rv <tournament> <set> <in review 0/1> <A> vs <B>: <the set's last line>" for the tournaments this player organizes
         for t in ts:
-            if pid and pid == t.organizer and t.state == "running":
+            if pid and t.is_staff(pid) and t.state == "running":      # 2.9: and its mods
                 for sid, inrev, text in t.flags()[:6]:
                     out.append("rv %d %d %d %s vs %s: %s" % (t.id, sid, inrev, t.side_name(sid, 0), t.side_name(sid, 1), text))
         # (2026-11-02) the player's own tournament (its set, check-in, place), whatever tournament the list shows:
@@ -1089,7 +1139,18 @@ class TourneyMixin:
         reveal = theirs is not None and first is not None and first != side      # (game 2 on: the winner's fighter, to the loser)
         lines.append("ready %d %d %s %s" % (1 if mine else 0, 1 if theirs else 0, "%016x" % theirs["chara"] if reveal else "-",
                                             tournament_mod.chara_name(theirs["chara"]) if reveal else ""))
-        lines.append("go %d" % (1 if t.go(sid) else 0))
+        now = time.monotonic()
+        lines.append("go %d" % (1 if self.t_go(t, sid, now) else 0))
+        ww = self.t_watch_wait(t, sid, now)              # 2.9: "spw <watchers not ready> <s left>"
+        if ww[0]:
+            lines.append("spw %d %d" % ww)
+        c = p.get("cut")                                 # 2.9: "cut <s left> <culprit: 0 none, 1 me, 2 the other> <my stocks> <theirs> <my choice> <theirs> <why>"
+        if c:
+            st = c.get("stocks") or [-1, -1]
+            cul = c.get("culprit")
+            lines.append("cut %d %d %d %d %d %d %s" % (t.cut_left(sid) or 0, 0 if cul not in (0, 1) else 1 if cul == side else 2,
+                                                       st[side] if st[side] is not None else -1, st[1 - side] if st[1 - side] is not None else -1,
+                                                       c["choice"][side] or 0, c["choice"][1 - side] or 0, c["why"]))
         # 2.6: "dcw <the disconnected one: 0 me / 1 the other> <seconds left>", "review <why>", "log <the set's last lines>"
         dl = t.dc_left(sid)
         if dl is not None:
@@ -1156,7 +1217,9 @@ class TourneyMixin:
         win = None if win_slot is None else side if win_slot == slot else 1 - side
         why = "a desync" if desyncs else "a disconnection" if flags & 2 else "a player left the match" if flags & 1 else ""
         mine_c = (c0, c1) if slot == 0 else (c1, c0)        # (fighters by side: this side's first)
-        rep["by"][side] = {"win": win, "bad": bool(why), "chara": mine_c if side == 0 else mine_c[::-1], "why": why, "frames": frames}
+        mine_s = (s0, s1) if slot == 0 else (s1, s0)        # (2.9: the stocks left by side, F_STOCKS_FALLS: what the rule reads)
+        rep["by"][side] = {"win": win, "bad": bool(why), "chara": mine_c if side == 0 else mine_c[::-1], "why": why, "frames": frames,
+                           "stocks": list(mine_s) if side == 0 else list(mine_s[::-1]), "flags": flags}
         if len(rep["by"]) == 2:
             self.t_settle(seed, now)
 
@@ -1179,7 +1242,10 @@ class TourneyMixin:
         wins = {r["win"] for r in by}
         why = rep.get("why") or next((r["why"] for r in by if r["bad"]), "") or ("a draw" if None in wins else "the two games disagree" if len(wins) > 1 else "")
         counted = False
-        if why and t.is_ladder() and self.lq_dc_loser(t, sid, by, why, now):
+        if why and not t.is_ladder():                  # 2.9 (2026-12-06): the players choose, then the staff or the rule
+            culprit, gone = self.t_culprit(t, sid, rep["by"], why, now)
+            self.t_cut(t, sid, why, self.t_cut_stocks(rep["by"], culprit), culprit, gone, now)
+        elif why and t.is_ladder() and self.lq_dc_loser(t, sid, by, why, now):
             counted = True                          # (the player who lost the connection lost the set: lq_dc_loser)
         elif why and self.t_dropper(t, sid, why, now) is not None:      # 2.6: who lost the connection is known
             side = self.t_dropper(t, sid, why, now)
@@ -1226,6 +1292,9 @@ class TourneyMixin:
         """2.6: side's game lost the connection in a game of set sid: played again once back (dc_back s), or the
         other's at a second time; the one who stayed is told"""
         names = [t.side_name(sid, 0), t.side_name(sid, 1)]
+        if not t.is_ladder():                         # 2.9: a cut game (nothing is known of its stocks)
+            self.t_cut(t, sid, "%s's game left the lobby during the game" % names[side], None, side, True, now)
+            return
         res, _ = t.disconnect(sid, side)               # (its own clock: wall time, not the lobby's monotonic one)
         counted = res == "lost"
         stay = self.t_client(t, t.view[sid]["p"][1 - side])
@@ -1234,6 +1303,71 @@ class TourneyMixin:
             stay.t_err, stay.t_err_at = ("%s lost the connection a second time: the game is yours" % names[side] if counted else
                                          "%s lost the connection: if not back in %d:%02d the game is yours" % (names[side], back // 60, back % 60)), now
         self.say("tournament %d: set %d: %s lost the connection (%s)" % (t.id, sid, names[side], "the game is the other's" if counted else "played again once back"))
+
+    # ---- 2.9 (2026-12-06, owner, after tournament 1): cut games (tournament.py cut): who caused it, the stocks, the staff
+    def t_culprit(self, t, sid, by, why, now):
+        """(side that caused set sid's cut game or None, its game left the lobby). From the lobby's own view first (one
+        game gone or silent: t_dropper), then from the reports: a game says the other went silent or stopped sending its
+        moves (F_PEER_GONE / F_PEER_STALLED), or that its own controller was unplugged (F_PAD_LOST); one report missing
+        while that game is still on the lobby: the missing one."""
+        d = self.t_dropper(t, sid, why, now)
+        if d is not None:
+            return d, True
+        blame = set()
+        for side, r in by.items():
+            f = r.get("flags") or 0
+            if f & (F_PEER_GONE | F_PEER_STALLED):
+                blame.add(1 - side)
+            if f & F_PAD_LOST:
+                blame.add(side)
+        if len(blame) == 1:
+            return blame.pop(), False
+        if len(by) == 1 and "only one" in why:
+            return 1 - next(iter(by)), False
+        return None, False
+
+    @staticmethod
+    def t_cut_stocks(by, culprit):
+        """[side 0, side 1] stocks left at the cut: the report of who did not cause it, else the two when they agree"""
+        rs = [r for s, r in by.items() if s != culprit and r.get("stocks")] or [r for r in by.values() if r.get("stocks")]
+        if not rs:
+            return None
+        if culprit is None and len(rs) == 2 and rs[0]["stocks"] != rs[1]["stocks"]:
+            return None                                  # (a desync: each game saw its own fight)
+        return rs[0]["stocks"]
+
+    def t_cut(self, t, sid, why, stocks, culprit, gone, now):
+        """set sid's game was cut: the players are asked (or the culprit's second cut: the game is the other's)"""
+        names = [t.side_name(sid, 0), t.side_name(sid, 1)]
+        res, _ = t.cut(sid, why, stocks, culprit, gone)
+        by = "" if culprit is None else ", caused by %s" % names[culprit]
+        for k in (0, 1):
+            x = self.t_client(t, t.view[sid]["p"][k])
+            if x is not None:
+                x.t_err, x.t_err_at = (("%s caused a second cut: the game is %s" % (names[culprit], "yours" if k != culprit else names[1 - culprit] + "'s"))
+                                       if res == "lost" else "the game was cut (%s%s): Play again or Dispute" % (why, by)), now
+        self.say("tournament %d: set %d: game cut (%s%s; stocks %s)%s" % (t.id, sid, why, by, "-".join("?" if s is None else str(s) for s in stocks) if stocks else "unknown",
+                                                                     ": the game is the other's (a second cut)" if res == "lost" else ": the players choose"))
+
+    def t_staff_online(self, t, now):
+        """the organizer or one of its mods has a game on the lobby now"""
+        return any(x.ladder_id is not None and t.is_staff(x.ladder_id.hex()) and now - x.seen < 30.0 for x in self.by_at.values())
+
+    def t_auto_cut(self, t, sid, why, now):
+        what, _ = t.auto_cut(sid, why)
+        if what:
+            self.say("tournament %d: set %d: %s: %s" % (t.id, sid, why, what))
+            for k in (0, 1):
+                x = self.t_client(t, t.view[sid]["p"][k]) if t.view[sid]["state"] in ("ready", "playing") else None
+                if x is not None:
+                    x.t_err, x.t_err_at = "%s: %s" % (why, what), now
+
+    def t_account(self, name):
+        """(account id hex, its name) of the account named name (a mod)"""
+        row = self.ladder.db.execute("SELECT id, name FROM players WHERE name = ?", (name,)).fetchone() if self.ladder is not None and name else None
+        if row is None:
+            raise tournament_mod.Error("no account named %r on this lobby" % name)
+        return bytes(row[0]).hex(), row[1]
 
     def t_sweep(self, now):
         """the tournaments' clocks (stage steps, no-shows: tournament.py sweep); a game with one report only after
@@ -1272,6 +1406,13 @@ class TourneyMixin:
                         self.t_dc(t, sid, gone.index(True), now)
                         moved = True
                         continue
+                if p.get("phase") == "review" and p.get("cut") and not t.is_ladder() and not self.t_staff_online(t, now):
+                    self.t_auto_cut(t, sid, "disputed, and no organizer or mod is online", now)      # 2.9
+                    moved = True
+                    continue
+                if t.go(sid) and key not in self.t_go_open and self.t_go(t, sid, now):              # 2.9: the watchers' wait is over
+                    self.t_go_open.add(key)
+                    moved = True
                 if p.get("phase") == "playing":
                     at = self.t_play_at.setdefault(key, now)
                     if now - at > T_PLAY_FOR and not any(r["tid"] == t.id and r["sid"] == sid for r in self.t_reports.values()):
@@ -1514,9 +1655,26 @@ class TourneyMixin:
         t = self.tourneys.get(int(tid))
         if t is None:
             raise tournament_mod.Error("no such tournament (or it is over)")
+        if action in ("decide", "hold") and t.is_staff(pid) and pid != t.organizer:      # 2.9: a mod decides disputes and holds sets
+            if action == "decide":
+                t.decide(int(a["set"]), int(a["side"]))
+            else:
+                t.hold(int(a["set"]))
+            self.say("tournament %d: set %s: the mod %s %s (web)" % (t.id, a.get("set"), name, action))
+            self.t_changed(t, now)
+            return {"ok": True}
         if pid != t.organizer:
             raise tournament_mod.Error("only the organizer (%s) can do that" % t.rules.get("organizer_name", "?"))
-        if action == "open_checkin":
+        if action == "mods":                          # 2.9: the mods, by account name ("A, B"; empty: none)
+            want = [x.strip() for x in str(a.get("names", "")).split(",") if x.strip()][:8]
+            found = [self.t_account(x) for x in want]
+            for mid in list(t.rules.get("mods", [])):
+                if mid not in [f[0] for f in found]:
+                    t.set_mod(mid, "", False)
+            for mid, mname in found:
+                t.set_mod(mid, mname, True)
+            self.say("tournament %d: mods: %s (web)" % (t.id, ", ".join(f[1] for f in found) or "none"))
+        elif action == "open_checkin":
             t.open_checkin()
         elif action == "start":
             t.start()
@@ -1571,6 +1729,8 @@ class Lobby(TourneyMixin):
         self.t_reports = {}       # match seed -> {"at", "tid", "sid", "by": {side: report}}
         self.t_counted = set()    # match seeds already counted (both games send their RESULT)
         self.t_play_at = {}       # 2.6: (tournament, set, game) -> since when it is "playing" (no result at all: T_PLAY_FOR)
+        self.t_go_at = {}         # 2.9: (tournament, set, game) -> since when both players are ready (the watchers' wait)
+        self.t_go_open = set()    # 2.9: those whose wait is over (their players were told "go 1")
         self.lq = {}              # (2026-11-03) the ladder queue: client -> when it began waiting (monotonic)
         self.open_arenas = {}     # (2026-12-01) gid -> {"code", "members", "most", "ip", "since", "seen"}: ARENA_INFO
         self.lq_last = {}         # account id hex -> its last ladder set's result (the game shows it a few minutes)
@@ -3635,7 +3795,9 @@ def tourney_json(path, tid):
                      "by": r.get("by", ""), "featured": t.featured(i),
                      # 2.6: waits for the organizer (a dispute, a problem, held); the set's history
                      "flag": bool(r.get("flag")) or (t.procs.get(str(i)) or {}).get("phase") == "review",
-                     "review": ((t.procs.get(str(i)) or {}).get("review") or {}).get("why", "") if (t.procs.get(str(i)) or {}).get("phase") == "review" else "",
+                     "review": ((t.procs.get(str(i)) or {}).get("review") or {}).get("why", "") if (t.procs.get(str(i)) or {}).get("phase") == "review" else
+                               ("game cut (%s): the players choose, %d s left" % ((t.procs.get(str(i)) or {}).get("cut", {}).get("why", ""), t.cut_left(i) or 0))
+                               if (t.procs.get(str(i)) or {}).get("phase") == "cut" else "",
                      "log": [x[1] for x in (r.get("log") or [])[-6:]],
                      "players": [None if x is None else "(bye)" if x == tournament_mod.BYE else names[x] for x in v["p"]],
                      "winner": None if v["winner"] in (None, tournament_mod.BYE) else names[v["winner"]],
@@ -3647,6 +3809,7 @@ def tourney_json(path, tid):
                                for g in r.get("games", [])]})
     return {"id": t.id, "name": t.name, "state": t.state, "organizer": t.rules.get("organizer_name", ""), "kind": t.rules.get("kind", ""),
             "seed_mode": t.seed_mode, "start_at": t.rules.get("start_at") or 0,
+            "mods": [t.rules.get("mod_names", {}).get(m, "?") for m in t.rules.get("mods", [])],      # 2.9
             "rules": {k: t.rules.get(k) for k in ("bo", "bo_top8", "bo_finals", "bans", "stocks", "checkin", "rated", "noshow", "noshow_first", "turn_for")},
             "stages": {"starters": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["starters"]],
                        "counterpicks": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["counterpicks"]]},
@@ -3903,12 +4066,13 @@ function card(s, t, org) {
             " data-w=1>Ganó " + esc(s.players[1]) + "</button>" + (s.state === "done" ? "<button class=small data-set=" + s.id + " data-w=-1>Jugar de nuevo</button>" : "") +
             (s.state !== "done" && s.state !== "forfeit" ? "<button class=small data-feat=" + s.id + ">" + (s.featured ? "Quitar del stream" : "En stream") + "</button>" : "") + "</div>";
   }
-  if (org && t.state === "running" && s.flag) {          // 2.6: a dispute / a problem / held: the organizer decides the game
+  const staff = org || !!(window.ME && (t.mods || []).some(m => m.toLowerCase() === window.ME.toLowerCase()));      // 2.9: the mods too
+  if (staff && t.state === "running" && (s.flag || /^game cut/.test(s.review || ""))) {      // 2.6: a dispute / a problem / held / (2.9) a cut game: the staff decides the game
     tools += "<div class=org style='background:#4a3410'><b>Necesita tu decisión</b>" + (s.review ? ": " + esc(s.review) : "") +
              "<br>" + (s.log || []).slice(-3).map(esc).join("<br>") +
              "<br><button class=small data-dec=" + s.id + " data-side=0>Game para " + esc(s.players[0]) + "</button><button class=small data-dec=" + s.id +
              " data-side=1>Game para " + esc(s.players[1]) + "</button><button class=small data-dec=" + s.id + " data-side=-1>Repetir el game</button></div>";
-  } else if (org && t.state === "running" && (s.state === "ready" || s.state === "playing")) tools += "<div class=org><button class=small data-hold=" + s.id + ">Pausar el set</button></div>";
+  } else if (staff && t.state === "running" && (s.state === "ready" || s.state === "playing")) tools += "<div class=org><button class=small data-hold=" + s.id + ">Pausar el set</button></div>";
   const by = (s.by === "noshow" ? " (no se presentó)" : s.by === "organizer" ? " (organizador)" : "") + (s.featured ? " - en stream, arena " + s.featured : "");
   const n = (s.games || []).length;
   const more = n ? "<div class=more>" + n + (n === 1 ? " game" : " games") + " &middot; ver escenarios y personajes</div>" : "";
@@ -3981,6 +4145,9 @@ function orgPanel(t) {
     h += "<p class=sub style='margin-top:10px'>Si tu rival no llega a Smash en <input id=nf type=number min=0 max=120 style='width:70px' value=" +
          Math.round((t.rules.noshow_first || t.rules.noshow || 0) / 60) + "> minutos en su primer set y <input id=ns type=number min=0 max=120 style='width:70px' value=" +
          Math.round((t.rules.noshow || 0) / 60) + "> en los siguientes, gana el que llegó (0: nunca, lo decides tú). <button class=small id=nsb>Guardar</button></p>";
+    h += "<p class=sub style='margin-top:10px'>Mods (deciden disputas y pausan sets, como tú; nombres de cuenta separados por coma): <input id=mods style='width:260px' value='" +
+         esc((t.mods || []).join(", ")) + "'> <button class=small id=modsb>Guardar mods</button><br>Si un game se corta y lo disputan, tú o un mod deciden. " +
+         "Si nadie decide en 5 minutos (o no hay nadie conectado), el servidor decide solo: antes de perder un stock se repite; después pierde quien causó el corte si iba empatado o perdiendo; sin culpable, gana quien tenía más stocks.</p>";
     h += btn("cancel", "Cancelar el torneo");
   }
   return h + msgHtml() + "</div>";
@@ -4040,6 +4207,7 @@ function wire(t) {
     act(b.dataset.a, {});
   });
   const sm = document.getElementById("sm"); if (sm) sm.onchange = () => act("seed_mode", {mode: sm.value});
+  const modsb = document.getElementById("modsb"); if (modsb) modsb.onclick = () => act("mods", {names: document.getElementById("mods").value});
   const nsb = document.getElementById("nsb"); if (nsb) nsb.onclick = () => act("noshow", {minutes: +document.getElementById("ns").value, first: +document.getElementById("nf").value});
   const stb = document.getElementById("stb"); if (stb) stb.onclick = () => { const x = document.getElementById("st").value; if (x) act("schedule", {start_at: Math.floor(new Date(x).getTime() / 1000)}); };
   const stc = document.getElementById("stc"); if (stc) stc.onclick = () => act("schedule", {start_at: 0});
@@ -4072,6 +4240,7 @@ async function load() {
   const t = await r.json();
   t.sets.forEach(s => (s.games || []).forEach(g => [0, 1].forEach(i => { if (g.chars && g.chars[i] && g.keys && g.keys[i]) NKEY[g.chars[i]] = g.keys[i]; })));
   const org = !!(me && me.name.toLowerCase() === String(t.organizer).toLowerCase());
+  window.ME = me ? me.name : "";
   const mn = mains(t);
   if (t.kind === "ladder") {                         // (2026-11-03) a ladder match: no organizer, no bracket
     m.innerHTML = "<p><a href='../ladder'>&larr; Ladder</a></p><h1>" + esc(t.name) + "</h1><p class=sub>" + esc(ST[t.state] || t.state) +
@@ -4227,6 +4396,31 @@ def start_status_server(lobby, bind, port, started):
                     code, out = 400, {"error": "a malformed request"}
             elif rs is not None:
                 return                                 # (429 sent)
+            body = json.dumps(out).encode()
+            self.head(code, body, "application/json")
+            self.wfile.write(body)
+
+        def replay_suspect(self, bucket, rid):
+            """(2026-12-06) POST /api/replay/<id>/suspect: a game (in the lobby) played this replay and its checksums differed
+            from the fight's: marked POSSIBLY CORRUPTED in the list. 200 {"ok"}, 404 no such replay, 403 not a lobby member"""
+            rs = getattr(lobby, "replays", None)
+            if rs is None or self.limited(bucket):
+                if rs is None:
+                    body = b'{"error":"replays are off on this server"}'
+                    self.head(400, body, "application/json")
+                    self.wfile.write(body)
+                return
+            ip = self.caller()
+            members = {at[0] for at in list(lobby.by_at)}
+            if ip is not None and ip not in members:
+                code, out = 403, {"error": "not a game in the lobby"}
+            elif not rid.isdigit():
+                code, out = 404, {"error": "no such replay"}
+            elif rs.flag(int(rid)):
+                code, out = 200, {"ok": True}
+                lobby.say("replay %s marked possibly corrupted (a game that played it saw it differ from the fight; %s)" % (rid, ip or "this machine"))
+            else:
+                code, out = 404, {"error": "no such replay"}
             body = json.dumps(out).encode()
             self.head(code, body, "application/json")
             self.wfile.write(body)
@@ -4414,6 +4608,9 @@ def start_status_server(lobby, bind, port, started):
                 return
             if path == "/api/replay":                          # (2026-12-05) a game's replay (run.py): gzip of the .ssbr file
                 self.replay_upload(replay_limit)
+                return
+            if path.startswith("/api/replay/") and path.endswith("/suspect"):      # (2026-12-06) it did not play as the fight did
+                self.replay_suspect(replay_limit, path[len("/api/replay/"):-len("/suspect")])
                 return
             try:
                 n = int(self.headers.get("Content-Length") or 0)

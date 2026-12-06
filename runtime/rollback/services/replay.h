@@ -68,12 +68,34 @@ int rpl_play_paused(void);
 int rpl_play_speed(void);
 int rpl_play_quitting(void);
 void rpl_play_desync(void);
+int rpl_play_desynced(void);                     /* (2026-12-06) 1: the replay playing differs from the fight (its checksums): POSSIBLY CORRUPTED */
+const char *rpl_play_file(void);                 /* (2026-12-06) the file playing (or played last) */
 int rpl_play_info(char names[2][RPL_NAME], long long *frames);
 void rpl_play_rewind(int frames);
 int rpl_play_take_rewind(void);
 void rpl_play_ring_set(int on);
 int rpl_play_can_rewind(void);
 int rpl_rewind_wanted(void);
+void rpl_play_takeover(int player);              /* (2026-12-06) the takeover: this PC's pad plays player 0 / 1 from the next frame */
+int rpl_play_take_takeover(void);                /* rollback_controller.c: asked (player + 1), 0 none */
+void rpl_play_set_taken(int player, long long at);      /* (player -1: given back to the file) */
+long long rpl_play_taken_at(void);
+void rpl_play_back(void);                        /* (2026-12-06) back to the frame it was taken over at */
+int rpl_play_take_back(void);
+void rpl_play_again_at(long long at);
+int rpl_play_again_pending(void);
+int rpl_play_start_again(char *err, int n);
+long long rpl_play_seeking(void);
+int rpl_play_hidden(long long i);
+int rpl_play_seek_reached(long long i);
+long long rpl_play_countdown_ms(void);
+void rpl_fadv_note(int entry, int actionable, int status, int shield_hit);
+int rpl_fadv_events(int after, int *seq, int *att, int *adv, int *approx, int max);      /* (2026-12-06) every hit on a shield */      /* (2026-12-06) the frame advantage (fighter_host.c, every frame) */
+void rpl_fadv_reset(void);
+int rpl_fadv_get(int *adv, int *attacker, int *kind);           /* (2026-12-06) taken over: the 3-2-1 left (ms), 0 none */
+int rpl_play_go_shown(void);
+int rpl_play_take_go(void);
+int rpl_play_taken(void);                        /* 0: watching; 1 / 2: taken over */
 #define RPL_KEY 120                                     /* a replay keeps a state every 2 s (its rewind's points; the ring: 15 of them, 30 s) */
 int rpl_file_summary(const char *path, char names[2][RPL_NAME], uint32_t *frames, uint64_t *created, int *winner, int stocks[2], uint64_t chara[2]);
 #endif

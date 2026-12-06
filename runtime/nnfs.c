@@ -1288,6 +1288,9 @@ static void keep(Ctx *c) { (void)c; }
 
 /* ---- nn::nifm: no network */
 static void nifm_false(Ctx *c) { RET(0); }
+int menu_online_blocked(void);      /* menu.cpp: (2026-12-06) the Online mode is closed: on the main menu, a message points to the Ranked Room */
+static void nifm_avail_false(Ctx *c) { (void)menu_online_blocked(); RET(0); }
+static void nifm_submit(Ctx *c) { (void)c; (void)menu_online_blocked(); }      /* (the Online button asks for the network here: the message) */
 
 #define FS(n) "_ZN2nn2fs" n
 #define AC(n) "_ZN2nn7account" n
@@ -1316,8 +1319,8 @@ static const ImportDef fs_imports[] = {
     {AC("36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE"), acc_unavailable},
     {AC("25CachedNintendoAccountInfoC1Ev"), keep}, {AC("12AsyncContextC1Ev"), keep}, {AC("12AsyncContextD1Ev"), keep},
     {AC("12AsyncContext7HasDoneEPb"), acc_out_true}, {AC("12AsyncContext9GetResultEv"), acc_unavailable},
-    {NI("10InitializeEv"), fs_ok}, {NI("18IsNetworkAvailableEv"), nifm_false}, {NI("22IsNetworkRequestOnHoldEv"), nifm_false},
-    {NI("20SubmitNetworkRequestEv"), keep}, {NI("27SubmitNetworkRequestAndWaitEv"), keep}, {NI("20CancelNetworkRequestEv"), keep},
+    {NI("10InitializeEv"), fs_ok}, {NI("18IsNetworkAvailableEv"), nifm_avail_false}, {NI("22IsNetworkRequestOnHoldEv"), nifm_false},
+    {NI("20SubmitNetworkRequestEv"), nifm_submit}, {NI("27SubmitNetworkRequestAndWaitEv"), nifm_submit}, {NI("20CancelNetworkRequestEv"), keep},
 };
 
 void register_fs_imports(void) {

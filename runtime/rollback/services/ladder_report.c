@@ -34,12 +34,22 @@ static float g_lr_dmg[2];                               /* the damage noted by t
 static LrSample g_lr_ring[LR_RING], g_lr_last;
 static int g_lr_have, g_lr_gone;
 static NetLadderResult g_lr_result; static int g_lr_result_ok;      /* (2026-12-05) replay.c: the last match's result */
+/* (2026-12-06, lobby 2.9: who caused a cut tournament game) a controller of this PC unplugged during the fight
+ * (nnpad_sdl.c, nnhid.c), and the other game that stopped sending its moves (rollback_controller.c) */
+static volatile int g_lr_pad_lost, g_lr_peer_stalled;
 int ladder_last_result(NetLadderResult *r) { if (!g_lr_result_ok) return 0; *r = g_lr_result; return 1; }
 
 static int lr_on(void) {
     if (g_lr_on < 0) { const char *e = getenv("SSBU_LADDER"); g_lr_on = !(e && e[0] == '0'); }
     return g_lr_on;
 }
+int rbn_spectating(void);
+void ladder_note_pad_lost(void) {
+    if (!lr_on() || !rbn_started() || rbn_spectating()) return;
+    g_lr_pad_lost = 1;
+    printf("[online] result: a controller of this PC was unplugged during the online fight (the tournament's lobby is told)\n"); fflush(stdout);
+}
+void ladder_note_peer_stalled(void) { g_lr_peer_stalled = 1; }
 /* (2026-11-22) the fighter entry of player 1 / 2 of the rollback match: its seat. In a Battle Arena of three or more the
  * fighters are not always seats 0 and 1 (seats 0 and 2: entry 1 has no record, so no sample was ever final and no result
  * was sent: those matches were never counted). */
@@ -68,8 +78,8 @@ void ladder_fight_off(void) {
     int have = g_lr_have;
     LrSample s = g_lr_last;
     g_lr_have = 0; g_lr_result_ok = 0;
-    int gone = g_lr_gone;
-    g_lr_gone = 0;
+    int gone = g_lr_gone, pad_lost = g_lr_pad_lost, stalled = g_lr_peer_stalled;
+    g_lr_gone = 0; g_lr_pad_lost = 0; g_lr_peer_stalled = 0;
     memset(g_lr_ring, 0, sizeof g_lr_ring);
     memset(g_lr_dmg, 0, sizeof g_lr_dmg);
     if (!lr_on()) return;
@@ -105,6 +115,8 @@ void ladder_fight_off(void) {
     r.frames = (uint32_t)s.frame;
     r.desyncs = (uint32_t)rbn_desyncs();
     if (gone) r.flags |= NET_LADDER_F_DISCONNECT;
+    if (pad_lost) r.flags |= NET_LADDER_F_PAD_LOST;
+    if (stalled) r.flags |= NET_LADDER_F_PEER_STALLED;
     if (r.stocks[0] > 0 && r.stocks[1] > 0 && s.frame < LR_TIME_LIMIT - 60) r.flags |= NET_LADDER_F_ABANDON;
     g_lr_result = r; g_lr_result_ok = 1;
     net_ladder_result(&r);

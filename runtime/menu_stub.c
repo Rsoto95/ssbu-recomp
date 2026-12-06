@@ -43,6 +43,7 @@ int menu_wndproc(void *hwnd, unsigned msg, uintptr_t w, intptr_t l) {
     return 0;
 }
 int menu_frame(int width, int height, MenuDraw *out) { (void)width; (void)height; (void)out; return 0; }
+int menu_frame_parts(char *buf, int n, double min_ms) { (void)min_ms; if (n > 0) buf[0] = 0; return 0; }
 const unsigned char *menu_font_rgba(int *w, int *h) { *w = *h = 0; return NULL; }
 int menu_font_gen(void) { return 0; }
 int menu_image_take(int *id, unsigned char **rgba, int *w, int *h) { (void)id; (void)rgba; (void)w; (void)h; return 0; }

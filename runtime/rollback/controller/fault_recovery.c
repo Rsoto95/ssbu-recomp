@@ -26,6 +26,7 @@ static volatile LONG g_fr_off;                          /* the net let go: fault
 static volatile LONG g_fr_contain;                      /* the online match is being left: faults are absorbed, not fatal */
 static volatile LONG g_fr_lines;
 static int g_fr_enabled = -1;
+static volatile LONG g_fr_testing;                      /* rb_fault_test_tick is making its deliberate fault */
 
 #define FR_BAIL 256                                     /* past this many faults in one pass a fault cuts the cascade (see rb_fault_try_absorb) instead of being absorbed */
 #define FR_MAX_PER_PASS 4096                            /* a bad object makes the code read through it and fault again and again (a null read gives 0, then 0+offset faults...): absorb the whole cascade so the thread still reaches
@@ -151,7 +152,7 @@ int rb_fault_try_absorb(EXCEPTION_POINTERS *ep) {
          *  - or the fault is not in the game's own code (Windows, the runtime): those are never stepped over (an instruction of KERNELBASE "absorbed" is exactly how that match ended).
          * Without a catch frame on the stack: a fault in the game's code is still absorbed, one outside it ends the game as before. */
         extern int nnunwind_has_bail_target(uint64_t rsp); extern void nnunwind_bail_trampoline(void); extern uint64_t guest_function_of(uint64_t rip);
-        int in_game = guest_function_of(cx->Rip) != 0;
+        int in_game = guest_function_of(cx->Rip) != 0 || g_fr_testing;      /* (SSBU_RB_FAULT_TEST: its deliberate fault is in the runtime's code, as on Linux) */
         if ((g_fr_pending || g_fr_in_pass >= FR_BAIL || !in_game) && nnunwind_has_bail_target(cx->Rsp)) {
             if (!fr_note(in_game ? "cut (pass already tainted)" : "cut (fault outside the game's code)", cx->Rip, er->ExceptionInformation[1])) return 0;
             { extern int nnunwind_bail_context(CONTEXT *cx); if (nnunwind_bail_context(cx)) return 1; }      /* the context is loaded from the catch frame's jmp_buf */
@@ -210,6 +211,7 @@ void rb_fault_note_repair(uint64_t where_) {
 void rb_fault_note_external(const char *what, uint64_t where_, uint64_t addr) { if (fr_enabled()) fr_note(what, where_, addr); }
 int rb_fault_net_active(void) { return fr_enabled(); }
 int rb_fault_pending(void) { return g_fr_pending != 0; }
+int rb_fault_walk_depth(void) { return (int)g_fr_depth; }      /* recoveries in a row for the same tainted pass (0: none running) */
 
 /* The safe point of a pass that ended TAINTED: `i` is the pass, the caller has not captured it. Loads the newest healthy state older than `i` (further back each time the
  * same pass faults again) and tells the caller to run the passes again. 1 = loaded (the caller sets up the re-run: *best is the frame loaded), 0 = the net let go. */
@@ -271,12 +273,15 @@ static volatile uintptr_t g_fr_test_addr = 0x20;
 void rb_fault_test_tick(void) {
     static long long every = -1, n;
     if (every < 0) { const char *e = getenv("SSBU_RB_FAULT_TEST"); every = e ? atoll(e) : 0; }
-    if (every > 0 && g_ra_phase == 0 && ++n % every == 0) {
+    static int again = -1; if (again < 0) { const char *e = getenv("SSBU_RB_FAULT_TEST_AGAIN"); again = e && e[0] == '1'; }      /* (test) the re-run after a recovery faults too: a fault that comes back */
+    if (every > 0 && ((g_ra_phase == 0 && ++n % every == 0) || (again && g_ra_phase == 2 && g_fr_depth > 0 && !g_fr_pending))) {
         static int turn;
+        InterlockedExchange(&g_fr_testing, 1);
         switch (turn++ % 3) {                           /* the three shapes the net understands: a leaf helper, a read inside a bigger function, a write inside a bigger function */
         case 0: { volatile uint8_t v = fr_test_leaf_read((const uint8_t *)g_fr_test_addr); (void)v; break; }
         case 1: { volatile uint32_t *p = (volatile uint32_t *)g_fr_test_addr; volatile uint32_t v = *p; (void)v; break; }
         default: { volatile uint64_t *p = (volatile uint64_t *)g_fr_test_addr; *p = 5; break; }
         }
+        InterlockedExchange(&g_fr_testing, 0);
     }
 }
