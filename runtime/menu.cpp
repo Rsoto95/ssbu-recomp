@@ -108,7 +108,10 @@ extern "C" int menu_enabled(void) {
 }
 extern "C" int menu_is_open(void) { return g_enabled > 0 && g_open; }
 static volatile LONG g_hall_open, g_hall_req, g_room_open, g_t_open, g_tt_toggle;   /* (g_t_open: 2026-12-05, the Tournament screen: tourney_screen.inc) */   /* (g_room_open: the Custom Room page, below) */         /* (2026-11-21) the hall's own screen is shown; F3 / Capture asked to open or close it */
-extern "C" int menu_input_blocked(void) { return g_enabled > 0 && (g_open || g_guard || g_hall_open || g_room_open || g_t_open); }
+static volatile LONG g_rs_open;                         /* (2026-12-05) the Replays screen is shown (replay_screen.inc) */
+extern "C" int rpl_play_active(void);                   /* (replay.c) 2: a replay plays */
+static void rs_show(int on, const char *why);
+extern "C" int menu_input_blocked(void) { return g_enabled > 0 && (g_open || g_guard || g_hall_open || g_room_open || g_t_open || g_rs_open); }
 extern "C" int menu_hall_screen_open(void) { return g_enabled > 0 && g_hall_open; }
 extern "C" void match_start_home(void);                /* match_start.c: (2026-12-05) after leaving the room: back to the main menu */
 static void hall_leave_all(const char *code);
@@ -2715,6 +2718,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
     NetHall h; net_hall_get(&h);
     room_page_tick(&h, down);
     if (g_room_open) return;
+    if (g_rs_open || rpl_play_active()) { if (g_hall_open) hall_screen_show(0, "the replays"); return; }      /* (2026-12-05) the Replays screen / a replay: the Ranked Room's screen waits */
     int in = h.known && h.status == NET_HALL_IN, fight = rbg_score_slot() >= 0;
     static int was_in; static uint32_t from_seen; static ULONGLONG minus_t0; static int minus_done;
     int toggle = 0;
@@ -2848,6 +2852,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
             else if (m->ip != h.me && can && free_) { net_hall_op(NET_HALL_CHALLENGE, m->ip, ""); printf("menu: hall screen: %s challenged\n", m->name); fflush(stdout); }
         }
     }
+    if ((down & BIT(B_Y)) && h.state == NET_HP_FREE) { hall_screen_show(0, "the Replays screen"); rs_show(1, "Y in the Ranked Room"); return; }      /* (2026-12-05, owner: a Replays button in the Ranked Room) */
     if ((down & BIT(B_Y)) && h.state == NET_HP_QUEUED) g_hs_ask_unqueue = h.sp_station ? h.sp_station : 1;      /* (asked first) */
     else if ((down & BIT(B_Y)) && h.state != NET_HP_FREE) { net_hall_op(NET_HALL_STAND, 0, ""); printf("menu: hall screen: stood up\n"); fflush(stdout); }
     if (down & BIT(B_R)) hall_stage_list();              /* the stage list, at the stage chosen now */
@@ -3489,6 +3494,7 @@ static void draw_hall_screen(void) {
         else if (!rbn_hs_waiting() && !nnhid_pilot_on() && h.state != NET_HP_PLAYING) hs_button(dl, f, bs, &bx, by, "+", "Get ready");
         hs_button(dl, f, bs, &bx, by, "B", h.state == NET_HP_FREE ? "Leave the room" : h.state == NET_HP_QUEUED ? "Leave the line" : h.ready_me == 1 ? "Cancel the start" : "Stand up");
         if (h.state == NET_HP_QUEUED) hs_button(dl, f, bs, &bx, by, "Y", "Leave the line"); else if (h.state != NET_HP_FREE) hs_button(dl, f, bs, &bx, by, "Y", "Stand up");
+        else hs_button(dl, f, bs, &bx, by, "Y", "Replays");      /* (2026-12-05) */
         hs_button(dl, f, bs, &bx, by, "X", "Fighter");
         hs_button(dl, f, bs, &bx, by, "R", "Stage");
         hs_button(dl, f, bs, &bx, by, "L", "Controls");
@@ -3843,6 +3849,7 @@ static void gc_pro_notice(void) {
 }
 
 #include "tourney_screen.inc"                  /* (2026-12-05) the Tournament screen (every platform) */
+#include "replay_screen.inc"                   /* (2026-12-05) the Replays screen and the bar of a replay playing (every platform) */
 #ifdef _WIN32
 /* (fork, 2026-11-01) a newer version found while playing: "Play SSBU.bat" (run.py update_watch) asks GitHub every 10 minutes
  * and writes SSBU_UPDATE_FLAG (the new commit's first 7 characters). Here: a message (again every 20 minutes) and, at the top
@@ -4552,9 +4559,10 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     }
     if (g_open) capture_tick(down);
     for (LONG t = InterlockedExchange(&g_toggle_req, 0); t > 0; t--) set_open(!g_open);
-    if (!osk_active()) hall_screen_tick(b, down);
+    int rs_took = !osk_active() && replay_screen_tick(b, down);      /* (2026-12-05) the Replays screen / a replay's bar */
+    if (!osk_active() && !rs_took) hall_screen_tick(b, down);
     if (!osk_active()) tourney_screen_tick(b, down);
-    if (!g_open && !g_hall_open && !g_t_open && g_guard && b == 0 && g_frame - g_closed_at >= 6) InterlockedExchange(&g_guard, 0);      /* closed and every pad button released */
+    if (!g_open && !g_hall_open && !g_t_open && !g_rs_open && g_guard && b == 0 && g_frame - g_closed_at >= 6) InterlockedExchange(&g_guard, 0);      /* closed and every pad button released */
     for (LONG t = InterlockedExchange(&g_stats_req, 0); t > 0; t--) apply_stats(!S.stats);
     update_check();
     ver_tick();
@@ -4565,9 +4573,9 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
 #endif
     NetLadder score_ld;
 #ifdef _WIN32
-    if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on()) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
+    if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && rpl_play_active() != 2) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
 #else
-    if (!g_open && !osk_active() && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on()) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
+    if (!g_open && !osk_active() && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && rpl_play_active() != 2) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
 #endif
     if (!g_im_ready) im_init(height);
     ImGuiIO &io = ImGui::GetIO();
@@ -4619,8 +4627,9 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     draw_hall_screen();
     draw_tourney_screen();
     draw_room_page();
+    draw_replay_screen();
     if (S.stats) draw_stats();
-    if (g_notice_on && !g_hall_open && !g_t_open) {                   /* R3: the online match's message, in the middle (the hall's screen says it itself) */
+    if (g_notice_on && !g_hall_open && !g_t_open && !g_rs_open) {                   /* R3: the online match's message, in the middle (the hall's screen says it itself) */
         char text[512];
         AcquireSRWLockShared(&g_notice_lock); snprintf(text, sizeof text, "%s", g_notice); ReleaseSRWLockShared(&g_notice_lock);
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));

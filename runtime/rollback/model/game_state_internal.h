@@ -493,6 +493,7 @@ long long rg_best_state(long long target); void rg_quiet_report(void);    /* mod
 void r1_ring_let_go(void);    /* model/snapshot_ring.c */
 int r1_ring_hold(void);    /* model/snapshot_ring.c */
 long long r1_ring_oldest(void);    /* model/snapshot_ring.c */
+long long r1_ring_newest(void);    /* model/snapshot_ring.c */
 void r1_ring_release(void);    /* model/snapshot_ring.c */
 void rg_meta_prof_report(void);    /* model/snapshot_ring.c */
 int r1_ring_capture(long long frame, Ctx *c);    /* model/snapshot_ring.c */

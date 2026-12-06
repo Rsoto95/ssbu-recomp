@@ -178,6 +178,12 @@ try:                         # (2026-12-04) live.py, the same way: the players' 
     _spec.loader.exec_module(live_mod)
 except (ImportError, OSError):
     live_mod = None
+try:                         # (2026-12-05) replays.py, the same way: every online fight's replay (plan/replays.md)
+    _spec = importlib.util.spec_from_file_location("replays", os.path.join(os.path.dirname(os.path.abspath(__file__)), "replays.py"))
+    replays_mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(replays_mod)
+except (ImportError, OSError):
+    replays_mod = None
 
 PROTO = 1
 LOBBY_VERSION = "2.6"
@@ -4026,6 +4032,24 @@ def rank_picture(name):
     return _rank_png[name]
 
 
+def replay_chara_name(c):
+    """(2026-12-05) a fighter's name for the replays' list"""
+    return tournament_mod.chara_name(c) if tournament_mod is not None else ""
+
+
+_STAGE_BY_HASH = None
+
+
+def replay_stage_name(st):
+    """(2026-12-05) a stage's name from its ui_stage id (the replay's stage choice entry), "" when not known"""
+    global _STAGE_BY_HASH
+    if tournament_mod is None:
+        return ""
+    if _STAGE_BY_HASH is None:
+        _STAGE_BY_HASH = {tournament_mod.hash40("ui_stage_" + k) & 0xffffffffff: v for k, v in tournament_mod.STAGE_NAMES.items()}
+    return _STAGE_BY_HASH.get(st & 0xffffffffff, "")
+
+
 def start_status_server(lobby, bind, port, started):
     """Serve GET /status (and, with a ladder, /ladder, /ladder.json, /player/<name>.json) on a daemon thread. Returns the
     server (its .server_address has the real port)."""
@@ -4033,6 +4057,7 @@ def start_status_server(lobby, bind, port, started):
     post_limit = Bucket(rate=2.0, burst=60)            # every POST
     get_limit = Bucket(rate=20.0, burst=200)           # every GET (an overlay polls once a second)
     yt_limit = Bucket(rate=1 / 30.0, burst=4)          # the YouTube look-up fetches from YouTube
+    replay_limit = Bucket(rate=1 / 10.0, burst=20)     # (2026-12-05) replay uploads: a fight's worth each, a few at a start
     cache, cache_lock = {}, threading.Lock()           # GET JSON documents, kept 1 s (many overlays ask the same thing)
     busy = threading.BoundedSemaphore(64)              # requests at once
 
@@ -4064,6 +4089,36 @@ def start_status_server(lobby, bind, port, started):
             self.end_headers()
             self.wfile.write(body)
             return True
+
+        def replay_upload(self, bucket):
+            """(2026-12-05) POST /api/replay: only from the address of a game in the lobby now (its fighters upload right
+            after the fight); 200 {"id", "new"}, 400 {"error"} (refused: not kept), 403 not a lobby member, 429"""
+            rs = getattr(lobby, "replays", None)
+            ip = self.caller()
+            code, out = 400, {"error": "replays are off on this server"}
+            if rs is not None and not self.limited(bucket):
+                try:
+                    n = int(self.headers.get("Content-Length") or -1)
+                    if n < 0 or n > replays_mod.MAX_GZ:
+                        raise replays_mod.ReplayError("too big")
+                    body = self.rfile.read(n)
+                    members = {at[0] for at in list(lobby.by_at)}
+                    if ip is not None and ip not in members:
+                        code, out = 403, {"error": "not a game in the lobby"}
+                    else:
+                        rid, new = rs.add(body, ip or "local")
+                        code, out = 200, {"id": rid, "new": new}
+                        if new:
+                            lobby.say("replay %d kept (%d bytes from %s)" % (rid, len(body), ip or "this machine"))
+                except replays_mod.ReplayError as e:
+                    code, out = 400, {"error": str(e)}
+                except (ValueError, OSError):
+                    code, out = 400, {"error": "a malformed request"}
+            elif rs is not None:
+                return                                 # (429 sent)
+            body = json.dumps(out).encode()
+            self.head(code, body, "application/json")
+            self.wfile.write(body)
 
         def handle_one_request(self):
             if not busy.acquire(timeout=5):            # (2026-12-05) at most 64 at once; the rest wait a little, then go
@@ -4189,6 +4244,23 @@ def start_status_server(lobby, bind, port, started):
                         return 200, doc.encode(), "application/json"
                 elif rest:
                     return 200, live_mod.OVERLAY_PAGE.encode(), "text/html; charset=utf-8"
+            rs = getattr(lobby, "replays", None)
+            if rs is not None and path == "/api/replays":      # (2026-12-05) the replays, newest first (the game's list: TSV)
+                qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                try:
+                    before, n = int((qs.get("before") or ["0"])[0]), int((qs.get("n") or ["50"])[0])
+                except ValueError:
+                    before, n = 0, 50
+                rows = rs.list(before, (qs.get("q") or [""])[0][:64], n)
+                if (qs.get("fmt") or [""])[0] == "json":
+                    return 200, json.dumps(rows).encode(), "application/json"
+                return 200, rs.tsv(rows, replay_chara_name, replay_stage_name).encode(), "text/tab-separated-values; charset=utf-8"
+            if rs is not None and path.startswith("/api/replay/") and path.endswith(".ssbr"):
+                rid = path[len("/api/replay/"):-len(".ssbr")]
+                p = rs.path(int(rid)) if rid.isdigit() else None
+                if p is not None:
+                    with open(p, "rb") as f:
+                        return 200, f.read(replays_mod.MAX_GZ + 1), "application/gzip"
             if ld is not None and path.startswith("/player/") and path.endswith(".json"):
                 h = ld.history(urllib.parse.unquote(path[len("/player/"):-len(".json")]))
                 if h is not None:
@@ -4228,6 +4300,9 @@ def start_status_server(lobby, bind, port, started):
             path = self.path.split("?", 1)[0].rstrip("/")
             if self.limited(post_limit) or (path in ("/api/nonce", "/api/login", "/api/ladder_login") and self.limited(login_limit)) \
                     or (path == "/api/stream/youtube" and self.limited(yt_limit)):
+                return
+            if path == "/api/replay":                          # (2026-12-05) a game's replay (run.py): gzip of the .ssbr file
+                self.replay_upload(replay_limit)
                 return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -4352,6 +4427,7 @@ def main():
     ap.add_argument("--ladder-stages", default="", help="ladder: the legal stages, comma-separated stage ids (match block + 0x420, hex or decimal; empty: any)")
     ap.add_argument("--live-api", default=live_mod.MTX_API if live_mod is not None else "off",
                     help="live streams (/live): MediaMTX's control API (deploy_live.sh); off: no /live watcher")
+    ap.add_argument("--replays-dir", default="", help="replays: the folder of the games' uploaded replays (replays.py; empty: no replays)")
     ap.add_argument("--no-halls", action="store_true", help="halls (1.9: several pairs playing at once) off: HALL is not answered, as an older lobby")
     o = ap.parse_args()
     ladder = None
@@ -4409,6 +4485,10 @@ def main():
             lobby.relay_secret = f.read().strip()
         lobby.say("relay near the players: RELAY_HB accepted (key from %s)" % o.relay_secret)
     lobby.icons_dir = o.icons_dir or (os.path.join(os.path.dirname(os.path.abspath(o.ladder_db)), "icons") if o.ladder_db else "")
+    lobby.replays = None
+    if o.replays_dir and replays_mod is not None:      # (2026-12-05) every online fight's replay
+        lobby.replays = replays_mod.ReplayStore(o.replays_dir, ladder_db=o.ladder_db or None)
+        lobby.say("replays: %s (%d kept)" % (o.replays_dir, lobby.replays.count()))
     lobby.say("lobby on UDP %s:%d (protocol SU %d)" % (o.bind, o.port, PROTO))
     if ladder is not None:
         lobby.say("ladder: %s (%s)" % (o.ladder_db, "open sign-up" if o.ladder_open else "by invitation"))

@@ -2099,6 +2099,7 @@ int net_rooms_get(NetRoom *out, int max, int *state) {
     return n;
 }
 const char *net_build_id(void) { configure(); return g_build; }
+const char *net_my_name(void) { configure(); return g_name; }      /* (2026-12-05) replay.c: the name a replay keeps */
 const char *net_mods_text(void) { configure(); return g_mods_text; }
 /* nnldn.c join(): 1 = this game must not join the room of host (another build): why says the cause, the popup shows it */
 int net_room_refusal(uint32_t host, char *why, size_t n) {

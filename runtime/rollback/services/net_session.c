@@ -114,6 +114,7 @@ int rbn_bot_on(void) { return g_bot; }
  * (seconds, default 120). No agreement = this match is played locally (Final Destination, one stock) and left at once
  * (rb_rollback.c: player 1 walks off the stage), back to the menus; the other game is told (REFUSE) so that it stops waiting. */
 #include "handshake.h"
+#include "replay.h"                                     /* (2026-12-05) replays: recorded here, played as a hall spectator watches */
 #define RBH_PROTO 7                                     /* 3 (hs12): RbhMatch carries the stage set-up context; 4 (hs14): PADS end with a mode byte, the stage is drawn from both picks; 5 (R3 lwr): Local Wireless room matches, LAYOUT; 6 (2026-11-02): a Battle Arena's spectators (RBS_*; an older game refuses: native) */
 enum { RBH_CHOICE = 0x48, RBH_PROPOSE = 0x49, RBH_ACCEPT = 0x4a, RBH_REFUSE = 0x4b, RBH_BLOCK = 0x4c, RBH_LAYOUT = 0x4d };      /* (R3 lwr) LAYOUT: a room match, each game's own player's control layout */
 #pragma pack(push, 1)
@@ -148,6 +149,7 @@ static int my_delay(void) { int d = g_delay_cfg >= 0 ? g_delay_cfg : gfx_input_d
  * game chose its own from its own round trip at the match start: two numbers near a boundary differed); -1 = no round trip yet */
 static int hs_auto_delay(int dm, int dp, uint64_t waited_ms);
 static char g_hs_opp[64];                               /* (2026-11-05) the opponent the lobby found for this set-up ("" = not known) */
+const char *rbn_opp_name(void) { return g_hs_opp; }      /* (2026-12-05) replay.c */
 static volatile LONG g_hs_cancelled;                    /* this match: 1 = no agreement: played locally and left at once; 2 = (pub2) set up
                                                            * inside a Local Wireless room: the game's own netcode plays it, no rollback, nothing changed */
 static int g_match_n;                                   /* (hs12) online matches of this session so far (1 = the first; rbn_start) */
@@ -478,6 +480,30 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
     AcquireSRWLockExclusive(&g_hs_lock); if (g_spec) { g_local = g_spec_saved_local; InterlockedExchange(&g_spec, 0); } ReleaseSRWLockExclusive(&g_hs_lock);
     InterlockedExchange(&g_rbs_fighter, 0); InterlockedExchange(&g_rbs_need, 0); InterlockedExchange(&g_rbs_match_tx, 0); g_rbs_gid = 0;
     InterlockedExchange(&g_spec_hall, 0); InterlockedExchange(&g_rbs_loose, 0); InterlockedExchange(&g_spec_quit, 0);
+    {   /* (2026-12-05) a replay (replay.c, from the Replays screen): its match as a hall spectator gets it from player 1 (rbs_spectate
+         * below), the fighters' pads and checksums from the file (rbn_drain: rpl_feed); no group (nothing sent) */
+        RbhMatch rm; uint16_t rl[2][11]; uint8_t rc[2][RPL_LCTL]; int rok = 0;
+        typedef char rpl_lctl_same[RPL_LCTL == RBS_LCTL ? 1 : -1]; (void)sizeof(rpl_lctl_same);
+        if (rpl_play_match(&rm, rl, rc, &rok)) {
+            *out = rm;
+            AcquireSRWLockExclusive(&g_hs_lock);
+            g_spec_saved_local = g_local; g_local = -1; InterlockedExchange(&g_spec, 1);
+            memcpy(g_spec_lay, rl, sizeof g_spec_lay); memcpy(g_spec_ctl, rc, sizeof g_spec_ctl); g_spec_ctl_ok = rok;
+            g_hs_cancelled = 0; g_hs_waiting = 0;
+            ReleaseSRWLockExclusive(&g_hs_lock);
+            InterlockedExchange(&g_spec_hall, 1);
+            g_rbs_sor[0] = 0; g_rbs_sor[1] = 1;
+            g_hs_lwr = 1;
+            g_hs_seed = out->seed; g_match_id = (uint32_t)(out->seed ^ (out->seed >> 32)) | 1u; g_hs_delay = out->pad0;
+            host_fixed_random_reseed(g_hs_seed);
+            { void fh_new_fight(void); fh_new_fight(); }
+            menu_notice(NULL);
+            printf("[rbnet] replay: handshake %ld: the replay's match (match id %08x; players' controls %s): shown as a hall spectator shows a match, from the file's pads\n",
+                   round, g_match_id, rok ? "exchanged" : "the defaults");
+            hs_print("the match (replay)", out);
+            return 1;
+        }
+    }
     /* (R3 lwr, owner 2026-10-21: "il rollback deve essere attivo anche nel local wireless con le stanze") the room's MATCH (not its
      * waiting-stage fight) with rollback on both games: the room has already agreed fighters, stage and rules on both PCs, so the
      * handshake here only checks that and agrees on a seed (no menus to wait for: both games reach this set-up together when the
@@ -1098,6 +1124,7 @@ static void rbs_fighter_pads(void);
 static long long spec_confirmed(void);
 static void spec_rx_pads(const RbMsg *m);
 static void spec_nack(int force);
+static void rpl_feed(void);
 static void spec_final(long long f);
 static void spec_start(void);
 static void spec_report(FILE *o, long long frames);
@@ -1174,8 +1201,10 @@ static void ahead_for_match(void) {
     int a = trip - g_delay + 5;
     g_ahead_m = a < 5 ? 5 : a > 7 ? 7 : a;
 }
+static long long g_rpl_ck_upto;                         /* (2026-12-05) replay.c: the settled checksums handed so far */
 void rbn_start(long long f0) {
     g_f0 = f0; g_started = 1; g_match_n++; g_last_tag = pads_tag();
+    { void rpl_rec_start(long long f0_); g_rpl_ck_upto = 0; rpl_rec_start(f0); }      /* (2026-12-05) a replay of this match (an agreed one: replay.c) */
     if (g_hlog) { fprintf(g_hlog, "m %d id %08x\n", g_match_n, g_match_id); fflush(g_hlog); }      /* (rbn_cmp.py: frames are per match) */
     g_remote = g_spec ? 0 : 1 - g_local;              /* (2026-11-02) a spectator: both players remote (g_local -1) */
     if (g_peerdelay < 0) { const char *e = getenv("SSBU_RB_NET_PEERDELAY"); g_peerdelay = !(e && e[0] == '0'); }
@@ -1430,7 +1459,7 @@ void rbn_drain(long long cur) {
         if (!n) break;
         RbMsg m;
         if (!rb_msg_parse(b, (size_t)n, &m)) { g_rx_bad++; continue; }
-        if (g_spec) { if (grp && m.type == RB_MSG_PADS && g_started) spec_rx_pads(&m); continue; }     /* (2026-11-02) a spectator: only the fighters' group PADS */
+        if (g_spec) { if (grp && m.type == RB_MSG_PADS && g_started && rpl_play_active() != 2) spec_rx_pads(&m); continue; }     /* (2026-11-02) a spectator: only the fighters' group PADS (a replay: none) */
         if (m.type != RB_MSG_PADS || !g_started || m.player != g_remote) continue;
         g_peer_started = 1;
         gp_msg(m.newest, at);                           /* (2026-11-05) the other game's message timing */
@@ -1439,7 +1468,8 @@ void rbn_drain(long long cur) {
         if (m.ack > g_peer_ack && m.ack <= rb_input_local_newest_frame()) g_peer_ack = m.ack;      /* (hs12: never an acknowledgement of pads not sent yet) */
         if (m.check_frame > 0) on_check(m.check_frame, m.check);
     }
-    if (g_spec && g_started) spec_nack(0);              /* (2026-11-02) a gap in a fighter's pads: asked for again */
+    if (g_spec && g_started && rpl_play_active() == 2) rpl_feed();      /* (2026-12-05) a replay: from the file */
+    else if (g_spec && g_started) spec_nack(0);         /* (2026-11-02) a gap in a fighter's pads: asked for again */
 }
 int rbn_take_mismatch(void) { int m = rb_input_take_mismatch(); if (m) g_stat_mis++; return m; }
 void rbn_put_mismatch(int m) { rb_input_put_mismatch(m); if (m) g_stat_mis--; }      /* (R3 pub1) r1_ring_load refused: the wrong guess stays pending */
@@ -1556,10 +1586,21 @@ void rbn_finalize(long long cur) {
             printf("\n"); fflush(stdout);
         }
         g_hfinal_upto = f;
+        if (!g_spec) {                                  /* (2026-12-05) replay.c: both players' final pads of this frame */
+            void rpl_rec_frame(long long f_, const RbPad *p0, const RbPad *p1); RbPad fin[2]; int pred;
+            for (int q = 0; q < 2; q++) { if (q == g_local) { if (!rb_input_local_get((int)f, &fin[q])) memset(&fin[q], 0, sizeof fin[q]); } else fin[q] = rb_input_get(q, (int)f, &pred); }
+            rpl_rec_frame(f, &fin[0], &fin[1]);
+        }
         if (g_spec) spec_final(f);                      /* (2026-11-02) the fighters' checksums of this frame */
         ladder_final(f);
     }
     if (g_hlog && (upto & 63) == 0) fflush(g_hlog);
+    if (!g_spec) {                                      /* (2026-12-05) replay.c: the settled checksums (every 30th frame) */
+        void rpl_rec_check(long long f_, uint32_t ck); long long st = settled_upto();
+        if (st - g_rpl_ck_upto > HR) g_rpl_ck_upto = st - HR;
+        for (long long f = g_rpl_ck_upto + 1; f <= st; f++) if (f % 30 == 0 && g_hframe[f % HR] == f) rpl_rec_check(f, (uint32_t)(g_hash[f % HR] ^ (g_hash[f % HR] >> 32)));
+        if (st > g_rpl_ck_upto) g_rpl_ck_upto = st;
+    }
     {   long long st = settled_upto();
         for (int q = 0; q < PCQ; q++) if (g_pcq_f[q] > 0 && g_pcq_f[q] <= st) { long long cf = g_pcq_f[q]; g_pcq_f[q] = 0; on_check(cf, g_pcq_v[q]); } }
 }
@@ -1568,6 +1609,7 @@ void rbn_finalize(long long cur) {
 static double g_tsbias = -1;
 double rbn_pace_extra(long long f) {
     if (!g_started || g_loop) return 0;
+    if (g_spec && rpl_play_active() == 2) return 0;     /* (2026-12-05) a replay: every pad is here; 60 frames a second (x2..x4: hidden passes) */
     if (g_spec) return spec_pace(f);                    /* (2026-11-02) a spectator: from its buffer of the fighters' pads */
     if (f % 30 == 0) {
         rb_ts_decide((int)f);
@@ -1638,6 +1680,7 @@ void rbn_match_reset(void) {
     fflush(stdout);
 }
 int rbn_match_number(void) { return g_match_n; }
+long long rbn_cur_frame(void) { return g_started ? (long long)g_cur : 0; }      /* (2026-12-05) menu.cpp: a replay's place */
 long long rbn_desyncs(void) { return g_desync; }       /* (ladder_report.c) checksum mismatches of this match so far */
 static long long rbs_hist_upto(void);
 void rbn_report(FILE *o, long long frames) {
@@ -1824,6 +1867,7 @@ static void rbs_fighter_pads(void) {                    /* every pass of the fig
 }
 
 /* the spectator in the match */
+static long long g_rpl_fed; static int g_rpl_ckfed;     /* (2026-12-05) a replay: the frames and checksums handed from its file so far */
 static long long g_spec_newest[2], g_spec_pkts, g_spec_nack_tx, g_spec_waits, g_spec_long_waits, g_spec_slow, g_spec_fast, g_spec_lead_n, g_spec_lead_sum, g_spec_lead_min, g_spec_lead_max;
 static long long g_spec_ck_ok, g_spec_ck_bad, g_spec_ck_first = -1, g_spec_ck_lost;
 static double g_spec_wait_ms, g_spec_wait_max;
@@ -1835,8 +1879,32 @@ static void spec_start(void) {
     memset(g_spec_newest, 0, sizeof g_spec_newest); g_spec_pkts = g_spec_nack_tx = g_spec_waits = g_spec_long_waits = g_spec_slow = g_spec_fast = g_spec_lead_n = g_spec_lead_sum = 0;
     g_spec_lead_min = -1; g_spec_lead_max = 0; g_spec_ck_ok = g_spec_ck_bad = g_spec_ck_lost = g_spec_far = 0; g_spec_ck_first = -1; g_spec_wait_ms = g_spec_wait_max = 0;
     g_spec_seen = g_spec_noticed = g_spec_said = 0; memset(g_spec_nack_ms, 0, sizeof g_spec_nack_ms); memset(g_spec_ck_f, 0, sizeof g_spec_ck_f);
+    g_rpl_fed = 0; g_rpl_ckfed = 0;
     printf("[rbnet] spectator: match %d (id %08x) start: showing players 1 and 2 (seats %d and %d) from their final pads; buffer %d frames; waiting for both fighters' pads (start barrier)\n", g_match_n, g_match_id, g_rbs_sor[0], g_rbs_sor[1], RBS_B);
     fflush(stdout);
+}
+/* (2026-12-05) a replay: the file's pads of every frame up to the input ring's reach, its checksums up to there */
+static void spec_check(int p, long long cf, uint32_t ck);
+static void rpl_feed(void) {
+    long long n = rpl_play_frames(), upto = (long long)g_cur + RB_RING - 32;
+    if (upto > n) upto = n;
+    for (long long f = g_rpl_fed + 1; f <= upto; f++) {
+        RbPad p[2]; if (!rpl_play_pads(f, p)) break;
+        rb_input_remote_put(0, (int)f, p[0]); rb_input_remote_put(1, (int)f, p[1]); g_rpl_fed = f;
+    }
+    g_spec_newest[0] = g_spec_newest[1] = g_rpl_fed;
+    long long cf; uint32_t ck;
+    while (rpl_play_check(g_rpl_ckfed, &cf, &ck) && cf <= g_rpl_fed) { spec_check(0, cf, ck); g_rpl_ckfed++; }
+    if (g_spec_seen != 3) { g_spec_seen = 3; g_peer_started = 1; printf("[rbnet] replay: pads from the file (%lld frames)\n", n); fflush(stdout); }
+}
+/* (2026-12-05) rollback_controller.c: a replay rewound to the state of frame from - 1: its pads again from `from`; the
+ * checksums are no longer compared (the frames' hashes of the first run are gone) */
+void rbn_replay_seek(long long from) {
+    if (!g_spec || rpl_play_active() != 2) return;
+    rb_input_remote_rewind(0, (int)from); rb_input_remote_rewind(1, (int)from);
+    g_rpl_fed = from - 1; g_rpl_ckfed = 1 << 30;
+    InterlockedExchange64(&g_cur, from - 1);
+    rpl_feed();
 }
 static long long spec_confirmed(void) {
     long long a = rb_input_remote_newest_consecutive_frame(0), b = rb_input_remote_newest_consecutive_frame(1);
@@ -1847,7 +1915,8 @@ static void spec_compare(int p, long long f, uint32_t ck) {
     uint32_t mine = (uint32_t)(g_hash[f % HR] ^ (g_hash[f % HR] >> 32));
     if (mine == ck) { g_spec_ck_ok++; return; }
     g_spec_ck_bad++; if (g_spec_ck_first < 0) g_spec_ck_first = f;
-    if (g_spec_hall && !g_spec_quit) { InterlockedExchange(&g_spec_quit, 1); printf("[rbnet] spectator: hall: this view differs from the fight at frame %lld (desync): left at once, back to the hall\n", f); fflush(stdout); }
+    if (rpl_play_active() == 2) rpl_play_desync();
+    if (g_spec_hall && !g_spec_quit && rpl_play_active() != 2) { InterlockedExchange(&g_spec_quit, 1); printf("[rbnet] spectator: hall: this view differs from the fight at frame %lld (desync): left at once, back to the hall\n", f); fflush(stdout); }
     if (g_spec_ck_bad <= 5) { printf("[rbnet] spectator: CHECK MISMATCH with player %d at frame %lld: here %08x, the fighter %08x (this view differs from the fight; notice only)\n", p + 1, f, mine, ck); fflush(stdout); }
 }
 static void spec_check(int p, long long cf, uint32_t ck) {
@@ -1871,6 +1940,7 @@ static void spec_rx_pads(const RbMsg *m) {              /* rbn_drain: a fighter'
     if (m->check_frame > 0) spec_check(p, m->check_frame, m->check);
 }
 static void spec_nack(int force) {                      /* force: the controller waits (rbn_resend) */
+    if (rpl_play_active()) return;                      /* (a replay: nobody to ask) */
     uint64_t now = GetTickCount64();
     for (int p = 0; p < 2; p++) {
         long long c = rb_input_remote_newest_consecutive_frame(p);
@@ -1908,6 +1978,11 @@ void rbn_give_up(const char *why) {
  * 1 s; after 30 s the match is given up (1: the controller leaves it the way of a match not agreed) */
 int rbn_spec_wait(double waited_ms) {
     if (!g_spec) return 0;
+    if (rpl_play_active() == 2) {                       /* (2026-12-05) a replay: paused (no notice), or its pads are over and the game did not end the fight */
+        if (rpl_play_paused()) return 0;
+        if (g_cur >= rpl_play_frames() && waited_ms >= 1000) { spec_give_up("the replay's pads are over"); return 1; }
+        return 0;
+    }
     static uint64_t last_note;
     if (waited_ms >= 1000) {
         if (!g_spec_said) { g_spec_said = 1; printf("[rbnet] spectator: waiting for the fighters at frame %lld for 1 s (player 1's pads up to %d, newest seen %lld; player 2's up to %d, newest seen %lld): notice shown\n", (long long)g_cur + 1,

@@ -706,6 +706,10 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
             wr8(st + 0x450, 1); wr8(st + 0x451, 0); wr32(st + 0x210, (uint32_t)rank); wr32(st + 0x214, 0xffffffffu);
             wr8(st + 0x454, 1); for (int k = 0; k < 11; k++) wr16(st + 0x54 + 2ull * k, lay[k]);
             memcpy(g_lwr_lay[rank], lay, sizeof lay);
+            if (rank == 1 && !spect) {                    /* (2026-12-05) both fighters: the match as written here, for its replay (replay.c; a room's: kind 1) */
+                void rpl_note_match(const RbhMatch *m, const uint16_t lay2[2][11], const uint8_t ctl2[2][LWR_CTL + 2], int ctl_ok, int kind);
+                rpl_note_match(&g_hs_m, (const uint16_t (*)[11])g_lwr_lay, (const uint8_t (*)[LWR_CTL + 2])g_lwr_ctl, g_lwr_ctl_ok, 1);
+            }
             if (rank == 1 && local == 0 && !spect) {      /* (2026-11-02) player 1 of an arena with spectators: the match as written here, to them (net_session.c MATCH) */
                 void rbn_spec_match_send(const uint16_t lay2[2][11], const uint8_t ctl2[2][LWR_CTL + 2], int ctl_ok);
                 rbn_spec_match_send((const uint16_t (*)[11])g_lwr_lay, (const uint8_t (*)[LWR_CTL + 2])g_lwr_ctl, g_lwr_ctl_ok);
@@ -743,11 +747,15 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
                 printf("[rbnet] handshake: the players' own controls exchanged (this game is player %d); controller kinds: player 1 %s, player 2 %s%c", local + 1, g_lwr_ctl[0][LWR_CTL + 1] ? "GameCube" : "Pro", g_lwr_ctl[1][LWR_CTL + 1] ? "GameCube" : "Pro", 10);
             } else printf("[rbnet] handshake: the players' own controls NOT exchanged (the other game is an older version): with different controls the two games will not show the same fight%c", 10);
             fflush(stdout);
+            uint16_t lay2[2][11]; uint64_t dp = GA(0x7105313518ULL);
+            for (int i = 0; i < 2; i++) for (int k = 0; k < 11; k++) lay2[i][k] = g_hs_m.has_layout[i] ? g_hs_m.layout[i][k] : rd16(dp + 0xc + 2ull * k);
             if (local == 0) {                           /* (2026-12-04, lobby 2.2) player 1 of a hall station whose line watches: the match to them (net_session.c MATCH) */
-                void rbn_spec_match_send(const uint16_t lay2[2][11], const uint8_t ctl2[2][LWR_CTL + 2], int ctl_ok);
-                uint16_t lay2[2][11]; uint64_t dp = GA(0x7105313518ULL);
-                for (int i = 0; i < 2; i++) for (int k = 0; k < 11; k++) lay2[i][k] = g_hs_m.has_layout[i] ? g_hs_m.layout[i][k] : rd16(dp + 0xc + 2ull * k);
+                void rbn_spec_match_send(const uint16_t lay2_[2][11], const uint8_t ctl2[2][LWR_CTL + 2], int ctl_ok);
                 rbn_spec_match_send((const uint16_t (*)[11])lay2, (const uint8_t (*)[LWR_CTL + 2])g_lwr_ctl, g_lwr_ctl_ok);
+            }
+            {   /* (2026-12-05) both fighters: the match as a spectator gets it, for its replay (replay.c) */
+                void rpl_note_match(const RbhMatch *m, const uint16_t lay2_[2][11], const uint8_t ctl2[2][LWR_CTL + 2], int ctl_ok, int kind);
+                rpl_note_match(&g_hs_m, (const uint16_t (*)[11])lay2, (const uint8_t (*)[LWR_CTL + 2])g_lwr_ctl, g_lwr_ctl_ok, 0);
             }
         }
     }

@@ -1,0 +1,191 @@
+"""Replays (2026-12-05, owner: every online fight of everyone kept, a Replays screen in the Ranked Room; plan/replays.md).
+
+The games upload their .ssbr files (runtime/rollback/services/replay.h: a 512-byte head, the match, both players' final
+pads, checksums) through run.py: POST /api/replay with the gzip of the file. Both fighters upload the same match: the
+first one is kept (the seed is unique). Kept as <dir>/<yyyymm>/<id>.ssbr.gz with a row in <dir>/replays.db; the ladder's
+games row of the same seed, when there is one, gives the accounts' names.
+
+    store = ReplayStore("/var/lib/ssbu-lobby/replays", ladder_db="/var/lib/ssbu-lobby/ladder.db")
+    rid, new = store.add(gzip_bytes, "203.0.113.5")      # ReplayError: refused (the reason in its text)
+    store.list(before=0, q="", n=50) -> [dict]           store.tsv(rows) -> str (the game's list.tsv)
+    store.path(rid) -> the .ssbr.gz file or None
+
+No game content in this file. SPDX-License-Identifier: GPL-3.0-or-later"""
+import gzip
+import os
+import sqlite3
+import struct
+import threading
+import time
+import zlib
+
+MAGIC = b"SSBR"
+HEAD = 512
+MAX_GZ = 1024 * 1024                     # an upload (gzip): a 30-minute fight is ~4 MB raw, far less packed
+MAX_RAW = 6 * 1024 * 1024
+PAD = 16                                 # sizeof RbPad
+HEAD_FMT = "<4sHHIIQIQBBBBbbBBHHIIIIQQBB6sQ32s32s32s"
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS replays (
+    id INTEGER PRIMARY KEY, seed INTEGER NOT NULL UNIQUE, match_id INTEGER NOT NULL, created REAL NOT NULL,
+    uploaded REAL NOT NULL, kind INTEGER NOT NULL, name1 TEXT NOT NULL, name2 TEXT NOT NULL, chara1 INTEGER NOT NULL,
+    chara2 INTEGER NOT NULL, colour1 INTEGER NOT NULL, colour2 INTEGER NOT NULL, stage INTEGER NOT NULL,
+    winner INTEGER NOT NULL, stocks1 INTEGER NOT NULL, stocks2 INTEGER NOT NULL, dmg1 INTEGER NOT NULL, dmg2 INTEGER NOT NULL,
+    frames INTEGER NOT NULL, build TEXT NOT NULL, bytes INTEGER NOT NULL, uploader TEXT NOT NULL, file TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS replays_created ON replays (created);
+"""
+
+
+class ReplayError(Exception):
+    pass
+
+
+def _cstr(b):
+    return b.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+
+def _clean(s):
+    return "".join(c for c in s if c.isprintable() and c not in "\t\r\n")[:31]
+
+
+def parse(raw):
+    """the head of a .ssbr file as a dict; ReplayError when it is not a complete, sound one"""
+    if len(raw) < HEAD or raw[:4] != MAGIC:
+        raise ReplayError("not a replay file")
+    f = struct.unpack_from(HEAD_FMT, raw, 0)
+    (magic, version, head_size, match_size, pad_size, seed, match_id, created, kind, recorder, has_result, winner,
+     st1, st2, rule_kind, stock, dmg1, dmg2, flags, f0, frames, nchecks, chara1, chara2, col1, col2, _pad, stage,
+     n1, n2, build) = f
+    if version != 1 or head_size != HEAD or pad_size != PAD or not 0 < match_size <= 4096:
+        raise ReplayError("a replay of another version (%d)" % version)
+    if not 60 <= frames <= 60 * 60 * 30 or nchecks > frames:
+        raise ReplayError("a replay of %d frames" % frames)
+    want = HEAD + match_size + frames * 2 * PAD + nchecks * 8
+    if len(raw) != want:
+        raise ReplayError("a replay of %d bytes, %d expected" % (len(raw), want))
+    if not seed or (match_id != ((seed ^ (seed >> 32)) & 0xffffffff | 1)):
+        raise ReplayError("a replay whose match id is not its seed's")
+    return {"seed": seed, "match_id": match_id, "created": float(created), "kind": kind, "recorder": recorder,
+            "winner": winner if has_result and winner in (0, 1) else -1, "stocks": (st1, st2) if has_result else (-1, -1),
+            "dmg": (dmg1, dmg2) if has_result else (-1, -1), "frames": frames, "chara": (chara1, chara2), "colour": (col1, col2),
+            "stage": stage, "names": (_clean(_cstr(n1)), _clean(_cstr(n2))), "build": _clean(_cstr(build)), "rule_kind": rule_kind,
+            "stock": stock}
+
+
+def _signed(v):
+    return v - (1 << 64) if v >= 1 << 63 else v
+
+
+class ReplayStore:
+    def __init__(self, folder, ladder_db=None):
+        self.dir, self.ladder_db = folder, ladder_db
+        os.makedirs(folder, exist_ok=True)
+        self.db_path = os.path.join(folder, "replays.db")
+        self.lock = threading.Lock()
+        with self._db() as db:
+            db.executescript(SCHEMA)
+
+    def _db(self):
+        db = sqlite3.connect(self.db_path, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def _ladder_names(self, seed):
+        """the accounts' names of the ladder's game of this seed (both sides), or None"""
+        if not self.ladder_db or not os.path.exists(self.ladder_db):
+            return None
+        try:
+            db = sqlite3.connect("file:%s?mode=ro" % self.ladder_db, uri=True, timeout=5)
+            try:
+                row = db.execute("SELECT p1, p2 FROM games WHERE seed IN (?, ?) AND p1 IS NOT NULL AND p2 IS NOT NULL "
+                                 "ORDER BY id DESC LIMIT 1", (_signed(seed), seed if seed < 1 << 63 else 0)).fetchone()
+                if not row:
+                    return None
+                names = []
+                for acc in row:
+                    r = db.execute("SELECT name FROM players WHERE id = ?", (acc,)).fetchone()
+                    names.append(r[0] if r else "")
+                return tuple(names) if all(names) else None
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return None
+
+    def add(self, gz, uploader):
+        """keep an uploaded replay (gzip bytes): (id, True) when new, (id, False) when this match was kept already"""
+        if len(gz) > MAX_GZ:
+            raise ReplayError("too big")
+        try:
+            raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(gz, MAX_RAW + 1)
+        except zlib.error:
+            raise ReplayError("not gzip")
+        if len(raw) > MAX_RAW:
+            raise ReplayError("too big")
+        h = parse(raw)
+        if h["kind"] != 0:
+            raise ReplayError("a room's match (not kept)")
+        names = self._ladder_names(h["seed"]) or h["names"]
+        now = time.time()
+        with self.lock, self._db() as db:
+            old = db.execute("SELECT id FROM replays WHERE seed = ?", (_signed(h["seed"]),)).fetchone()
+            if old:
+                return old["id"], False
+            month = time.strftime("%Y%m", time.gmtime(min(h["created"], now) or now))
+            os.makedirs(os.path.join(self.dir, month), exist_ok=True)
+            cur = db.execute("INSERT INTO replays (seed, match_id, created, uploaded, kind, name1, name2, chara1, chara2, colour1, "
+                             "colour2, stage, winner, stocks1, stocks2, dmg1, dmg2, frames, build, bytes, uploader, file) "
+                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')",
+                             (_signed(h["seed"]), h["match_id"], min(h["created"], now), now, h["kind"], names[0], names[1],
+                              _signed(h["chara"][0]), _signed(h["chara"][1]), h["colour"][0], h["colour"][1], _signed(h["stage"]),
+                              h["winner"], h["stocks"][0], h["stocks"][1], h["dmg"][0], h["dmg"][1], h["frames"], h["build"],
+                              len(raw), uploader))
+            rid = cur.lastrowid
+            rel = os.path.join(month, "%d.ssbr.gz" % rid)
+            tmp = os.path.join(self.dir, rel + ".tmp")
+            with open(tmp, "wb") as f:
+                f.write(gzip.compress(raw, 9))
+            os.replace(tmp, os.path.join(self.dir, rel))
+            db.execute("UPDATE replays SET file = ? WHERE id = ?", (rel, rid))
+        return rid, True
+
+    def path(self, rid):
+        with self._db() as db:
+            row = db.execute("SELECT file FROM replays WHERE id = ?", (rid,)).fetchone()
+        if not row or not row["file"]:
+            return None
+        p = os.path.join(self.dir, row["file"])
+        return p if os.path.exists(p) else None
+
+    def list(self, before=0, q="", n=50):
+        """the newest replays (id < before when before > 0), names matching q (any of its words, either player)"""
+        n = max(1, min(int(n), 200))
+        sql, args = "SELECT * FROM replays WHERE 1", []
+        if before > 0:
+            sql += " AND id < ?"
+            args.append(int(before))
+        for w in q.split()[:4]:
+            sql += " AND (name1 LIKE ? OR name2 LIKE ?)"
+            args += ["%" + w[:31] + "%"] * 2
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(n)
+        with self._db() as db:
+            return [dict(r) for r in db.execute(sql, args)]
+
+    def count(self):
+        with self._db() as db:
+            return db.execute("SELECT COUNT(*) FROM replays").fetchone()[0]
+
+    @staticmethod
+    def tsv(rows, chara_name=None, stage_name=None):
+        """the game's list (list.tsv): one replay a line, tab-separated:
+        id, created (unix), frames, winner (-1 none), stocks1, stocks2, name1, name2, fighter 1, fighter 2, stage, chara1 hex,
+        chara2 hex, colour1, colour2"""
+        out = []
+        for r in rows:
+            c1, c2 = r["chara1"] & 0xffffffffffffffff, r["chara2"] & 0xffffffffffffffff
+            st = r["stage"] & 0xffffffffffffffff
+            out.append("\t".join(str(x) for x in (
+                r["id"], int(r["created"]), r["frames"], r["winner"], r["stocks1"], r["stocks2"], r["name1"] or "?", r["name2"] or "?",
+                (chara_name(c1) if chara_name else "") or "?", (chara_name(c2) if chara_name else "") or "?",
+                (stage_name(st) if stage_name else "") or "?", "%016x" % c1, "%016x" % c2, r["colour1"], r["colour2"])))
+        return "\n".join(out) + ("\n" if out else "")

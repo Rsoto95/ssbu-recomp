@@ -33,6 +33,8 @@ static int g_lr_on = -1;
 static float g_lr_dmg[2];                               /* the damage noted by the pass running now */
 static LrSample g_lr_ring[LR_RING], g_lr_last;
 static int g_lr_have, g_lr_gone;
+static NetLadderResult g_lr_result; static int g_lr_result_ok;      /* (2026-12-05) replay.c: the last match's result */
+int ladder_last_result(NetLadderResult *r) { if (!g_lr_result_ok) return 0; *r = g_lr_result; return 1; }
 
 static int lr_on(void) {
     if (g_lr_on < 0) { const char *e = getenv("SSBU_LADDER"); g_lr_on = !(e && e[0] == '0'); }
@@ -65,7 +67,7 @@ void ladder_fight_off(void) {
     NetLadderResult r;
     int have = g_lr_have;
     LrSample s = g_lr_last;
-    g_lr_have = 0;
+    g_lr_have = 0; g_lr_result_ok = 0;
     int gone = g_lr_gone;
     g_lr_gone = 0;
     memset(g_lr_ring, 0, sizeof g_lr_ring);
@@ -104,5 +106,6 @@ void ladder_fight_off(void) {
     r.desyncs = (uint32_t)rbn_desyncs();
     if (gone) r.flags |= NET_LADDER_F_DISCONNECT;
     if (r.stocks[0] > 0 && r.stocks[1] > 0 && s.frame < LR_TIME_LIMIT - 60) r.flags |= NET_LADDER_F_ABANDON;
+    g_lr_result = r; g_lr_result_ok = 1;
     net_ladder_result(&r);
 }
