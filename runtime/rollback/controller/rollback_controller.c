@@ -336,6 +336,27 @@ static int rbg_rpl_rewind(Ctx *c, long long i, int back) {
     LOG("r1: RB NET: replay: rewound from frame %lld to %lld (state of frame %lld loaded in %.1f ms, %d frames run hidden)\n", i, target, best, now_ms() - t0, k);
     return 1;
 }
+/* (2026-12-06) a replay taken over, back to the frame `at` it was taken at: the newest state of the fight's own timeline 2
+ * frames or more before it loaded, the file's pads for both from there, the frames up to at - 1 run hidden, `at` shown and
+ * paused. 1: done; 0: no such state in the ring (rpl_play_again_at); -1: the load refused for now (asked again) */
+static int rbg_rpl_return(Ctx *c, long long i, long long at) {
+    long long rbn_replay_original_upto(void); void rbn_replay_untake(void); void rbn_replay_seek(long long from, long long target); void rpl_play_pause(int on);
+    long long lim = at - 2, ou = rbn_replay_original_upto();
+    if (lim > ou) lim = ou;
+    long long best = lim >= 0 ? rg_best_state(lim) : -1;
+    if (best < 0) { LOG("r1: RB NET: replay: back to frame %lld (taken over there): no state before it in the ring (%lld .. %lld)\n", at, r1_ring_oldest(), r1_ring_newest()); return 0; }
+    double t0 = now_ms();
+    int lr = r1_ring_load(best, c);
+    if (lr < 0) return -1;
+    if (!lr) return 0;
+    rbn_replay_untake();
+    rbn_replay_seek(best + 1, at - 1);
+    int k = (int)(at - 1 - best);
+    g_rgs_left = k; g_rgs_next = best + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1; g_rbg_rpl_step = 1;
+    rpl_play_pause(1);
+    LOG("r1: RB NET: replay: back from frame %lld to frame %lld, where it was taken over (state of frame %lld loaded in %.1f ms, %d frames run hidden): the file's pads again, paused\n", i, at, best, now_ms() - t0, k);
+    return 1;
+}
 /* (hs15, TEST ONLY) SSBU_RB_NET_TEST_SCHED=<frame>:<state>,... : at the real safe point of that frame, a rollback that loads
  * that state (same pads), taken like a wrong guess: replays a pair's rollback schedule in one loop game */
 static int rbg_sched(long long i, int m) {
@@ -518,7 +539,7 @@ static void rbg_step_body(Ctx *c) {
          * (k + 1)-th frame is shown: the view runs up to 5 x until it is a few frames behind. Its pads are final (no guesses).
          * SSBU_RB_SPEC_FF=0: off; =<k>: at most k hidden frames per shown one (default 4). */
         {   /* (2026-12-05) a replay at x2..x4 (replay.c, its bar in menu.cpp): k - 1 hidden passes after each shown one; leaving it: x4 */
-            int rpl_play_active(void), rpl_play_speed(void); int k = rpl_play_active() == 2 ? rpl_play_speed() - 1 : 0;
+            int rpl_play_active(void), rpl_play_hidden(long long i); int k = rpl_play_active() == 2 ? rpl_play_hidden(i) : 0;      /* (2026-12-06: or a seek's) */
             if (k > 0 && i < rbn_confirmed()) {
                 if (k > rbn_confirmed() - i) k = (int)(rbn_confirmed() - i);
                 g_rgs_left = k; g_rgs_next = i + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1; g_rgs_noskip = 1;
@@ -580,7 +601,7 @@ static void rbg_step_body(Ctx *c) {
         }
     }
     if (g_rbg_rpl_real) {                               /* (2026-12-05) a replay with the ring at x2..x4: k - 1 hidden passes after each shown one */
-        int rpl_play_speed(void); int k = rpl_play_speed() - 1; g_rbg_rpl_real = 0;
+        int rpl_play_hidden(long long i); int k = rpl_play_hidden(i); g_rbg_rpl_real = 0;      /* (2026-12-06: or a seek's) */
         if (k > rbn_confirmed() - i) k = (int)(rbn_confirmed() - i);
         if (k > 0 && g_ra_phase == 0) { g_rgs_left = k; g_rgs_next = i + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1; g_rgs_noskip = 1; return; }
     }
@@ -622,6 +643,14 @@ static void rbg_step_body(Ctx *c) {
         {   int rpl_play_take_takeover(void); void rbn_replay_takeover(int p, long long i);      /* (2026-12-06) a replay taken over (menu.cpp's bar) */
             int tk = rbn_spectating() ? rpl_play_take_takeover() : 0;
             if (tk) { rbn_replay_takeover(tk - 1, i); LOG("r1: RB NET: replay: player %d taken over after frame %lld\n", tk, i); } }
+        {   int rpl_play_take_back(void), rpl_play_seek_reached(long long i); long long rpl_play_taken_at(void); void rpl_play_again_at(long long at), rpl_play_back(void);
+            if (rbn_spectating() && rpl_play_take_back()) {      /* (2026-12-06) taken over: back to the frame it was taken at */
+                long long at = rpl_play_taken_at();
+                int r = g_rbg_rpl ? rbg_rpl_return(c, i, at) : 0;
+                if (r == 1) { if (stalled) { g_rbg_stall_ms += now_ms() - ts; stalled = 0; } return; }
+                if (r < 0) rpl_play_back(); else rpl_play_again_at(at);
+            }
+            if (rbn_spectating()) rpl_play_seek_reached(i); }
         if (g_rbg_rpl) {                                /* (2026-12-05) a replay: back n frames (menu.cpp's bar) */
             int rpl_play_take_rewind(void); int back = rpl_play_take_rewind();
             if (back > 0) { if (stalled) { g_rbg_stall_ms += now_ms() - ts; stalled = 0; } if (rbg_rpl_rewind(c, i, back)) return; }

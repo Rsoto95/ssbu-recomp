@@ -159,7 +159,10 @@ void rpl_rec_end(int agreed) {
 static volatile LONG g_rp_on;                            /* 1: loaded, its fight asked for; 2: playing (its handshake taken) */
 static volatile LONG g_rp_paused, g_rp_speed = 1, g_rp_quit, g_rp_done, g_rp_desync;
 static volatile LONG g_rp_rewind, g_rp_ring;             /* frames to go back (asked, not done yet); the snapshot ring keeps points to go back to */
-static volatile LONG g_rp_tk_want, g_rp_tk, g_rp_tk_relatch;              /* (2026-12-06) the takeover: asked for (player + 1), taken (player + 1) */
+static volatile LONG g_rp_tk_want, g_rp_tk, g_rp_tk_relatch;
+static volatile LONG64 g_rp_tk_at, g_rp_seek;            /* (2026-12-06) the frame it was taken at; a seek: hidden passes up to that frame, then paused */
+static volatile LONG g_rp_back;                          /* back to the frame it was taken at, asked for */
+static char g_rp_again[600]; static long long g_rp_again_at;      /* the replay played again from its start up to that frame (too far back for the ring) */              /* (2026-12-06) the takeover: asked for (player + 1), taken (player + 1) */
 static RplHead g_rp_h; static RplMatch g_rp_m;
 static RbPad (*g_rp_pads)[2]; static RplCheck *g_rp_ck;
 static char g_rp_file[600];
@@ -202,7 +205,8 @@ int rpl_play_start(const char *path, char *err, int n) {
     snprintf(g_rp_file, sizeof g_rp_file, "%s", path);
     InterlockedExchange(&g_rp_paused, 0); InterlockedExchange(&g_rp_speed, 1); InterlockedExchange(&g_rp_quit, 0); InterlockedExchange(&g_rp_done, 0); InterlockedExchange(&g_rp_desync, 0);
     InterlockedExchange(&g_rp_rewind, 0); InterlockedExchange(&g_rp_ring, 0);
-    InterlockedExchange(&g_rp_tk_want, 0); InterlockedExchange(&g_rp_tk, 0);
+    InterlockedExchange(&g_rp_tk_want, 0); InterlockedExchange(&g_rp_tk, 0); InterlockedExchange(&g_rp_back, 0);
+    InterlockedExchange64(&g_rp_tk_at, 0); InterlockedExchange64(&g_rp_seek, 0); g_rp_again[0] = 0;
     InterlockedExchange(&g_rp_on, 1);
     if (!match_start_now()) {
         InterlockedExchange(&g_rp_on, 0); rp_free();
@@ -240,8 +244,11 @@ int rpl_play_check(int k, long long *f, uint32_t *ck) {
 /* rollback_controller.c rbg_fight_off (and a fight after the replay's): the replay is over */
 void rpl_play_over(void) {
     if (g_rp_on != 2) return;
+    /* (2026-12-06, owner: "cuando terminamos el take over queremos volver al punto donde lo teniamos en pausa") a fight that
+     * ended while taken over (not left with B): played again up to the frame it was taken at */
+    if (g_rp_tk && !g_rp_quit && g_rp_tk_at > 1 && !g_rp_again[0]) { snprintf(g_rp_again, sizeof g_rp_again, "%s", g_rp_file); g_rp_again_at = g_rp_tk_at; }
     InterlockedExchange(&g_rp_on, 0); rp_free();
-    InterlockedExchange(&g_rp_tk_want, 0); InterlockedExchange(&g_rp_tk, 0);
+    InterlockedExchange(&g_rp_tk_want, 0); InterlockedExchange(&g_rp_tk, 0); InterlockedExchange64(&g_rp_seek, 0);
     InterlockedExchange(&g_rp_done, 1);
     printf("[replay] %s: over%s\n", g_rp_file, g_rp_desync ? " (it did NOT play the same as the match: checksum mismatch)" : ""); fflush(stdout);
 }
@@ -268,7 +275,45 @@ int rpl_play_can_rewind(void) { return g_rp_on == 2 && g_rp_ring; }
  * moment tried again). menu.cpp asks, rollback_controller.c takes it at its next safe point. */
 void rpl_play_takeover(int player) { if (g_rp_on == 2 && !g_rp_quit && !g_rp_tk && (player == 0 || player == 1)) InterlockedExchange(&g_rp_tk_want, player + 1); }
 int rpl_play_take_takeover(void) { return (int)InterlockedExchange(&g_rp_tk_want, 0); }
-void rpl_play_set_taken(int player) { InterlockedExchange(&g_rp_tk, player + 1); InterlockedExchange(&g_rp_speed, 1); }
+void rpl_play_set_taken(int player, long long at) {     /* player -1: given back to the file */
+    InterlockedExchange(&g_rp_tk, player < 0 ? 0 : player + 1); InterlockedExchange(&g_rp_speed, 1);
+    if (player >= 0) InterlockedExchange64(&g_rp_tk_at, at);
+}
+long long rpl_play_taken_at(void) { return g_rp_tk_at; }
+/* (2026-12-06) back to the frame it was taken at (paused there, the file's pads again): rollback_controller.c, from the ring
+ * when it still holds a state from before it; otherwise rpl_play_again_at */
+void rpl_play_back(void) { if (g_rp_on == 2 && g_rp_tk && !g_rp_quit) InterlockedExchange(&g_rp_back, 1); }
+int rpl_play_take_back(void) { return (int)InterlockedExchange(&g_rp_back, 0); }
+void rpl_play_again_at(long long at) {                   /* left now, played again from its start up to frame `at` (paused there) */
+    if (g_rp_on != 2) return;
+    snprintf(g_rp_again, sizeof g_rp_again, "%s", g_rp_file); g_rp_again_at = at;
+    printf("[replay] %s: played again from its start up to frame %lld (the frame it was taken over at: further back than the ring)\n", g_rp_file, at); fflush(stdout);
+    rpl_play_quit();
+}
+int rpl_play_again_pending(void) { return g_rp_again[0] != 0; }
+int rpl_play_start_again(char *err, int n) {             /* menu.cpp, at the main menu */
+    char p[600]; long long at = g_rp_again_at;
+    snprintf(p, sizeof p, "%s", g_rp_again); g_rp_again[0] = 0;
+    if (!rpl_play_start(p, err, n)) return 0;
+    InterlockedExchange64(&g_rp_seek, at);
+    printf("[replay] seeking to frame %lld (hidden passes, then paused)\n", at); fflush(stdout);
+    return 1;
+}
+long long rpl_play_seeking(void) { return g_rp_on == 2 ? (long long)g_rp_seek : 0; }
+/* rollback_controller.c, after the real pass of frame i: the hidden passes to run next (a seek: up to the frame before its
+ * target, at most 14 a frame; else the speed's) */
+int rpl_play_hidden(long long i) {
+    long long s = g_rp_seek;
+    if (g_rp_on == 2 && s > 0 && !g_rp_quit) { long long k = s - i - 1; return k > 14 ? 14 : k < 0 ? 0 : (int)k; }
+    return rpl_play_speed() - 1;
+}
+int rpl_play_seek_reached(long long i) {                 /* the seek's frame shown: paused there */
+    long long s = g_rp_seek;
+    if (g_rp_on != 2 || s <= 0 || i < s) return 0;
+    InterlockedExchange64(&g_rp_seek, 0); InterlockedExchange(&g_rp_paused, 1);
+    printf("[replay] at frame %lld: paused (the frame it was taken over at)\n", i); fflush(stdout);
+    return 1;
+}
 int rpl_play_taken(void) { return g_rp_on == 2 ? (int)g_rp_tk : 0; }      /* 0: watching; 1 / 2: this PC plays that player */
 int rpl_rewind_wanted(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_REPLAY_REWIND"); on = !(e && e[0] == '0'); } return on; }
 int rpl_play_info(char names[2][RPL_NAME], long long *frames) {      /* (menu.cpp's bar) 1 = a replay is playing */

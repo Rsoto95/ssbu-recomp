@@ -1988,9 +1988,12 @@ void rbn_replay_takeover(int p, long long i) {
     rb_input_remote_rewind(p, (int)(i + 2));
     rb_input_remote_put(p, (int)i, f0[p]); rb_input_remote_put(p, (int)(i + 1), g_tk_live);      /* (frame i: final only after this safe point) */
     g_rpl_ckfed = 1 << 30; memset(g_spec_ck_f, 0, sizeof g_spec_ck_f);
-    rpl_play_set_taken(p);
+    rpl_play_set_taken(p, i);
     printf("[rbnet] replay: TAKEN OVER at frame %lld: player %d is this PC's from frame %lld (the other fighter: the file's pads; checksums no longer compared)\n", i, p + 1, i + 1); fflush(stdout);
 }
+/* (2026-12-06) back to the file's pads (rollback_controller.c rbg_rpl_return, then rbn_replay_seek feeds both players) */
+void rbn_replay_untake(void) { if (g_tk >= 0) { printf("[rbnet] replay: player %d given back to the file's pads\n", g_tk + 1); fflush(stdout); } g_tk = -1; rpl_play_set_taken(-1, 0); }
+long long rbn_replay_original_upto(void) { return g_tk >= 0 ? g_tk_from - 1 : 1LL << 40; }      /* the states up to this frame are the fight's own */
 /* (2026-12-06) rollback_controller.c rbg_pad, port 1 read in the real pass of frame f: a taken player's pad of frame f + 1.
  * The buttons held when it was taken (the Y / X that took it) count only once let go; + and - never reach the game (+ is
  * the replay's pause). */
