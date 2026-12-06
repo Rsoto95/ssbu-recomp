@@ -12,13 +12,17 @@
  *             stage strikes (game 1: 1-2-1 on the 5 starters), then the winner bans and the loser picks; the fighter (X);
  *             + ready. When both are ready the game goes from the main menu straight to the fight (net_tourney_start).
  *             Y: report a problem (lag, wrong stage or rules, cheating, other) to the organizer.
+ *             (2026-12-06, lobby 2.9) a game cut by a disconnection or a desync: A play it again (both must), X dispute it
+ *             (the organizer or a mod decides; nobody online or nobody in 5 min: the lobby's rule by the stocks and who
+ *             cut it). A set with spectators waits up to a minute for them to be back on the main menu.
  *   BRACKET   the whole bracket as a tree: winners on top (red), losers below (blue), the grand final on the right; the
  *             sets being played pulse LIVE with their game and stage; lines join each set to the one its winner went to;
  *             this player's path is gold, X lights the path of a player of the set under the cursor. D-pad / stick:
  *             move between the sets; ZL / ZR (mouse wheel): zoom; mouse drag: pan; A: the set's games.
  *   PLAYERS   everyone with medal, rating and where they are (Winners, Losers, out and their place, champion).
  *   ORGANIZER (the organizer only) open the check-in, start, cancel; the sets waiting for a decision (disputes, problems,
- *             a held game): give the game to one player, or play it again. */
+ *             a held game, a cut game): give the game to one player, or play it again. Its mods (the organizer names
+ *             them on the web page) see it as MOD while a set waits for them, with only the sets. */
 static NetTourney g_ts;                                 /* (big: static) the lobby's last word */
 enum { TT_SET = 0, TT_BRACKET, TT_PLAYERS, TT_ORG };
 enum { TA_NONE = 0, TA_WITHDRAW, TA_START, TA_CANCEL, TA_DQ, TA_CHECKIN_OPEN };
@@ -278,6 +282,7 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         }
     }
     if (g_t_open && (g_open || fight || g_hall_open)) tourney_screen_show(0, g_open ? "F1 opened" : fight ? "a fight began" : "the Ranked Room opened");
+    if (t.w_tid && t.set < 0) net_tourney_watch_ready(!fight && !g_open && !g_hall_open && !rbn_hs_waiting() && !net_tourney_in_match() && !nnhid_pilot_on() && match_start_on_main_menu());   /* (lobby 2.9) */
     if (t.w_tid && t.w_go && t.set < 0 && !fight && !g_open && !g_hall_open && !rbn_hs_waiting() && !net_tourney_in_match() && match_start_on_main_menu()) {      /* (lobby 2.7) the watched set's game starts: off to watch it */
         if (net_tourney_watch_start()) { if (g_t_open) tourney_screen_show(0, "the watched set's game starts: off to watch it"); return; }
     }
@@ -292,7 +297,7 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         printf("menu: tournament screen: creating \"%s\" (best of 3, top 8 and finals best of 5, 3 stocks, 2 bans, no-show 10 min)\n", g_tt_create_name); fflush(stdout);
         tt_toast("Creating the tournament...");
     }
-    int org = t.focus && tt_is_org(&t), tabs = org ? 4 : 3;
+    int org = t.focus && tt_is_org(&t), tabs = org || (t.focus && t.nflags) ? 4 : 3;      /* (lobby 2.9: a mod sees the tab while a set waits for it) */
     if (g_tt_tab >= tabs) g_tt_tab = TT_SET;
     /* ---- the questions first */
     if (g_tt_ask) {
@@ -395,6 +400,13 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
             if ((down & BIT(B_Y)) && t.me >= 0) g_tt_ask = TA_WITHDRAW;
         }
         if (t.set >= 0) {
+            if (!strcmp(t.phase, "cut")) {              /* (2026-12-06, lobby 2.9) a cut game: A play again, X dispute */
+                if ((down & BIT(B_A)) && t.cut_cmine != 1 && !t.pending) { net_tourney_cut(t.focus, 1); printf("menu: tournament screen: the cut game: play again\n"); fflush(stdout); }
+                if ((down & BIT(B_X)) && t.cut_cmine != 2 && !t.pending) { net_tourney_cut(t.focus, 2); printf("menu: tournament screen: the cut game: dispute\n"); fflush(stdout); }
+                if (down & BIT(B_Y)) { g_tt_prob_open = 1; g_tt_prob_at = 0; }
+                if (down & BIT(B_B)) tourney_screen_show(0, "B");
+                return;
+            }
             int stagey = !strcmp(t.phase, "strike") || !strcmp(t.phase, "ban") || !strcmp(t.phase, "pick");
             if (stagey && t.my_turn && t.npool) {
                 int free_[NET_T_STAGES], nf = 0;
@@ -464,13 +476,14 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         return;
     }
     if (g_tt_tab == TT_ORG) {                           /* rows: the actions, then the flagged sets */
-        int nact = 3, rows_ = nact + t.nflags;
+        int nact = org ? 3 : 0, rows_ = nact + t.nflags; if (rows_ < 1) rows_ = 1;      /* (a mod: only the sets) */
         if (down & BIT(B_UP)) g_tt_orow = (g_tt_orow + rows_ - 1) % rows_;
         if (down & BIT(B_DOWN)) g_tt_orow = (g_tt_orow + 1) % rows_;
         if (g_tt_orow >= rows_) g_tt_orow = rows_ - 1;
         if (down & BIT(B_A)) {
             int pre = !strcmp(t.tstate, "signup") || !strcmp(t.tstate, "checkin");
-            if (g_tt_orow == 0 && !strcmp(t.tstate, "signup")) g_tt_ask = TA_CHECKIN_OPEN;
+            if (!org) { if (g_tt_orow < t.nflags) { g_tt_dec = g_tt_orow; g_tt_dec_at = 2; } }
+            else if (g_tt_orow == 0 && !strcmp(t.tstate, "signup")) g_tt_ask = TA_CHECKIN_OPEN;
             else if (g_tt_orow == 1 && pre) g_tt_ask = TA_START;
             else if (g_tt_orow == 2 && strcmp(t.tstate, "done") && strcmp(t.tstate, "cancelled")) g_tt_ask = TA_CANCEL;
             else if (g_tt_orow >= nact) { g_tt_dec = g_tt_orow - nact; g_tt_dec_at = 2; }
@@ -652,7 +665,7 @@ static void draw_tourney_screen(void) {
                 amber = IM_COL32(255, 205, 60, 255), red = IM_COL32(240, 80, 80, 255), blue = IM_COL32(80, 160, 255, 255);
     char tx[256], cut[200];
     hs_background(dl, W, H);
-    int org = t.focus && tt_is_org(&t), tabs = org ? 4 : 3;
+    int org = t.focus && tt_is_org(&t), tabs = org || (t.focus && t.nflags) ? 4 : 3;      /* (lobby 2.9: a mod sees the tab while a set waits for it) */
     /* ---- the header */
     {   const float hy0 = H * 0.022f, hy1 = H * 0.118f, k = (hy1 - hy0) * 0.45f;
         dl->AddRectFilledMultiColor(ImVec2(0, hy0), ImVec2(W, hy1), IM_COL32(0, 0, 0, 170), IM_COL32(0, 0, 0, 120), IM_COL32(0, 0, 0, 120), IM_COL32(0, 0, 0, 170));
@@ -670,7 +683,7 @@ static void draw_tourney_screen(void) {
         dl->AddLine(ImVec2(0, hy1), ImVec2(W, hy1), IM_COL32(255, 255, 255, 40), H * 0.002f);
     }
     /* ---- the tabs */
-    {   static const char *names[4] = {"MY SET", "BRACKET", "PLAYERS", "ORGANIZER"};
+    {   static const char *names[4] = {"MY SET", "BRACKET", "PLAYERS", org ? "ORGANIZER" : "MOD"};
         float x = W * 0.035f, y = H * 0.135f, s = H * 0.026f;
         dl->AddText(f, s * 0.8f, ImVec2(x, y + s * 0.22f), dim, "L"); x += s * 1.3f;
         for (int i = 0; i < tabs; i++) {
@@ -816,6 +829,13 @@ static void draw_tourney_screen(void) {
                 dl->AddText(f, s, ImVec2(a.x + s, a.y + s * 0.4f), white, tx);
                 py += s * 2.4f;
             }
+            if (t.spw_n > 0 && (!strcmp(t.phase, "chars") || !strcmp(t.phase, "go"))) {      /* (lobby 2.9) the game waits for its watchers */
+                snprintf(tx, sizeof tx, "Waiting for %d spectator%s to get back to the main menu (at most %d:%02d more): then the game starts.", t.spw_n, t.spw_n == 1 ? "" : "s", t.spw_secs / 60, t.spw_secs % 60);
+                float s = H * 0.026f; ImVec2 a(v0.x, py), b(v1.x, py + s * 1.8f);
+                dl->AddRectFilled(a, b, hs_alpha(IM_COL32(40, 120, 200, 255), 0.55f + 0.3f * hs_pulse(3)), s * 0.4f);
+                dl->AddText(f, s, ImVec2(a.x + s, a.y + s * 0.4f), white, tx);
+                py += s * 2.4f;
+            }
             const char *ph = t.phase;
             int stagey = !strcmp(ph, "strike") || !strcmp(ph, "ban") || !strcmp(ph, "pick");
             if (stagey) {                               /* ---- the stages: strike / ban / pick */
@@ -872,11 +892,37 @@ static void draw_tourney_screen(void) {
                 hs_spinner(dl, ImVec2(v0.x + H * 0.02f, py + H * 0.03f), H * 0.018f, green);
                 hs_text(dl, F, H * 0.035f, ImVec2(v0.x + H * 0.05f, py + H * 0.01f), white, tx);
                 dl->AddText(f, H * 0.022f, ImVec2(v0.x + H * 0.05f, py + H * 0.065f), dim, "Its result comes by itself from both games. If something went wrong, Y: report a problem.");
+            } else if (!strcmp(ph, "cut")) {           /* (2026-12-06, lobby 2.9) a cut game: Play again / Dispute */
+                float s = H * 0.03f; ImVec2 a(v0.x, py), b(v1.x, py + H * 0.30f);
+                hs_slant(dl, a, b, H * 0.02f, IM_COL32(120, 30, 20, 245), IM_COL32(50, 10, 5, 245));
+                snprintf(tx, sizeof tx, "GAME %d WAS CUT", t.game);
+                hs_text(dl, F, s * 1.2f, ImVec2(a.x + s, a.y + s * 0.4f), amber, tx);
+                if (t.cut_secs >= 0) { snprintf(tx, sizeof tx, "%d:%02d", t.cut_secs / 60, t.cut_secs % 60); hs_text(dl, F, s * 1.2f, ImVec2(b.x - s - hs_w(F, s * 1.2f, tx), a.y + s * 0.4f), t.cut_secs <= 30 ? red : white, tx); }
+                float ly = a.y + s * 2.0f, ls = s * 0.75f;
+                snprintf(tx, sizeof tx, "Why: %s.", t.cut_why[0] ? t.cut_why : "the connection was lost");
+                hs_fit(cut, sizeof cut, f, ls, b.x - a.x - s * 2, tx); dl->AddText(f, ls, ImVec2(a.x + s, ly), white, cut); ly += ls * 1.4f;
+                if (t.cut_culprit == 1) snprintf(tx, sizeof tx, "The lobby saw the cut on your side (your game or your controller).");
+                else if (t.cut_culprit == 2) snprintf(tx, sizeof tx, "The lobby saw the cut on %s's side.", t.opp);
+                else snprintf(tx, sizeof tx, "The lobby could not tell whose side cut the game.");
+                dl->AddText(f, ls, ImVec2(a.x + s, ly), t.cut_culprit == 1 ? red : white, tx); ly += ls * 1.4f;
+                if (t.cut_mine >= 0 && t.cut_theirs >= 0) snprintf(tx, sizeof tx, "Stocks when it was cut: you %d, %s %d.", t.cut_mine, t.opp, t.cut_theirs);
+                else snprintf(tx, sizeof tx, "The stocks when it was cut are not known.");
+                dl->AddText(f, ls, ImVec2(a.x + s, ly), white, tx); ly += ls * 1.4f;
+                static const char *chs[3] = {"not chosen yet", "play again", "dispute"};
+                snprintf(tx, sizeof tx, "You: %s     %s: %s", chs[t.cut_cmine >= 0 && t.cut_cmine <= 2 ? t.cut_cmine : 0], t.opp, chs[t.cut_ctheirs >= 0 && t.cut_ctheirs <= 2 ? t.cut_ctheirs : 0]);
+                dl->AddText(F, ls, ImVec2(a.x + s, ly), gold, tx); ly += ls * 1.6f;
+                dl->AddText(f, ls * 0.85f, ImVec2(a.x + s, ly), dim, "A: play it again (when both choose it).  X: dispute (the organizer or a mod decides; with nobody online, the lobby's rule).");
+                ly += ls * 1.2f;
+                dl->AddText(f, ls * 0.85f, ImVec2(a.x + s, ly), dim, "Nobody chooses in time: no stock lost yet = played again; else whoever cut it loses if not ahead; or more stocks wins.");
+                if (t.cut_cmine != 1) hs_button(dl, f, bs, &bx, by, "A", "Play again");
+                if (t.cut_cmine != 2) hs_button(dl, f, bs, &bx, by, "X", "Dispute");
             } else if (!strcmp(ph, "review")) {
                 float s = H * 0.03f; ImVec2 a(v0.x, py), b(v1.x, py + H * 0.12f);
                 hs_slant(dl, a, b, H * 0.02f, IM_COL32(110, 70, 10, 245), IM_COL32(50, 30, 0, 245));
                 hs_text(dl, F, s * 1.2f, ImVec2(a.x + s, a.y + s * 0.4f), amber, "IN REVIEW BY THE ORGANIZER");
-                snprintf(tx, sizeof tx, "%s. The organizer gives the game to one of you or has it played again: wait here.", t.review[0] ? t.review : "This game waits for the organizer");
+                if (t.cut_secs >= 0) { snprintf(tx, sizeof tx, "%d:%02d", t.cut_secs / 60, t.cut_secs % 60); hs_text(dl, F, s * 1.2f, ImVec2(b.x - s - hs_w(F, s * 1.2f, tx), a.y + s * 0.4f), white, tx); }
+                if (t.cut_secs >= 0) snprintf(tx, sizeof tx, "%s. The organizer or a mod gives the game to one of you or has it played again; if nobody decides before the clock ends, the lobby's rule does.", t.review[0] ? t.review : "This game is disputed");
+                else snprintf(tx, sizeof tx, "%s. The organizer gives the game to one of you or has it played again: wait here.", t.review[0] ? t.review : "This game waits for the organizer");
                 hs_fit(cut, sizeof cut, f, s * 0.8f, b.x - a.x - s * 2, tx); dl->AddText(f, s * 0.8f, ImVec2(a.x + s, a.y + s * 2.0f), white, cut);
             } else {
                 snprintf(tx, sizeof tx, "Your set against %s is about to begin...", t.opp);
@@ -926,21 +972,22 @@ static void draw_tourney_screen(void) {
                                pre ? "Start the tournament (seeded by rating)" : "Started", strcmp(t.tstate, "done") && strcmp(t.tstate, "cancelled") ? "Cancel the tournament" : "Over"};
         int act_ok[3] = {!strcmp(t.tstate, "signup"), pre, strcmp(t.tstate, "done") && strcmp(t.tstate, "cancelled")};
         float y = v0.y, rh = H * 0.062f;
-        for (int i = 0; i < 3; i++) {
+        int nact = org ? 3 : 0;                          /* (lobby 2.9: a mod sees only the sets) */
+        for (int i = 0; i < nact; i++) {
             int on = g_tt_orow == i; ImVec2 a(v0.x, y + rh * i), b(v0.x + (v1.x - v0.x) * 0.55f, y + rh * i + rh * 0.85f);
             tt_card_bg(dl, a, b, rh * 0.2f, on ? IM_COL32(120, 70, 215, 255) : IM_COL32(36, 40, 88, 230), on ? IM_COL32(60, 30, 120, 255) : IM_COL32(14, 16, 40, 230), on ? white : IM_COL32(110, 120, 190, 90), on ? H * 0.003f : H * 0.0015f);
             dl->AddText(f, rh * 0.38f, ImVec2(a.x + rh * 0.4f, a.y + rh * 0.2f), act_ok[i] ? (i == 2 ? red : white) : dim, acts[i]);
         }
-        float fy = y + rh * 3.4f;
-        hs_text(dl, F, H * 0.03f, ImVec2(v0.x, fy), amber, t.nflags ? "SETS WAITING FOR YOU" : "No set needs you now. Disputes, problems and held games appear here.");
+        float fy = org ? y + rh * 3.4f : y;
+        hs_text(dl, F, H * 0.03f, ImVec2(v0.x, fy), amber, t.nflags ? (org ? "SETS WAITING FOR YOU" : "SETS WAITING FOR YOU (YOU ARE A MOD OF THIS TOURNAMENT)") : "No set needs you now. Disputes, problems and held games appear here.");
         fy += H * 0.05f;
         for (int i = 0; i < t.nflags; i++) {
-            int on = g_tt_orow == 3 + i; ImVec2 a(v0.x, fy + rh * i), b(v1.x, fy + rh * i + rh * 0.85f);
+            int on = g_tt_orow == nact + i; ImVec2 a(v0.x, fy + rh * i), b(v1.x, fy + rh * i + rh * 0.85f);
             tt_card_bg(dl, a, b, rh * 0.2f, on ? IM_COL32(150, 90, 20, 255) : IM_COL32(70, 46, 14, 230), IM_COL32(24, 16, 4, 230), on ? white : amber, on ? H * 0.003f : H * 0.0015f);
             snprintf(tx, sizeof tx, "%s%s", t.flags[i].review ? "[HELD] " : "", t.flags[i].text);
             hs_fit(cut, sizeof cut, f, rh * 0.36f, b.x - a.x - rh, tx); dl->AddText(f, rh * 0.36f, ImVec2(a.x + rh * 0.4f, a.y + rh * 0.22f), white, cut);
         }
-        hs_button(dl, f, bs, &bx, by, "A", g_tt_orow >= 3 ? "Decide" : "Do it");
+        hs_button(dl, f, bs, &bx, by, "A", g_tt_orow >= nact ? "Decide" : "Do it");
         hs_button(dl, f, bs, &bx, by, "B", "Back");
         dl->AddText(f, H * 0.019f, ImVec2(v0.x, v1.y - H * 0.01f), dim, "Also on the web: the lobby's /tournament page (seeds, results, disqualifications).");
     }

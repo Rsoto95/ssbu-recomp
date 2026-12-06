@@ -843,8 +843,9 @@ class TourneyMixin:
                 t.problem(sid, t.view[sid]["p"].index(e), args[0] if args else 3)
                 self.say("tournament %d: set %d: %s reported a problem" % (t.id, sid, t.entrants[e]["name"]))
             elif op == T_CUT:                          # 2.9: Play again / Dispute for a cut game
-                res = t.cut_choice(sid, t.view[sid]["p"].index(e), args[0])
-                self.say("tournament %d: set %d: %s chose %s for the cut game" % (t.id, sid, t.entrants[e]["name"], t.CHOICES[args[0]]))
+                ch = args[0] if args else 0
+                res = t.cut_choice(sid, t.view[sid]["p"].index(e), ch)
+                self.say("tournament %d: set %d: %s chose %s for the cut game" % (t.id, sid, t.entrants[e]["name"], t.CHOICES[ch]))
                 if res == "review" and not self.t_staff_online(t, now):
                     self.t_auto_cut(t, sid, "disputed, and no organizer or mod is online", now)
             elif op == T_READY:

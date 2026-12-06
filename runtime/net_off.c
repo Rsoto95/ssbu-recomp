@@ -70,6 +70,8 @@ int net_tourney_start(void) { return 0; }
 int net_tourney_in_match(void) { return 0; }
 long long net_tourney_over_ms(void) { return -1; }
 void net_tourney_watch(int tid, int set) { (void)tid; (void)set; }
+void net_tourney_watch_ready(int ready) { (void)ready; }
+void net_tourney_cut(int tid, int choice) { (void)tid; (void)choice; }
 int net_tourney_watch_start(void) { return 0; }
 int net_tourney_watch_pending(uint32_t *gid, int *seat) { (void)gid; (void)seat; return 0; }
 int net_tourney_spec(uint32_t *gid, int *n) { (void)gid; (void)n; return 0; }

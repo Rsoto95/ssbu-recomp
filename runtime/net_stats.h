@@ -203,6 +203,11 @@ typedef struct {
      * (2.., 255: not waited for), "A vs B"; this player's own set: its watchers' group and how many to wait for ("sp") */
     int w_tid, w_set, w_go, w_game, w_on, w_seat; uint32_t w_gid; char w_names[80];
     uint32_t sp_gid; int sp_n;
+    /* (2026-12-06, lobby 2.9) a game cut by a disconnection or a desync ("cut"; cut_secs -1: none): seconds left to choose,
+     * who cut it (0 unknown, 1 this player, 2 the other), the stocks left (-1 unknown), the choices (0 none, 1 Play again,
+     * 2 Dispute), why; the watchers of this player's set the game still waits for ("spw"; spw_n 0: none), seconds left */
+    int cut_secs, cut_culprit, cut_mine, cut_theirs, cut_cmine, cut_ctheirs; char cut_why[80];
+    int spw_n, spw_secs;
 } NetTourney;
 void net_tourney_get(NetTourney *out);           /* never blocks; while the Tournament screen asks, the lobby is asked every second. (big: keep it static) */
 void net_tourney_peek(NetTourney *out);          /* the same, without asking the lobby more often */
@@ -216,6 +221,7 @@ void net_tourney_dq(int tid, int entrant);
 void net_tourney_result(int tid, int set, int winner);   /* the organizer's: the set to side 0 / 1, -1 clears it */
 void net_tourney_decide(int tid, int set, int side);     /* (2.6) the organizer on a set's game: side 0 / 1 wins it, -1 played again */
 void net_tourney_hold(int tid, int set);                 /* (2.6) the organizer stops a set (until a decision) */
+void net_tourney_cut(int tid, int choice);               /* (2.9) a cut game of this player's set: 1 Play again, 2 Dispute */
 enum { NET_T_PROBLEM_LAG = 0, NET_T_PROBLEM_RULES, NET_T_PROBLEM_CHEAT, NET_T_PROBLEM_OTHER };
 void net_tourney_problem(int reason);                    /* (2.6) this player reports a problem with its set (NET_T_PROBLEM_*) */
 void net_tourney_stage(int tid, int set, const char *stage);
@@ -229,6 +235,7 @@ int net_tourney_start(void);                     /* (2026-12-05, the Tournament 
 int net_tourney_in_match(void);                  /* a tournament game started here is on */
 long long net_tourney_over_ms(void);             /* ms since the last tournament game here ended (-1: none) */
 void net_tourney_watch(int tid, int set);        /* (lobby 2.7) watch that set of that tournament from its next game on (set -1: stop) */
+void net_tourney_watch_ready(int ready);         /* (lobby 2.9) the Tournament screen's frame: a watcher able to go to the watched set's next game (sent when it changes) */
 int net_tourney_watch_start(void);               /* (the Tournament screen) the watched set's game starts: the fight from the main menu, to watch it (1: asked for) */
 int net_tourney_watch_pending(uint32_t *gid, int *seat);  /* (net_session.c) this game's fight is a watched set's game: its group, this game's seat */
 int net_tourney_spec(uint32_t *gid, int *n);     /* (net_session.c) this player's set: its watchers' group, how many to wait for (0: no set) */

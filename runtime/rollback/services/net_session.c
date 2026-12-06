@@ -1161,7 +1161,7 @@ static void rpl_feed(void);
 static void spec_final(long long f);
 static void spec_start(void);
 static void spec_report(FILE *o, long long frames);
-static double spec_pace(long long f);
+static double spec_pace(long long f); static int spec_buf(void);
 /* ---------------------------------------------------------------- the session */
 static long long g_f0;                                  /* the base frame (the ring's first capture) */
 static int g_delay, g_remote = 1;
@@ -1840,7 +1840,7 @@ static int rbs_spectate(long round, uint32_t gid, int players, int seat, const i
     host_fixed_random_reseed(g_hs_seed);
     { void fh_new_fight(void); fh_new_fight(); }     /* (fighter_host.c) as a fighter's game: the generators from this match's seed */
     printf("[rbnet] spectator: handshake %ld: MATCH from player 1 after %.2f s (HELLO sent %lld; match id %08x; players' controls %s): this game shows the match as a local match fed with both fighters' final pads (no ring, no guesses; buffer %d frames)\n",
-           round, (GetTickCount64() - t0) / 1000.0, hellos, g_match_id, mm.ctl_ok ? "exchanged" : "NOT exchanged by the fighters (each with the defaults)", RBS_B);
+           round, (GetTickCount64() - t0) / 1000.0, hellos, g_match_id, mm.ctl_ok ? "exchanged" : "NOT exchanged by the fighters (each with the defaults)", spec_buf());
     hs_print("the match (spectator)", out);
     return 1;
 }
@@ -1925,7 +1925,7 @@ static void spec_start(void) {
     g_spec_lead_min = -1; g_spec_lead_max = 0; g_spec_ck_ok = g_spec_ck_bad = g_spec_ck_lost = g_spec_far = 0; g_spec_ck_first = -1; g_spec_wait_ms = g_spec_wait_max = 0;
     g_spec_seen = g_spec_noticed = g_spec_said = 0; memset(g_spec_nack_ms, 0, sizeof g_spec_nack_ms); memset(g_spec_ck_f, 0, sizeof g_spec_ck_f);
     g_rpl_fed = 0; g_rpl_ckfed = 0;
-    printf("[rbnet] spectator: match %d (id %08x) start: showing players 1 and 2 (seats %d and %d) from their final pads; buffer %d frames; waiting for both fighters' pads (start barrier)\n", g_match_n, g_match_id, g_rbs_sor[0], g_rbs_sor[1], RBS_B);
+    printf("[rbnet] spectator: match %d (id %08x) start: showing players 1 and 2 (seats %d and %d) from their final pads; buffer %d frames; waiting for both fighters' pads (start barrier)\n", g_match_n, g_match_id, g_rbs_sor[0], g_rbs_sor[1], spec_buf());
     fflush(stdout);
 }
 /* (2026-12-05) a replay: the file's pads of every frame up to the input ring's reach, its checksums up to there */
@@ -1997,12 +1997,27 @@ static void spec_nack(int force) {                      /* force: the controller
         if (g_spec_nack_tx <= 10 || g_spec_nack_tx % 100 == 0) { printf("[rbnet] spectator: NACK %lld to player %d: pads from frame %lld (its newest seen %lld)%s\n", g_spec_nack_tx, p + 1, c + 1, g_spec_newest[p], force ? " (waiting)" : ""); fflush(stdout); }
     }
 }
-/* the jitter buffer: under RBS_B frames of both fighters' pads ahead, a little slower; over 3 x RBS_B, faster (catching up) */
+/* (2026-12-06, owner: watching a tournament set "is not consistent": a watcher 4 frames behind stalled at every late packet
+ * (one 65-89 s a game) and lost the end of the game when the fighters left it) a tournament set's watcher keeps about 3 s
+ * of both fighters' pads ahead (SSBU_RB_NET_SPEC_BUF=<frames> for any view): late packets are absorbed, and when the
+ * fighters' game is over the watcher still holds its last seconds, the last KO included. */
+static int spec_buf(void) {
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("SSBU_RB_NET_SPEC_BUF"); env = e && *e ? atoi(e) : -1; if (env > RB_RING - 80) env = RB_RING - 80; }
+    return env > 0 ? env : g_spec_tq ? 160 : RBS_B;     /* (the input ring holds RB_RING frames: pads further ahead wait for a NACK) */
+}
+/* the jitter buffer: under spec_buf() frames of both fighters' pads ahead, a little slower (well under half of it, at a
+ * tournament view's start: slower still, so the 3 s are there within seconds); over 3 x, faster (catching up) */
 static double spec_pace(long long f) {
     long long lead = spec_confirmed() - f; if (lead < 0) lead = 0;
+    int b = spec_buf();
     g_spec_lead_n++; g_spec_lead_sum += lead; if (g_spec_lead_min < 0 || lead < g_spec_lead_min) g_spec_lead_min = lead; if (lead > g_spec_lead_max) g_spec_lead_max = lead;
-    if (lead > 3 * RBS_B) { g_spec_fast++; return lead > 120 ? -12.0 : lead > 30 ? -8.0 : -4.0; }      /* (2026-12-04: -12 for a late hall spectator, far behind) */
-    if (lead < RBS_B) { g_spec_slow++; return 3.0; }
+    int hi = 3 * b < RB_RING - 40 ? 3 * b : RB_RING - 40;      /* (the lead never passes the ring: past it, pads are left out) */
+    if (lead > hi) {                                    /* catching up: by how far behind the newest pads seen this view is */
+        long long behind = (g_spec_newest[0] < g_spec_newest[1] ? g_spec_newest[0] : g_spec_newest[1]) - f - b;
+        g_spec_fast++; return behind > 120 ? -12.0 : behind > 30 ? -8.0 : -4.0;      /* (2026-12-04: -12 for a late hall spectator, far behind) */
+    }
+    if (lead < b) { g_spec_slow++; return b > RBS_B && lead < b / 2 ? 10.0 : 3.0; }
     return 0;
 }
 static void spec_give_up(const char *why) {
@@ -2053,7 +2068,7 @@ static void spec_report(FILE *o, long long frames) {
     fprintf(o, "[rbnet] spectator: report (match %d, id %08x): %lld frames shown (final %lld); player 1's pads up to %d (newest seen %lld), player 2's up to %d (newest seen %lld); pad messages %lld, group messages received %lld, NACKs sent %lld, pads too far ahead left out %lld\n",
             g_match_n, g_match_id, frames, g_hfinal_upto, rb_input_remote_newest_consecutive_frame(0), g_spec_newest[0], rb_input_remote_newest_consecutive_frame(1), g_spec_newest[1], g_spec_pkts, (long long)g_rbs_rx, g_spec_nack_tx, g_spec_far);
     fprintf(o, "[rbnet] spectator: report: waits for the fighters %lld (%lld of 100 ms or more; %.0f ms in all, longest %.0f ms); buffer ahead %lld..%lld frames (mean %.1f); frames slowed (under %d) %lld, sped up (over %d) %lld\n",
-            g_spec_waits, g_spec_long_waits, g_spec_wait_ms, g_spec_wait_max, g_spec_lead_min < 0 ? 0 : g_spec_lead_min, g_spec_lead_max, g_spec_lead_n ? (double)g_spec_lead_sum / g_spec_lead_n : 0.0, RBS_B, g_spec_slow, 3 * RBS_B, g_spec_fast);
+            g_spec_waits, g_spec_long_waits, g_spec_wait_ms, g_spec_wait_max, g_spec_lead_min < 0 ? 0 : g_spec_lead_min, g_spec_lead_max, g_spec_lead_n ? (double)g_spec_lead_sum / g_spec_lead_n : 0.0, spec_buf(), g_spec_slow, 3 * spec_buf() < RB_RING - 40 ? 3 * spec_buf() : RB_RING - 40, g_spec_fast);
     fprintf(o, "[rbnet] spectator: report: the fighters' checksums compared %lld, MISMATCHES %lld (first frame %lld), not comparable (too old) %lld\n", g_spec_ck_ok + g_spec_ck_bad, g_spec_ck_bad, g_spec_ck_first, g_spec_ck_lost);
     fflush(o);
 }
