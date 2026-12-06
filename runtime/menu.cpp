@@ -160,7 +160,7 @@ static int online_mode_closed_tell(void) {      /* 1 = closed (the message on th
             told = t;
             popup_for("ONLINE IS CLOSED: PLAY IN THE RANKED ROOM",
                 "The game's Online mode is not used any more: everybody plays in the Ranked Room.\n"
-                "Press B to go back to the main menu, then choose \"Ranked Room\" (the button Spirits had).\n"
+                "On the main menu choose \"Ranked Room\": the green button at the bottom left.\n"
                 "There: ranked matches, tournaments, replays and watching fights.", 15000);
         }
         if (++n <= 20) { printf("menu: Online mode: closed (the Ranked Room instead)%s\n", match_start_on_main_menu() ? ", the message shown" : ", not on the main menu: no message"); fflush(stdout); }
@@ -1741,7 +1741,7 @@ static void sec_online(void) {
     if (menu_online_mode_closed()) {      /* (2026-12-06) the Online mode is closed: rivals are found in the Ranked Room */
         ImGui::Separator();
         ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.29f, 1), "Find a rival");
-        help("The game's Online mode (Battle Arenas) is closed: everybody plays in the Ranked Room. Main menu > Ranked Room (the button Spirits had).");
+        help("The game's Online mode (Battle Arenas) is closed: everybody plays in the Ranked Room. Main menu > Ranked Room (the green button at the bottom left).");
         ImGui::Separator();
     } else
     {   /* (2026-12-01) who waits for a rival now: the Battle Arenas where a host is alone (the lobby's "OA" block) */
