@@ -22,6 +22,8 @@ void rpl_play_quit(void);
 int rpl_play_quitting(void);
 int rpl_play_info(char names[2][32], long long *frames);
 void rpl_play_rewind(int frames);
+int rpl_play_desynced(void);
+const char *rpl_play_file(void);
 int rpl_play_can_rewind(void);
 int rpl_file_summary(const char *path, char names[2][32], uint32_t *frames, uint64_t *created, int *winner, int stocks[2], uint64_t chara[2]);
 long long rbn_cur_frame(void);
@@ -33,6 +35,7 @@ typedef struct {
     long long created; uint32_t frames; int winner, stocks[2];
     char name[2][32], fighter[2][24], stage[40], art[2][24];
     char path[300];
+    int suspect;                                        /* (2026-12-06) it did not play as the fight did (here or on another PC): POSSIBLY CORRUPTED */
 } RsRow;
 static RsRow g_rs_rows[RS_MAX]; static int g_rs_n, g_rs_row, g_rs_more, g_rs_local;
 static volatile LONG g_rs_q_busy, g_rs_q_done;          /* (g_rs_open: menu.cpp) */
@@ -42,6 +45,7 @@ static long long g_rs_want;                             /* the replay asked for 
 static char g_rs_q[48], g_rs_q_new[48], g_rs_msg[200];
 static int g_rs_reopen;                                 /* a replay is over: the screen again once the main menu is up */
 static ULONGLONG g_rs_b_t0;                             /* B held while a replay plays */
+static int g_rs_flagged;                                /* it was seen to differ from the fight: marked once */
 
 static int rs_has(const char *s, const char *q) {      /* q in s, case ignored (ASCII) */
     for (; *s; s++) { size_t k = 0; while (q[k] && s[k] && tolower((unsigned char)s[k]) == tolower((unsigned char)q[k])) k++; if (!q[k]) return 1; }
@@ -93,6 +97,7 @@ static void rs_take_list(void) {                        /* list.tsv (replays.py 
         snprintf(r->name[0], 32, "%s", c[6]); snprintf(r->name[1], 32, "%s", c[7]);
         snprintf(r->fighter[0], 24, "%s", c[8]); snprintf(r->fighter[1], 24, "%s", c[9]); snprintf(r->stage, sizeof r->stage, "%s", strcmp(c[10], "?") ? c[10] : "");
         rs_fighter(c[11], r->art[0], 24); rs_fighter(c[12], r->art[1], 24);
+        { char bad[48]; snprintf(bad, sizeof bad, "%lld.ssbr.bad", r->id); r->suspect = (k >= 16 && c[15][0] == '1') || rs_exists(bad); }
         got++;
     }
     g_rs_more = got >= RS_PAGE; g_rs_state = 0;
@@ -111,6 +116,7 @@ static void rs_list_local(const char *why) {            /* no server: this PC's 
             if (!rpl_file_summary(r->path, r->name, &fr, &cr, &r->winner, r->stocks, ch)) continue;
             if (g_rs_q[0] && !rs_has(r->name[0], g_rs_q) && !rs_has(r->name[1], g_rs_q)) continue;
             r->frames = fr; r->created = (long long)cr;
+            { char bad[300]; snprintf(bad, sizeof bad, "%s.bad", fd.cFileName); r->suspect = rs_exists(bad); }
             for (int i = 0; i < 2; i++) { int fi = tt_fighter_of(ch[i]); if (fi >= 0) { snprintf(r->art[i], 24, "%s", k_hall_fighters[fi].id); snprintf(r->fighter[i], 24, "%s", k_hall_fighters[fi].name); } }
             g_rs_n++;
         } while (FindNextFileA(h, &fd));
@@ -170,6 +176,16 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
                 printf("replay test: %s at frame %lld\n", ac, cur); fflush(stdout);
             }
         }
+    }
+    if (rpl_play_active() == 2 && rpl_play_desynced() && !g_rs_flagged) {      /* (2026-12-06, owner) not as the fight was: marked */
+        g_rs_flagged = 1;
+        const char *fp_ = rpl_play_file(), *nm_ = fp_;
+        for (const char *q_ = fp_; *q_; q_++) if (*q_ == '/' || *q_ == '\\') nm_ = q_ + 1;
+        { char bad[620]; snprintf(bad, sizeof bad, "%s.bad", fp_); FILE *bf = fopen(bad, "wb"); if (bf) { fputs("it did not play as the fight did (checksums)\n", bf); fclose(bf); } }      /* this PC's list */
+        long long id_ = 0; const char *p_ = nm_; while (*p_ >= '0' && *p_ <= '9') id_ = id_ * 10 + (*p_++ - '0');
+        if (id_ > 0 && !strcmp(p_, ".ssbr")) { char sn[48]; snprintf(sn, sizeof sn, "suspect_%lld.txt", id_); rs_write(sn, "1\n"); }      /* the server (run.py) */
+        for (int i = 0; i < g_rs_n; i++) if (g_rs_rows[i].id == id_ && id_ > 0) g_rs_rows[i].suspect = 1;
+        printf("menu: replays: %s did not play as the fight did: marked POSSIBLY CORRUPTED%s\n", nm_, id_ > 0 ? " (here and on the server)" : " (here)"); fflush(stdout);
     }
     if (rpl_play_active() == 2) {                        /* the replay's bar: its keys */
         if (g_open) return 0;
@@ -252,6 +268,10 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
     x += hs_w(f, fs, "REPLAY") + W * 0.015f;
     snprintf(t, sizeof t, "%s  vs  %s", names[0][0] ? names[0] : "Player 1", names[1][0] ? names[1] : "Player 2");
     hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(245, 245, 250, 255), t);
+    if (rpl_play_desynced()) {                           /* (2026-12-06) red, over the bar */
+        const char *w_ = "POSSIBLY CORRUPTED: this replay does not play exactly as the real fight did";
+        float s_ = H * 0.024f; hs_text(dl, f, s_, ImVec2((W - hs_w(f, s_, w_)) * 0.5f, y0 - H * 0.035f), IM_COL32(255, 80, 70, 255), w_);
+    }
     const char *state = rpl_play_quitting() ? "Leaving..." : rpl_play_paused() ? "PAUSED" : "";
     char sp[16]; snprintf(sp, sizeof sp, "x%d", rpl_play_speed());
     snprintf(t, sizeof t, "%s / %s   %s   %s", a, z, sp, state);
@@ -305,6 +325,10 @@ static void draw_replay_screen(void) {
         char when[40], len_[24], t[120]; rs_when(when, sizeof when, r->created); rs_time(len_, sizeof len_, r->frames);
         snprintf(t, sizeof t, "%s", r->stage[0] ? r->stage : "");
         hs_text(dl, f, H * 0.024f, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.024f, t), y + rh * 0.14f), white, t);
+        if (r->suspect) {                                /* (2026-12-06) left of the stage, red */
+            const char *sx_ = "POSSIBLY CORRUPTED"; float ss_ = H * 0.02f;
+            hs_text(dl, f, ss_, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.024f, t) - hs_w(f, ss_, sx_) - lw * 0.02f, y + rh * 0.16f), IM_COL32(255, 80, 70, 255), sx_);
+        }
         snprintf(t, sizeof t, "%s   %s", len_, when);
         hs_text(dl, f, H * 0.021f, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.021f, t), y + rh * 0.56f), dim, t);
     }

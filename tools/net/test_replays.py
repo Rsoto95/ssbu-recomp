@@ -125,6 +125,15 @@ class LobbyTest(unittest.TestCase):
         code, out = self.req("/api/replay", gzip.compress(make(seed=77)), {"X-Forwarded-For": "198.51.100.7"})
         self.assertEqual(code, 403, out)
 
+    def test_suspect(self):
+        """(2026-12-06) a replay that did not play as the fight did: marked, column 16 of the list"""
+        rid = json.loads(self.req("/api/replay", gzip.compress(make()))[1])["id"]
+        self.assertEqual(self.req("/api/replays?n=10")[1].decode().rstrip("\n").split("\t")[15], "0")
+        self.assertEqual(self.req("/api/replay/%d/suspect" % rid, b"")[0], 200)
+        self.assertEqual(self.req("/api/replays?n=10")[1].decode().rstrip("\n").split("\t")[15], "1")
+        self.assertEqual(self.req("/api/replay/999/suspect", b"")[0], 404)
+        self.assertEqual(self.req("/api/replay/%d/suspect" % rid, b"", {"X-Forwarded-For": "198.51.100.7"})[0], 403)
+
 
 if __name__ == "__main__":
     unittest.main()

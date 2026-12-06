@@ -1123,6 +1123,18 @@ def replay_agent(rdir, url, stop):
                             replay_put(os.path.join(rdir, 'get_err.txt'), b'the server did not answer' if not code else b'the server answered %d' % code)
                     except (OSError, EOFError, ValueError):
                         replay_put(os.path.join(rdir, 'get_err.txt'), b'the file came damaged')
+            for nm_ in [x for x in os.listdir(rdir) if x.startswith('suspect_') and x.endswith('.txt')][:4]:
+                # (2026-12-06) the game played replay <id> and it did not play as the fight did: the server marks it
+                # POSSIBLY CORRUPTED for everyone (kept for later when the server does not answer)
+                rid_ = nm_[len('suspect_'):-len('.txt')]
+                code_, _ = replay_http('%s/api/replay/%s/suspect' % (url, rid_), b'') if rid_.isdigit() else (404, b'')
+                if code_ in (200, 404, 400):
+                    try:
+                        os.remove(os.path.join(rdir, nm_))
+                    except OSError:
+                        pass
+                    if code_ == 200:
+                        print('Replay %s marked possibly corrupted on the server.' % rid_)
             if now >= next_up:                        # (2026-12-06) after the screen's asks: one fight a pass, so a list waits 20 s at most
                 out_ = os.path.join(rdir, 'outbox')
                 n0 = len([x for x in os.listdir(out_) if x.endswith('.ssbr')]) if os.path.isdir(out_) else 0

@@ -4231,6 +4231,31 @@ def start_status_server(lobby, bind, port, started):
             self.head(code, body, "application/json")
             self.wfile.write(body)
 
+        def replay_suspect(self, bucket, rid):
+            """(2026-12-06) POST /api/replay/<id>/suspect: a game (in the lobby) played this replay and its checksums differed
+            from the fight's: marked POSSIBLY CORRUPTED in the list. 200 {"ok"}, 404 no such replay, 403 not a lobby member"""
+            rs = getattr(lobby, "replays", None)
+            if rs is None or self.limited(bucket):
+                if rs is None:
+                    body = b'{"error":"replays are off on this server"}'
+                    self.head(400, body, "application/json")
+                    self.wfile.write(body)
+                return
+            ip = self.caller()
+            members = {at[0] for at in list(lobby.by_at)}
+            if ip is not None and ip not in members:
+                code, out = 403, {"error": "not a game in the lobby"}
+            elif not rid.isdigit():
+                code, out = 404, {"error": "no such replay"}
+            elif rs.flag(int(rid)):
+                code, out = 200, {"ok": True}
+                lobby.say("replay %s marked possibly corrupted (a game that played it saw it differ from the fight; %s)" % (rid, ip or "this machine"))
+            else:
+                code, out = 404, {"error": "no such replay"}
+            body = json.dumps(out).encode()
+            self.head(code, body, "application/json")
+            self.wfile.write(body)
+
         def handle_one_request(self):
             if not busy.acquire(timeout=5):            # (2026-12-05) at most 64 at once; the rest wait a little, then go
                 self.close_connection = True
@@ -4414,6 +4439,9 @@ def start_status_server(lobby, bind, port, started):
                 return
             if path == "/api/replay":                          # (2026-12-05) a game's replay (run.py): gzip of the .ssbr file
                 self.replay_upload(replay_limit)
+                return
+            if path.startswith("/api/replay/") and path.endswith("/suspect"):      # (2026-12-06) it did not play as the fight did
+                self.replay_suspect(replay_limit, path[len("/api/replay/"):-len("/suspect")])
                 return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
