@@ -380,21 +380,19 @@ static void fa_shield_step(void) {
         }
         if (!t->on) continue;
         t->n++;
-        {   static int nl; if (t->n <= 40 && (g_fa_st[d] != g_fa_stwas[d] || g_fa_st[p] != g_fa_stwas[p]) && ++nl <= 600) { printf("[replay] shield diag: p%d frame +%d: attacker status 0x%X act %d, on shield status 0x%X act %d\n", p + 1, t->n, g_fa_st[p], g_fa_act[p], g_fa_st[d], g_fa_act[d]); fflush(stdout); } }
         if (t->a_at < 0 && g_fa_act[p]) t->a_at = t->n;
-        if (t->d_at < 0 && g_fa_act[d] && s != 0x1E) t->d_at = t->n;
-        if (t->a_at < 0 && ((g_fa_st[p] >= 0x47 && g_fa_st[p] <= 0x4F) || g_fa_st[p] == 0x1E)) {      /* the attacker hit (punished) before it could act */
-            if (t->d_at >= 0 && t->d_at - t->n >= -60) fa_publish(p, t->d_at - t->n, 1, 2);      /* at most this */
-            else { printf("[replay] shield: p%d no number: attacker hit at +%d (status 0x%X), the other not seen acting\n", p + 1, t->n, g_fa_st[p]); fflush(stdout); }
-            t->on = 0; continue;
+        if (t->d_at < 0 && s != 0x1E && (g_fa_act[d] || (g_fa_stwas[d] == 0x1E && s < 0x41))) t->d_at = t->n;      /* (out of shieldstun straight into an option: a roll, a jump, an attack, a grab: it could act) */
+        {   int sa = g_fa_st[p], sd = s;
+            int a_out = (sa >= 0x47 && sa <= 0x4F) || sa == 0x1E || (sa >= 0x41 && sa <= 0x46);      /* the attacker hit, on shield, grabbed */
+            int d_out = (sd >= 0x47 && sd <= 0x4F) || (sd >= 0x41 && sd <= 0x46) || (sd >= 0x5C && sd <= 0x61);      /* the one on shield hit, grabbed, its shield broken */
+            if ((t->a_at < 0 && a_out) || (t->d_at < 0 && d_out) || t->n > 180) {      /* it ends with one side unknown: what is sure */
+                if (t->a_at >= 0 && t->d_at < 0 && t->n - t->a_at <= 60) fa_publish(p, t->n - t->a_at, 1, 1);           /* at least this */
+                else if (t->d_at >= 0 && t->a_at < 0 && t->d_at - t->n >= -60) fa_publish(p, t->d_at - t->n, 1, 2);     /* at most this */
+                else { static int nl; if (++nl <= 100) { printf("[replay] shield: player %d's touch: no number (after %d frames the attacker 0x%X act at %d, the other 0x%X act at %d)\n", p + 1, t->n, sa, t->a_at, sd, t->d_at); fflush(stdout); } }
+                t->on = 0; continue;
+            }
         }
-        if (t->d_at < 0 && g_fa_st[d] >= 0x47 && g_fa_st[d] <= 0x4F) {      /* the one on shield hit before it could act (a true string) */
-            if (t->a_at >= 0 && t->n - t->a_at <= 60) fa_publish(p, t->n - t->a_at, 1, 1);      /* at least this */
-            else { printf("[replay] shield: p%d no number: the one on shield hit at +%d, attacker act %d\n", p + 1, t->n, t->a_at); fflush(stdout); }
-            t->on = 0; continue;
-        }
-        if (t->a_at >= 0 && t->d_at >= 0) { int v = t->d_at - t->a_at; if (v >= -60 && v <= 60) fa_publish(p, v, 1, 0); t->on = 0; }      /* (beyond 60: not a shield's advantage any more: a shield break, a late punish) */
-        else if (t->n > 180) { printf("[replay] shield: p%d no number: 180 frames (attacker act %d, the other %d)\n", p + 1, t->a_at, t->d_at); fflush(stdout); t->on = 0; }
+        if (t->a_at >= 0 && t->d_at >= 0) { int v = t->d_at - t->a_at; if (v >= -60 && v <= 60) fa_publish(p, v, 1, 0); t->on = 0; }      /* (beyond 60: not a shield's advantage any more) */
     }
     for (int p = 0; p < 2; p++) { g_fa_shwas[p] = g_fa_sh[p]; g_fa_stwas[p] = g_fa_st[p]; }
 }
