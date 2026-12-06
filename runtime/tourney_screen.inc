@@ -186,6 +186,17 @@ static int tb_next_of(const NetTourney *t, int i) {    /* the set the winner of 
     return best;
 }
 static int tb_has(const NetTourneySet *s, int e) { return e >= 0 && (s->p[0] == e || s->p[1] == e); }
+/* (2026-12-05, lobby 2.7) watching a set from the bracket: Y on a LIVE set (again: stop) */
+static int tt_watching(const NetTourney *t, const NetTourneySet *s) { return t->w_tid && t->w_tid == t->focus && t->w_set == s->id; }
+static void tt_watch_toggle(const NetTourney *t, const NetTourneySet *s) {
+    if (tt_watching(t, s)) { net_tourney_watch(t->focus, -1); tt_toast("You stopped watching this set."); printf("menu: tournament screen: stop watching set %d\n", s->id); fflush(stdout); return; }
+    if (t->set >= 0) { tt_toast("You have a set to play: watch the others after it."); return; }
+    if (tb_has(s, t->me)) { tt_toast("You play this set."); return; }
+    if (!s->live) { tt_toast("Only a set being played (LIVE) can be watched."); return; }
+    net_tourney_watch(t->focus, s->id);
+    tt_toast("Watching: your game goes to their next game by itself.");
+    printf("menu: tournament screen: watch set %d\n", s->id); fflush(stdout);
+}
 static void tb_move(const NetTourney *t, int dx, int dy) {      /* the cursor to the nearest set in that direction */
     if (g_tb_sel < 0 || g_tb_sel >= t->nsets || !g_tb_pos[g_tb_sel].shown) { for (int i = 0; i < t->nsets; i++) if (g_tb_pos[i].shown) { g_tb_sel = i; break; } return; }
     const TbPos *c = &g_tb_pos[g_tb_sel]; int best = -1; float bd = 1e30f;
@@ -217,7 +228,7 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         was_match = im;
     }
     if (!g_t_open && !g_open && !g_hall_open && !fight && t.known && !rbn_hs_waiting() && !net_tourney_in_match() && match_start_on_main_menu()) {
-        if (g_tt_after_game && tt_in(&t)) { g_tt_after_game = 0; tourney_screen_show(1, "a tournament game is over: back on the main menu"); }
+        if (g_tt_after_game && (tt_in(&t) || t.w_tid)) { g_tt_after_game = 0; tourney_screen_show(1, "a tournament game is over: back on the main menu"); }
         else if (t.set >= 0 && (t.set != g_tt_seen_set || t.game != g_tt_seen_game)) tourney_screen_show(1, "this player's set (or its next game) is ready");
     }
     {   /* (test) SSBU_TOURNEY_TEST=<fighter>: this game plays its tournament by itself: signs up to the first one, strikes
@@ -245,6 +256,9 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         }
     }
     if (g_t_open && (g_open || fight || g_hall_open)) tourney_screen_show(0, g_open ? "F1 opened" : fight ? "a fight began" : "the Ranked Room opened");
+    if (t.w_tid && t.w_go && t.set < 0 && !fight && !g_open && !g_hall_open && !rbn_hs_waiting() && !net_tourney_in_match() && match_start_on_main_menu()) {      /* (lobby 2.7) the watched set's game starts: off to watch it */
+        if (net_tourney_watch_start()) { if (g_t_open) tourney_screen_show(0, "the watched set's game starts: off to watch it"); return; }
+    }
     if (!g_t_open) return;
     if (t.set >= 0) { g_tt_seen_set = t.set; g_tt_seen_game = t.game; }
     if (t.set >= 0 && t.go && !net_tourney_in_match()) {      /* both ready: the fight */
@@ -315,7 +329,11 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         } else if (down & BIT(B_B)) g_tt_dec = -1;
         return;
     }
-    if (g_tb_detail) { if (down & (BIT(B_A) | BIT(B_B))) g_tb_detail = 0; return; }
+    if (g_tb_detail) {
+        if ((down & BIT(B_Y)) && g_tb_sel >= 0 && g_tb_sel < t.nsets) tt_watch_toggle(&t, &t.sets[g_tb_sel]);      /* (lobby 2.7) */
+        if (down & (BIT(B_A) | BIT(B_B))) g_tb_detail = 0;
+        return;
+    }
     if (down & BIT(B_L)) g_tt_tab = (g_tt_tab + tabs - 1) % tabs;
     if (down & BIT(B_R)) g_tt_tab = (g_tt_tab + 1) % tabs;
     if (down & (BIT(B_MINUS))) { tourney_screen_show(0, "-"); return; }
@@ -389,6 +407,7 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
         if (b & BIT(B_ZR)) g_tb_zoom *= 1.03f;
         if (g_tb_zoom < 0.35f) g_tb_zoom = 0.35f; if (g_tb_zoom > 1.8f) g_tb_zoom = 1.8f;
         if ((down & BIT(B_A)) && g_tb_sel >= 0) g_tb_detail = 1;
+        if ((down & BIT(B_Y)) && g_tb_sel >= 0 && g_tb_sel < t.nsets) tt_watch_toggle(&t, &t.sets[g_tb_sel]);      /* (lobby 2.7) */
         if ((down & BIT(B_X)) && g_tb_sel >= 0) {       /* light: the set's first player, its second, this player again */
             const NetTourneySet *s = &t.sets[g_tb_sel];
             g_tb_hl = g_tb_hl == s->p[0] && s->p[1] >= 0 ? s->p[1] : g_tb_hl == s->p[1] && g_tb_hl >= 0 ? -1 : s->p[0] >= 0 ? s->p[0] : -1;
@@ -837,7 +856,13 @@ static void draw_tourney_screen(void) {
             const char *m = !t.focus ? "Look at a tournament first (MY SET: A on one)." : "The bracket is made when the organizer starts the tournament.";
             dl->AddText(f, H * 0.03f, ImVec2((W - hs_w(f, H * 0.03f, m)) * 0.5f, H * 0.5f), dim, m);
         } else tt_draw_bracket(dl, f, F, &t, W, H, v0, v1);
+        if (t.w_tid && t.w_tid == t.focus) {             /* (lobby 2.7) the set this player watches */
+            snprintf(tx, sizeof tx, "WATCHING %s%s", t.w_names, t.w_on ? "  -  from their next game" : "  -  your game goes to their game by itself");
+            dl->AddText(f, H * 0.024f, ImVec2(v0.x, v1.y - H * 0.005f), green, tx);
+        }
         if (t.nsets) { hs_button(dl, f, bs, &bx, by, "A", "Set details"); hs_button(dl, f, bs, &bx, by, "X", "Light a path"); hs_button(dl, f, bs, &bx, by, "ZL/ZR", "Zoom"); }
+        if (t.nsets && g_tb_sel >= 0 && g_tb_sel < t.nsets && (t.sets[g_tb_sel].live || tt_watching(&t, &t.sets[g_tb_sel])) && t.set < 0 && !tb_has(&t.sets[g_tb_sel], t.me))
+            hs_button(dl, f, bs, &bx, by, "Y", tt_watching(&t, &t.sets[g_tb_sel]) ? "Stop watching" : "Spectate");
         hs_button(dl, f, bs, &bx, by, "B", "Back");
     } else if (g_tt_tab == TT_PLAYERS) {
         float y = v0.y, rh = H * 0.052f; int vis = (int)((v1.y - y) / rh), first = g_tt_prow >= vis ? g_tt_prow - vis + 1 : 0;
@@ -913,7 +938,9 @@ static void draw_tourney_screen(void) {
         if (!ng) dl->AddText(f, H * 0.024f, ImVec2(p0.x + W * 0.03f, y), dim, s->live ? "Game 1 is being played." : s->p[0] < 0 || s->p[1] < 0 ? "Waiting for its players (from earlier sets)." : "No game played yet.");
         if (s->live) { snprintf(tx, sizeof tx, "LIVE: game %d, %s%s%s", s->live_game, s->live_phase, s->live_stage[0] ? ", " : "", s->live_stage[0] ? net_tourney_stage_name(s->live_stage) : ""); dl->AddText(f, H * 0.024f, ImVec2(p0.x + W * 0.03f, p1.y - H * 0.09f), red, tx); }
         if (s->flag) dl->AddText(f, H * 0.024f, ImVec2(p0.x + W * 0.03f, p1.y - H * 0.06f), amber, "This set waits for the organizer.");
+        else if (tt_watching(&t, s)) dl->AddText(f, H * 0.024f, ImVec2(p0.x + W * 0.03f, p1.y - H * 0.06f), green, t.w_on ? "You are watching this set: from their next game." : "You are watching this set: your game goes to their next game by itself.");
         float bx2 = p0.x + W * 0.03f, by2 = p1.y - H * 0.04f; hs_button(dl, f, bs, &bx2, by2, "B", "Close");
+        if ((s->live || tt_watching(&t, s)) && t.set < 0 && !tb_has(s, t.me)) hs_button(dl, f, bs, &bx2, by2, "Y", tt_watching(&t, s) ? "Stop watching" : "Spectate");      /* (lobby 2.7) */
     }
     if (g_tt_ask) {
         const char *q = g_tt_ask == TA_WITHDRAW ? "Withdraw from the tournament?" : g_tt_ask == TA_START ? "Start the tournament now?" : g_tt_ask == TA_CANCEL ? "Cancel the whole tournament?" :

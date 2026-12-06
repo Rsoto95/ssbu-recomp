@@ -2885,6 +2885,9 @@ static void arena_state(const uint8_t *p, int n) {      /* (client thread) an AR
 static SRWLOCK g_t_lock = SRWLOCK_INIT;
 static NetTourney g_t;                                  /* (g_t_lock) */
 static volatile LONG64 g_t_watch;                       /* when the Tournament screen last asked */
+static volatile LONG g_t_watch_stop;                    /* (lobby 2.7) this player stopped watching (no "set over" popup) */
+static uint32_t g_t_watched_gid;                        /* (lobby 2.7) the watched game whose start this game went to (0: none since its go ended) */
+static uint32_t g_t_wpend_gid; static int g_t_wpend_seat;      /* (lobby 2.7) this game's fight watches that game (0: no) */
 static uint8_t g_t_req[96]; static int g_t_req_n;      /* (g_t_lock) the request waiting for its acknowledgement: op + its arguments */
 static uint16_t g_t_seq; static int g_t_req_tid;        /* (g_t_lock) */
 static volatile LONG g_t_focus_want;
@@ -2926,6 +2929,7 @@ static void tourney_tick(uint64_t t) {                  /* (client thread, joine
     if (g_t.me >= 0 && strcmp(g_t.tstate, "done") && strcmp(g_t.tstate, "cancelled")) in = 1;
     for (int i = 0; i < g_t.n; i++) if (g_t.list[i].signed_up && strcmp(g_t.list[i].state, "done") && strcmp(g_t.list[i].state, "cancelled")) in = 1;
     if (g_t.own_id && strcmp(g_t.own_state, "done")) in = 1;
+    if (g_t.w_tid) in = 1;                              /* (lobby 2.7) watching a set: its game's start comes in time */
     int off = g_t.known && g_t.off;
     ReleaseSRWLockShared(&g_t_lock);
     if (req) { if (t - g_t_tx >= 400) tourney_send(t); return; }
@@ -2956,6 +2960,7 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
     a->own_id = a->own_in = 0; a->own_state[0] = a->own_name[0] = 0; a->br = 0; a->round = a->set_bo = 0; a->turn_secs = -1;
     a->next_br = 0; a->next_round = 0; a->next_who[0] = 0;
     a->dcw_who = -1; a->dcw_secs = 0; a->review[0] = 0; a->nlog = 0; a->nflags = 0; a->ns_secs = -1; a->ns_me = 0;
+    a->w_tid = 0; a->w_set = -1; a->w_go = a->w_game = a->w_on = 0; a->w_seat = 255; a->w_gid = 0; a->w_names[0] = 0; a->sp_gid = 0; a->sp_n = 0;
     int focus = 0; char *ctx = NULL;
     for (char *line = strtok_s(text, "\n", &ctx); line; line = strtok_s(NULL, "\n", &ctx)) {
         char *rest = strchr(line, ' '); if (rest) *rest++ = 0; else rest = line + strlen(line);
@@ -2982,6 +2987,12 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
             if (sscanf(rest, "%d %11s %d", &a->own_id, a->own_state, &a->own_in) == 3) t_rest(rest, 3, a->own_name, sizeof a->own_name);
         }
         else if (!strcmp(line, "ns")) { if (sscanf(rest, "%d %d", &a->ns_secs, &a->ns_me) != 2) a->ns_secs = -1; }   /* (2026-12-05) */
+        else if (!strcmp(line, "wt")) {                  /* (lobby 2.7) the set this game watches */
+            unsigned g = 0;
+            if (sscanf(rest, "%d %d %x %d %d %d %d", &a->w_tid, &a->w_set, &g, &a->w_go, &a->w_game, &a->w_on, &a->w_seat) == 7) { a->w_gid = g; t_rest(rest, 7, a->w_names, sizeof a->w_names); }
+            else a->w_tid = 0;
+        }
+        else if (!strcmp(line, "sp")) { unsigned g = 0; if (sscanf(rest, "%x %d", &g, &a->sp_n) == 2) a->sp_gid = g; }   /* (lobby 2.7) this player's set's watchers */
         else if (!strcmp(line, "dcw")) { if (sscanf(rest, "%d %d", &a->dcw_who, &a->dcw_secs) != 2) a->dcw_who = -1; }   /* (2.6) */
         else if (!strcmp(line, "review")) snprintf(a->review, sizeof a->review, "%s", rest);
         else if (!strcmp(line, "log") && a->nlog < 3) snprintf(a->log[a->nlog++], sizeof a->log[0], "%s", rest);
@@ -3014,6 +3025,17 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
         if (strstr(now.err, "not counted") || strstr(now.err, "connection") || strstr(now.err, "review")) menu_popup("Tournament", now.err);
     }
     if (now.set >= 0 && (old.set != now.set || old.game != now.game)) say("tournament: set %d, game %d against %s", now.set, now.game, now.opp);
+    if (!now.w_go) g_t_watched_gid = 0;                 /* (lobby 2.7) the watched game's start is over: its next start may be watched */
+    if (now.w_tid && (old.w_tid != now.w_tid || old.w_set != now.w_set)) {      /* (lobby 2.7) watching a set now: the steps */
+        say("tournament: watching set %d of tournament %d (%s; seat %d)", now.w_set, now.w_tid, now.w_names, now.w_seat);
+        if (now.w_on) snprintf(m, sizeof m, "You are watching %s.\nTheir game %d is already on: you watch from their next game.\nStay on the main menu (or in the Tournament screen): your game goes to the fight by itself.\nTo stop: Tournament > Bracket > the set > Y.", now.w_names, now.w_game);
+        else snprintf(m, sizeof m, "You are watching %s.\nWhen their next game starts your game goes to the fight by itself.\nStay on the main menu (or in the Tournament screen).\nTo stop: Tournament > Bracket > the set > Y.", now.w_names);
+        menu_popup("Tournament", m);
+    }
+    if (old.w_tid && !now.w_tid && old.known) {
+        if (InterlockedExchange(&g_t_watch_stop, 0)) say("tournament: stopped watching %s", old.w_names);
+        else { say("tournament: the watched set (%s) is over", old.w_names); snprintf(m, sizeof m, "The set %s is over: you are not watching it any more.\nTo watch another one: Tournament > Bracket > a LIVE set > Y.", old.w_names); menu_popup("Tournament", m); }
+    }
     if (now.review[0] && !old.review[0]) say("tournament: in review by the organizer: %s", now.review);
     if (now.nflags > old.nflags && old.known) {          /* the organizer: a set waits for a decision */
         snprintf(m, sizeof m, "A set needs you: %s\nOpen the Tournament screen > Organizer to decide.", now.flags[now.nflags - 1].text);
@@ -3179,9 +3201,47 @@ int net_tourney_start(void) {                           /* (menu.cpp) both ready
     return 1;
 }
 int net_tourney_in_match(void) { return g_t_in_match != 0; }
+/* (2026-12-05, owner: "pick a set in the bracket and watch it, as in the Ranked rooms"; lobby 2.7) any player watches a set
+ * being played from the Tournament screen (Bracket > the set > Y). When the set's next game starts (both its players
+ * ready: "wt" go) this game goes from the main menu straight to a fight, as a tournament player's does, and its handshake
+ * watches the game fed by the fighters through the lobby's group of that game (net_session.c rbs_spectate, the Ranked
+ * Room line's way); after it, the main menu and the Tournament screen again, until the set is over. */
+void net_tourney_watch(int tid, int set) {
+    uint8_t a[3] = {20, 0, 0}; s16(a + 1, (uint16_t)(set < 0 ? 0xFFFF : set));
+    if (set < 0) { AcquireSRWLockShared(&g_t_lock); tid = g_t.w_tid ? g_t.w_tid : tid; ReleaseSRWLockShared(&g_t_lock); InterlockedExchange(&g_t_watch_stop, 1); }
+    say("tournament: %s", set < 0 ? "stop watching" : "watch a set");
+    t_request(tid, a, sizeof a);
+}
+int net_tourney_watch_start(void) {
+    int match_start_now(void);
+    AcquireSRWLockShared(&g_t_lock);
+    int ok = g_joined && g_t.known && g_t.w_tid && g_t.w_go && g_t.w_gid && g_t.set < 0;
+    uint32_t gid = g_t.w_gid; int seat = g_t.w_seat, game = g_t.w_game; char names[80]; snprintf(names, sizeof names, "%s", g_t.w_names);
+    ReleaseSRWLockShared(&g_t_lock);
+    if (!ok || g_t_in_match || gid == g_t_watched_gid || rbn_hs_waiting() || nnhid_pilot_on()) return 0;
+    g_t_wpend_gid = gid; g_t_wpend_seat = seat;
+    if (!match_start_now()) { g_t_wpend_gid = 0; return 0; }
+    g_t_watched_gid = gid;
+    InterlockedExchange(&g_t_in_match, 1);
+    say("tournament: game %d of %s starts: this game goes from the main menu to watch it (group %08x, seat %d)", game, names, gid, seat);
+    return 1;
+}
+int net_tourney_watch_pending(uint32_t *gid, int *seat) {
+    if (!g_t_in_match || !g_t_wpend_gid) return 0;
+    *gid = g_t_wpend_gid; *seat = g_t_wpend_seat;
+    return 1;
+}
+int net_tourney_spec(uint32_t *gid, int *n) {
+    AcquireSRWLockShared(&g_t_lock);
+    int ok = g_joined && g_t.known && g_t.set >= 0 && g_t.sp_gid;
+    if (ok) { *gid = g_t.sp_gid; *n = g_t.sp_n; }
+    ReleaseSRWLockShared(&g_t_lock);
+    return ok;
+}
 long long net_tourney_over_ms(void) { return g_t_over_at ? (long long)(ms_now() - (uint64_t)g_t_over_at) : -1; }
 static int tourney_match_over(void) {
     if (!InterlockedExchange(&g_t_in_match, 0)) return 0;
+    g_t_wpend_gid = 0;                                  /* (lobby 2.7) a watched game: over too */
     InterlockedExchange64(&g_t_over_at, (LONG64)ms_now());
     g_t_ready_confirm = -1;                             /* (the next game: ready again) */
     int match_start_back(void);

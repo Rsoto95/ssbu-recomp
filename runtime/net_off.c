@@ -69,6 +69,10 @@ int net_tourney_match(char *stage, int n, int *stocks) { (void)stage; (void)n; (
 int net_tourney_start(void) { return 0; }
 int net_tourney_in_match(void) { return 0; }
 long long net_tourney_over_ms(void) { return -1; }
+void net_tourney_watch(int tid, int set) { (void)tid; (void)set; }
+int net_tourney_watch_start(void) { return 0; }
+int net_tourney_watch_pending(uint32_t *gid, int *seat) { (void)gid; (void)seat; return 0; }
+int net_tourney_spec(uint32_t *gid, int *n) { (void)gid; (void)n; return 0; }
 void net_hall_op(int op, uint32_t arg, const char *code) { (void)op; (void)arg; (void)code; }
 const char *net_hall_name(const NetHall *h, uint32_t ip) { (void)h; (void)ip; return ""; }
 void net_hall_list(NetHallList *out) { memset(out, 0, sizeof *out); }

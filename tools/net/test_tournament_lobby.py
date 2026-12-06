@@ -333,6 +333,61 @@ class TournamentLobbyTest(unittest.TestCase):
         self.assertEqual(v["mt"][1], "running", "".join(self.lines[-8:]))
         self.assertTrue(any("started by itself" in l for l in self.lines))
 
+    def test_watch_a_set(self):
+        """2.7: anyone of the build watches a set being played: the watcher learns the game's group and when it starts, the
+        set's players how many watch (and the same group); the watch ends with the set"""
+        a, b, c = self.fake("Rober"), self.fake("napky"), self.fake("Fredy")
+        g = TFake(self.lob, "Guest")                                # (no account: may watch too)
+        self.addCleanup(g.s.close)
+        g.join()
+        _, v = a.view(0, L.T_CREATE, b"W".ljust(32, b"\0") + bytes((1, 1, 1, 0, 3)))
+        tid = int(v["t"][0][0])
+        a.view(tid, L.T_SIGNUP)
+        b.view(tid, L.T_SIGNUP)
+        _, v = c.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertIn("not being played", v["err"][0])
+        a.view(tid, L.T_START)
+        _, v = a.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertIn("you play that set", v["err"][0])
+        _, v = c.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertNotIn("err", v)
+        self.assertEqual(v["wt"][:2], [str(tid), "0"])
+        self.assertEqual(v["wt"][3], "0")                           # (not started: both players are not ready)
+        self.assertEqual(v["wt"][6], "2")                           # (the first watcher: seat 2 of the fight's group)
+        self.assertIn(" ".join(v["wt"][7:]), ("Rober vs napky", "napky vs Rober"))
+        _, v = g.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertNotIn("err", v)
+        gid = v["wt"][2]
+        self.assertEqual(v["wt"][6], "3")
+        _, v = a.view(tid)
+        self.assertEqual(v["sp"], [gid, "2"])
+        _, v = g.view(tid, L.T_WATCH, struct.pack(">H", 0xFFFF))
+        self.assertNotIn("wt", v)
+        _, v = b.view(tid)
+        self.assertEqual(v["sp"], [gid, "1"])
+        for _ in range(40):                                         # (stage steps, then both ready)
+            acted = False
+            for f in (a, b):
+                _, v = f.view(tid, wait=0.05)
+                if v["phase"][0] in ("strike", "ban", "pick") and v["phase"][1] == "1":
+                    free = [s for s in v["pool"] if s not in v.get("struck", [])]
+                    f.view(tid, L.T_STAGE, struct.pack(">HB", 0, len(free[0])) + free[0].encode())
+                    acted = True
+                elif v["phase"][0] == "chars" and v["ready"][0] == "0":
+                    f.view(tid, L.T_READY, struct.pack(">QB", 0xc100000000000001, 0))
+                    acted = True
+            if not acted:
+                break
+        _, v = c.view(tid)
+        self.assertEqual((v["wt"][2], v["wt"][3], v["wt"][5]), (gid, "1", "0"))     # (go: the watcher's game goes to the fight)
+        _, v = a.view(tid)
+        self.assertEqual(v["sp"], [gid, "1"])                       # (the fighters wait for that watcher's HELLO)
+        a.view(tid, L.T_RESULT, struct.pack(">Hb", 0, 0))           # (the organizer gives the set: the watch is over)
+        _, v = c.view(tid)
+        self.assertNotIn("wt", v)
+        _, v = c.view(tid, L.T_WATCH, struct.pack(">H", 0))
+        self.assertIn("not being played", v["err"][0])
+
     def test_no_account_no_tournament(self):
         f = TFake(self.lob, "Guest")
         self.addCleanup(f.s.close)
