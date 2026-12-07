@@ -86,7 +86,8 @@ COUNTED_STATES = ("ok", "left")   # games that moved the ratings
 # and the Bronces stay in Bronce because only Bronces play them) two rules (a third, an idle penalty shown in the table,
 # waits: the owner wants it easier to understand first):
 #  1. DECAY: a player of Platino or above that played no counted game against its level (an opponent less than UPSET_GAP
-#     below it, or above it: players.active) for DECAY_GRACE days loses DECAY_PER_DAY points a day, down to DECAY_FLOOR
+#     below it, or above it: players.active; since 2026-12-07 games against DECAY_RIVALS different such people within
+#     DECAY_GRACE days, one rival is not enough) for DECAY_GRACE days loses DECAY_PER_DAY points a day, down to DECAY_FLOOR
 #     (the start of Oro I) at most; points really lost (decay(), run by the lobby every hour). Games against players far
 #     below do not keep it away (owner: else a player far up stays there playing only the low ranks).
 #  3. UPSET CAP: against one UPSET_GAP or more points below, a placed player wins UPSET_MAX_GAIN at most (rate()):
@@ -94,6 +95,7 @@ COUNTED_STATES = ("ok", "left")   # games that moved the ratings
 #     loss cap is gone, "se pierde lo que se tiene que perder"); the lower player's gain or loss is not capped.
 DAY = 24 * 3600.0
 DECAY_FROM, DECAY_GRACE, DECAY_PER_DAY = 14, 3, 25.0     # (14: Platino III; owner 2026-12-06: 25 a day from the moment 3 days are complete (was 15 from the 4th))
+DECAY_RIVALS = 3      # (owner 2026-12-07: "tiene que jugar con 4 personas diferentes", then "que sean 3 personas de su nivel") different people at its level in DECAY_GRACE days
 DECAY_FLOOR = RANK_BASE + (DECAY_FROM - 1 - T_FIRST) * RANK_STEP     # 1600: Oro I's line
 UPSET_GAP, UPSET_MAX_GAIN = 300.0, 5.0
 
@@ -567,8 +569,18 @@ class Ladder:
         self.db.commit()
         return None
 
+    def level_rivals(self, x, now=None):
+        """(2026-12-07, rule 1) how many different people x played counted games against at its level (not UPSET_GAP or
+        more below it, by the ratings before each game) in the last DECAY_GRACE days"""
+        now = self.now() if now is None else now
+        rows = self.db.execute("SELECT DISTINCT CASE WHEN p1 = ? THEN p2 ELSE p1 END FROM games WHERE state IN ('ok', 'left') AND at > ?"
+                               " AND ((p1 = ? AND (r1 IS NULL OR r2 IS NULL OR r2 > r1 - ?)) OR (p2 = ? AND (r1 IS NULL OR r2 IS NULL OR r1 > r2 - ?)))",
+                               (x, now - DECAY_GRACE * DAY, x, UPSET_GAP, x, UPSET_GAP)).fetchall()
+        return len([r for r in rows if r[0] is not None])
+
     def decay(self):
-        """(2026-12-03, rule 1) a placed player of Platino or above (stored rank) with no game against its level (`active`,
+        """(2026-12-03, rule 1) a placed player of Platino or above (stored rank) not active (`active`: the last time it had
+        DECAY_RIVALS different people at its level in DECAY_GRACE days,
         else `played` for a database from before the column) for DECAY_GRACE days loses
         DECAY_PER_DAY points then, and again each further day, down to DECAY_FLOOR at most; its rank follows. Idempotent (the days
         already applied are kept in `decayed`); the lobby runs it every hour. Returns [(name, points lost, rank before,
@@ -877,10 +889,11 @@ class Ladder:
                 else WHY_PLACEMENT_OPP if w < 1.0 else WHY_COUNTED
             self.db.execute("UPDATE players SET rating = ?, rd = ?, vol = ?, played = ?, wins = wins + ?, losses = losses + ? WHERE id = ?",
                             (r0 + d, rd0 + w * (nrd - rd0), v0 + w * (nv - v0), now, int(s == 1.0), int(s == 0.0), x))
-            if not far_below:                            # (rule 1) a game against its level keeps the decay away
-                self.db.execute("UPDATE players SET active = ?, decayed = 0 WHERE id = ?", (now, x))
         self.db.execute("UPDATE games SET r1 = ?, r2 = ?, d1 = ?, d2 = ?, w1 = ?, w2 = ?, why1 = ?, why2 = ? WHERE id = ?",
                         (cur[a][0], cur[b][0], deltas[a], deltas[b], weights[a], weights[b], why[a], why[b], gid))
+        for x in (a, b):                                 # (rule 1) DECAY_RIVALS different people at its level keep the decay away
+            if self.level_rivals(x, now) >= DECAY_RIVALS:
+                self.db.execute("UPDATE players SET active = ?, decayed = 0 WHERE id = ?", (now, x))
         for x in (a, b):
             self.update_rank(x)
         return deltas, weights, why
