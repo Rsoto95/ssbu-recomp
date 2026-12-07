@@ -1102,8 +1102,16 @@ def replay_agent(rdir, url, stop):
                 except OSError:
                     before, q = '0', ''
                 import urllib.parse
-                code, body = replay_http('%s/api/replays?n=50&before=%d&q=%s' % (url, int(before) if before.strip().isdigit() else 0,
-                                                                                  urllib.parse.quote(q.strip()[:64])))
+                # (2026-12-07) "<before>\t<search>\t<filters>": the Replays screen's filters, key=value pairs joined by
+                # \x1f (vs fighter ofighter stage days result), passed on as the lobby's query (unknown keys dropped)
+                q, _, flt = q.partition('\t')
+                extra = ''
+                for kv in flt.split('\x1f'):
+                    k, _, v = kv.partition('=')
+                    if k in ('vs', 'fighter', 'ofighter', 'stage', 'days', 'result') and v.strip():
+                        extra += '&%s=%s' % (k, urllib.parse.quote(v.strip()[:64]))
+                code, body = replay_http('%s/api/replays?n=50&before=%d&q=%s%s' % (url, int(before) if before.strip().isdigit() else 0,
+                                                                                    urllib.parse.quote(q.strip()[:64]), extra))
                 if code == 200:
                     replay_put(os.path.join(rdir, 'list.tsv'), body)
                 else:

@@ -4556,7 +4556,10 @@ def start_status_server(lobby, bind, port, started):
                     before, n = int((qs.get("before") or ["0"])[0]), int((qs.get("n") or ["50"])[0])
                 except ValueError:
                     before, n = 0, 50
-                rows = rs.list(before, (qs.get("q") or [""])[0][:64], n)
+                def qv(k, m=64):             # (2026-12-07) the filters of the Replays screen (replays.py ReplayStore.list)
+                    return (qs.get(k) or [""])[0][:m]
+                rows = rs.list(before, qv("q"), n, vs=qv("vs"), fighter=qv("fighter", 24), ofighter=qv("ofighter", 24),
+                               stage=qv("stage", 24), days=qv("days", 6), result=qv("result", 8))
                 if (qs.get("fmt") or [""])[0] == "json":
                     return 200, json.dumps(rows).encode(), "application/json"
                 return 200, rs.tsv(rows, replay_chara_name, replay_stage_name).encode(), "text/tab-separated-values; charset=utf-8"

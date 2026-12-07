@@ -40,6 +40,39 @@ class ReplayError(Exception):
     pass
 
 
+def _hash40(s):
+    """the game's hash of a name: crc32 | length << 32"""
+    b = s.encode()
+    return (len(b) << 32) | zlib.crc32(b)
+
+
+def _chara_key(k):
+    """(2026-12-07) a fighter's internal name ("mario") -> the low 40 bits of its ui_chara id, None when none is given"""
+    if not k or not k.replace("_", "").isalnum():
+        return None
+    if k == "ptrainer":                      # (the select panel: the match has the trainer who starts with Squirtle, as the game)
+        k = "pzenigame"
+    return _hash40("ui_chara_" + k) & 0xffffffffff
+
+
+def _row_matches(r, qw, vw, fh, oh, sh, result):
+    """(2026-12-07) the filters of ReplayStore.list on one row: a side s (the player) for which all of them hold"""
+    if sh is not None and (r["stage"] & 0xffffffffff) != sh:
+        return False
+    names = [(r["name1"] or "").lower(), (r["name2"] or "").lower()]
+    charas = [r["chara1"] & 0xffffffffff, r["chara2"] & 0xffffffffff]
+    for s in (0, 1):
+        o = 1 - s
+        if any(w.lower() not in names[s] for w in qw) or any(w.lower() not in names[o] for w in vw):
+            continue
+        if (fh is not None and charas[s] != fh) or (oh is not None and charas[o] != oh):
+            continue
+        if (result == "won" and r["winner"] != s) or (result == "lost" and r["winner"] != o):
+            continue
+        return True
+    return False
+
+
 def _cstr(b):
     return b.split(b"\0", 1)[0].decode("utf-8", "replace")
 
@@ -160,20 +193,49 @@ class ReplayStore:
         p = os.path.join(self.dir, row["file"])
         return p if os.path.exists(p) else None
 
-    def list(self, before=0, q="", n=50):
-        """the newest replays (id < before when before > 0), names matching q (any of its words, either player)"""
+    def list(self, before=0, q="", n=50, vs="", fighter="", ofighter="", stage="", days=0, result=""):
+        """the newest replays (id < before when before > 0), names matching q (all of its words, either player).
+        (2026-12-07, owner: filters "por usuario, por personaje, por fecha y demas") the player is the side whose name
+        matches q (either side when q is empty); its rival the other side:
+          vs        words of the rival's name          fighter / ofighter  the player's / the rival's fighter ("mario")
+          stage     the stage ("battle_field")         days      fought in the last <days> days
+          result    "won" / "lost": the player's (with no player: a side that won / lost, i.e. any finished fight)"""
         n = max(1, min(int(n), 200))
         sql, args = "SELECT * FROM replays WHERE 1", []
         if before > 0:
             sql += " AND id < ?"
             args.append(int(before))
-        for w in q.split()[:4]:
+        qw, vw = [w[:31] for w in q.split()[:4]], [w[:31] for w in vs.split()[:4]]
+        for w in qw + vw:
             sql += " AND (name1 LIKE ? OR name2 LIKE ?)"
-            args += ["%" + w[:31] + "%"] * 2
-        sql += " ORDER BY id DESC LIMIT ?"
-        args.append(n)
+            args += ["%" + w + "%"] * 2
+        try:
+            days = float(days or 0)
+        except (TypeError, ValueError):
+            days = 0
+        if days > 0:
+            sql += " AND created >= ?"
+            args.append(time.time() - days * 86400)
+        fh, oh = _chara_key(fighter), _chara_key(ofighter)
+        sh = _hash40("ui_stage_" + stage) & 0xffffffffff if stage and stage.replace("_", "").isalnum() else None
+        result = result if result in ("won", "lost") else ""
+        picky = vw or fh is not None or oh is not None or sh is not None or result
+        sql += " ORDER BY id DESC" + ("" if picky else " LIMIT ?")
+        if not picky:
+            args.append(n)
+        out, seen = [], 0
         with self._db() as db:
-            return [dict(r) for r in db.execute(sql, args)]
+            for r in db.execute(sql, args):
+                seen += 1
+                if seen > 20000:                 # (the oldest end of a very picky search: not looked at)
+                    break
+                r = dict(r)
+                if picky and not _row_matches(r, qw, vw, fh, oh, sh, result):
+                    continue
+                out.append(r)
+                if len(out) >= n:
+                    break
+        return out
 
     def flag(self, rid):
         """(2026-12-06) a game played replay rid and it did not play as the fight did: True when it is in the store"""

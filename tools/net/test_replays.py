@@ -53,6 +53,33 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(R.ReplayError):
             R.parse(bytes(raw))
 
+    def test_filters(self):
+        """(2026-12-07) the Replays screen's filters: rival, either side's fighter, stage, days, result"""
+        s = R.ReplayStore(self.d)
+        ids = []
+        for i, (nm, ch, st, won, age) in enumerate([((b"Ana", b"Beto"), ("mario", "fox"), "battle_field", 0, 0),
+                                                    ((b"Beto", b"Ana"), ("fox", "mario"), "end", 0, 3),
+                                                    ((b"Ana", b"Carla"), ("pzenigame", "fox"), "battle_field", 1, 40)]):
+            rid, _ = s.add(gzip.compress(make(seed=0x1000 + i * 77, names=nm)), "x")
+            with sqlite3.connect(os.path.join(self.d, "replays.db")) as db:
+                db.execute("UPDATE replays SET chara1 = ?, chara2 = ?, stage = ?, winner = ?, created = ? WHERE id = ?",
+                           (R._signed(0xc1 << 56 | R._hash40("ui_chara_" + ch[0])), R._signed(0xc1 << 56 | R._hash40("ui_chara_" + ch[1])),
+                            R._signed(R._hash40("ui_stage_" + st)), won, time.time() - age * 86400, rid))
+            ids.append(rid)
+        a, b, c = ids
+        L = lambda **k: [r["id"] for r in s.list(**k)]
+        self.assertEqual(L(q="ana", fighter="mario"), [b, a])                 # Ana as Mario, on either side
+        self.assertEqual(L(q="ana", ofighter="fox"), [c, b, a])               # Ana against a Fox (Beto's Fox in b)
+        self.assertEqual(L(q="beto", ofighter="fox"), [])
+        self.assertEqual(L(fighter="ptrainer"), [c])                          # the trainer panel = Squirtle's trainer
+        self.assertEqual(L(stage="battle_field"), [c, a])
+        self.assertEqual(L(days=7), [b, a])
+        self.assertEqual(L(q="ana", result="won"), [a])                       # Ana won only the first
+        self.assertEqual(L(q="ana", result="lost"), [c, b])
+        self.assertEqual(L(q="ana", vs="beto"), [b, a])
+        self.assertEqual(L(q="beto", vs="carla"), [])
+        self.assertEqual(L(q="ana", fighter="mario", result="won", stage="battle_field", days=1), [a])
+
     def test_add_once_list_serve(self):
         s = R.ReplayStore(self.d)
         a, new = s.add(gzip.compress(make()), "1.2.3.4")
