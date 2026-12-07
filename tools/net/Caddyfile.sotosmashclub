@@ -16,8 +16,12 @@
 
 (pages) {
 	encode gzip
-	@home path /
-	redir @home /ladder
+	# (2026-12-07) the landing page and the guides (tools/net/site, deploy_site.sh): these paths only, the rest is the lobby's
+	@site path / /index.html /en /en/* /guia /guia/* /descargas/* /robots.txt /sitemap.xml /favicon.svg /og.png /site.css
+	handle @site {
+		root * /var/www/sotosmashclub
+		file_server
+	}
 	@authz path /api/stream_auth
 	respond @authz 404
 	handle_path /hls/* {
