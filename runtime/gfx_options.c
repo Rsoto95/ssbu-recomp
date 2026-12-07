@@ -578,7 +578,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "runahead")) g_gfx_runahead = !_stricmp(val, "on") || !_stricmp(val, "1");      /* track R1 round 5 (r1_state.c) */
         else if (!_stricmp(key, "latency")) g_gfx_latency = !_stricmp(val, "lowest") ? 2 : !_stricmp(val, "low") ? 1 : 0;      /* track L1 (display.c latency_mode) */
         else if (!_stricmp(key, "shader_prepare")) o->shader_prepare = !_stricmp(val, "background") ? 1 : !_stricmp(val, "off") ? 2 : 0;
-        else if (!_stricmp(key, "low_memory")) low_mem_key = !_stricmp(val, "on") || !strcmp(val, "1") ? 1 : !_stricmp(val, "off") || !strcmp(val, "0") ? 0 : -1;      /* auto -1 (2026-12-07) */
+        else if (!_stricmp(key, "low_memory")) low_mem_key = !_stricmp(val, "on") || !strcmp(val, "1");      /* off (default) | on (2026-12-07; F1 > Graphics, after two warnings) */
         else if (!_stricmp(key, "shader_load")) { o->shader_load_auto = !_stricmp(val, "auto"); o->shader_load = !_stricmp(val, "loading") ? 1 : !_stricmp(val, "background") ? 2 : 0; }
         else if (!_stricmp(key, "stats_overlay")) g_gfx_stats = !_stricmp(val, "on") || !strcmp(val, "1");      /* U1 (menu.cpp, F2) */
         else if (!_stricmp(key, "menu")) g_gfx_menu = !_stricmp(val, "on") || !strcmp(val, "1");      /* U1 (menu.cpp) */
@@ -621,11 +621,12 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
                    o->shader_load ? "loading" : "start", gb, commit_gb);
         }
     }
-    {   /* low-memory mode (2026-12-07, the owner: "make the game run on an 8 GB laptop"): auto = under 12 GB of RAM (an "8 GB" PC reports ~7.8) */
+    {   /* low-memory mode (2026-12-07, the owner: "make the game run on an 8 GB laptop"; then: "a toggle, OFF by default, and
+         * turning it on shows two warnings"): only graphics.ini low_memory = on (F1 > Graphics) or SSBU_LOW_MEM=1 turn it on */
         const char *t = getenv("SSBU_LOW_MEM");
-        o->low_mem = t && t[0] ? atoi(t) != 0 : low_mem_key >= 0 ? low_mem_key : (o->ram_gb > 0 && o->ram_gb < 12);
+        o->low_mem = t && t[0] ? atoi(t) != 0 : low_mem_key == 1;
         if (o->low_mem && o->shader_load_auto) o->shader_load = 1;
-        printf("graphics options: low-memory mode %s (%s; this PC has %d GB of RAM)%s\n", o->low_mem ? "ON" : "off", t && t[0] ? "SSBU_LOW_MEM" : low_mem_key >= 0 ? "graphics.ini low_memory" : "auto: on under 12 GB",
+        printf("graphics options: low-memory mode %s (%s; this PC has %d GB of RAM)%s\n", o->low_mem ? "ON" : "off", t && t[0] ? "SSBU_LOW_MEM" : "graphics.ini low_memory, F1 > Graphics; off by default",
                o->ram_gb, o->low_mem ? ": no pipeline made ahead, shaders kept in memory only as they are used (~3 GB less)" : "");
     }
     if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
