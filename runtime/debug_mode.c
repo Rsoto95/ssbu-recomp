@@ -600,6 +600,10 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
                        uint64_t net_hall_stage_music(uint64_t); uint64_t bgm = net_hall_stage_music(hs_);      /* (its music: the jump leaves none) */
                        if (bgm) { memcpy(me.stage + 16, &bgm, 8); printf("[rbnet] hall: the stage's music %016llx\n", (unsigned long long)bgm); fflush(stdout); } } }
         me.items = rd32(MELEE_INFO + 0x54); me.rule_kind = rd8(st + 5); me.stock = rd8(st + 0xa);
+        {   int net_hall_member(void);                  /* (2026-12-07, jotaro vs Chino: hall (ranked) matches with items: the host's own */
+            if (net_hall_member() && me.items) {        /* match block had items on (4, then 2) and the joiner takes the host's): a hall's match has none */
+                printf("[rbnet] hall: this game's match block had items on (%u): a hall's match has no items%c", me.items, 10); fflush(stdout);
+                me.items = 0; } }
         me.ctx_seed = rd32(GA(0x710530d380ULL)); safe_read(GA(0x71050c5ad0ULL), me.ctx_hist, sizeof me.ctx_hist); safe_read(MELEE_INFO + 0x420, me.ctx_stage, sizeof me.ctx_stage); safe_read(MELEE_INFO + 0x4d0, me.ctx_rules, sizeof me.ctx_rules);   /* (hs12) the stage set-up's inputs (rb_hs.h) */
         if (getenv("SSBU_RB_NET_WATCH")) { uint64_t off = strtoull(getenv("SSBU_RB_NET_WATCH"), NULL, 16); if (off <= 1) off = 0x98;      /* (hs12: =<hex offset in the match block>) */
             uint64_t w[1] = {MELEE_INFO + (off & ~7ull)}; printf("[rbnet] research: match block + 0x%llx at the handshake = %016llx\n", (unsigned long long)(off & ~7ull), (unsigned long long)rd64(w[0])); debug_watch(w, 1); }
