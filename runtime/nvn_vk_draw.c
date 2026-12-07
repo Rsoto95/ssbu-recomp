@@ -842,6 +842,10 @@ static VTex *vt_get2(Tex *t, int sync) {
                 CKPT_OP("clear of a new image (image, w, h, levels)", vt->img, vt->w, vt->h, vt->levels);
                 if (can_color) { VkClearColorValue z; memset(&z, 0, sizeof z); vkCmdClearColorImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
                 else { VkClearDepthStencilValue z = {0.0f, 0}; vkCmdClearDepthStencilImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
+                /* (2026-12-07) the clear must be FINISHED before the upload that usually follows in the same layout (vt_layout adds no
+                 * barrier then): validation SYNC-HAZARD-WRITE-AFTER-WRITE (clear, then vkCmdCopyBufferToImage). NVIDIA kept the order;
+                 * on AMD (Pepedan's Radeon iGPU, Falsewolf's RX 6600) the clear could land after the copy: black / broken textures */
+                image_barrier(vt->img, vt->aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             }
         }
     }
@@ -3348,6 +3352,7 @@ static void exec(const Cmd *m, int depth) {
         memcpy(&cv, blob + 48, 16);
         CKPT_OP("clear of a texture (image, level, layer)", vt->img, sr.baseMipLevel, sr.baseArrayLayer, 0);
         vkCmdClearColorImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &sr);
+        image_barrier(vt->img, vt->aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);      /* (2026-12-07) finished before a copy into it in the same layout (write after write, AMD) */
         t->gpu_written = 1; t->uploaded = 1;
         break;
     }
