@@ -93,7 +93,7 @@ COUNTED_STATES = ("ok", "left")   # games that moved the ratings
 #     beating them is no way to climb or to stay up. A loss to them costs what Glicko says (owner 2026-12-03: the 12-point
 #     loss cap is gone, "se pierde lo que se tiene que perder"); the lower player's gain or loss is not capped.
 DAY = 24 * 3600.0
-DECAY_FROM, DECAY_GRACE, DECAY_PER_DAY = 14, 3, 15.0     # (14: Platino III; owner 2026-12-03: 3 days of grace, 15 a day)
+DECAY_FROM, DECAY_GRACE, DECAY_PER_DAY = 14, 3, 25.0     # (14: Platino III; owner 2026-12-06: 25 a day from the moment 3 days are complete (was 15 from the 4th))
 DECAY_FLOOR = RANK_BASE + (DECAY_FROM - 1 - T_FIRST) * RANK_STEP     # 1600: Oro I's line
 UPSET_GAP, UPSET_MAX_GAIN = 300.0, 5.0
 
@@ -569,8 +569,8 @@ class Ladder:
 
     def decay(self):
         """(2026-12-03, rule 1) a placed player of Platino or above (stored rank) with no game against its level (`active`,
-        else `played` for a database from before the column) for more than DECAY_GRACE days loses
-        DECAY_PER_DAY points for each further day, down to DECAY_FLOOR at most; its rank follows. Idempotent (the days
+        else `played` for a database from before the column) for DECAY_GRACE days loses
+        DECAY_PER_DAY points then, and again each further day, down to DECAY_FLOOR at most; its rank follows. Idempotent (the days
         already applied are kept in `decayed`); the lobby runs it every hour. Returns [(name, points lost, rank before,
         rank after)]."""
         now, out = self.now(), []
@@ -578,7 +578,7 @@ class Ladder:
                 "SELECT id, name, rating, rank, COALESCE(active, played), decayed FROM players WHERE banned = 0 AND rank >= ? AND rank <= ?"
                 " AND COALESCE(active, played) IS NOT NULL",
                 (DECAY_FROM, T_GRAN_MAESTRO)).fetchall():
-            due = int((now - played) // DAY) - DECAY_GRACE
+            due = int((now - played) // DAY) - DECAY_GRACE + 1         # (2026-12-06, owner: charged as the 3 days are complete)
             if due <= done:
                 continue
             lost = min((due - done) * DECAY_PER_DAY, max(0.0, rating - DECAY_FLOOR))
