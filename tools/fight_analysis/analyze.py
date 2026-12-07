@@ -75,7 +75,8 @@ for i in range(1, T):
 # the last stock: the fight (and the replay) ends as it is taken, before the loser's DEAD state: flying out at the end
 for s in (0, 1):
     e = frames[-1][s]
-    if nm(e['st']).startswith('DAMAGE_FLY') and (abs(e['x']) > 180 or e['y'] > 150 or e['y'] < -100):
+    out = lambda f: abs(f['x']) > 215 or f['y'] > 165 or f['y'] < -125      # at a blast zone (deaths seen at |x| 237-240, y 169-185, y -142)
+    if e['st'] not in DEAD and e['dmg'] > 0 and any(out(frames[j][s]) for j in range(max(0, T - 20), T)):
         deaths[s].append(dict(t=T - 1, dmg=e['dmg'], x=e['x'], y=e['y'], st=nm(e['st']) + ' (game set)', mot=mn(e['mot'])))
 
 # ---------------------------------------------------------------- conversions (openings and what came of them)
