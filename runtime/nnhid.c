@@ -939,7 +939,7 @@ uint64_t nnhid_menu_buttons(void) {
     for (int id = 0; id < 8; id++) {
         if (sdl_on()) {
             NnPadState ps;
-            if (nnpad_get(id, &ps)) { b |= ps.buttons; if (abs(ps.lx) > abs(lx)) lx = ps.lx; if (abs(ps.ly) > abs(ly)) ly = ps.ly; }
+            if (nnpad_get_menu(id, &ps)) { b |= ps.buttons; if (abs(ps.lx) > abs(lx)) lx = ps.lx; if (abs(ps.ly) > abs(ly)) ly = ps.ly; }      /* (2026-12-07) never waits (nnpad_sdl.c) */
             continue;
         }
         int slot = g_source[id];
@@ -959,7 +959,7 @@ uint64_t nnhid_menu_buttons(void) {
         if (abs(g->ly) > abs(ly)) ly = g->ly;
         { XState ex; if (x_get_state_ex && !g_x_synth && x_get_state_ex((DWORD)slot, &ex) == 0 && (ex.pad.buttons & 0x0400)) b |= 1ull << 16; }      /* U1: Guide */
     }
-    if (sdl_on()) { unsigned nnpad_menu_keys(void); unsigned k = nnpad_menu_keys(); b |= (uint64_t)(k & 1) << 16 | (uint64_t)(k >> 1 & 1) << 17; }
+    if (sdl_on()) { unsigned nnpad_menu_keys_nowait(void); unsigned k = nnpad_menu_keys_nowait(); b |= (uint64_t)(k & 1) << 16 | (uint64_t)(k >> 1 & 1) << 17; }
     if (lx < -STICK_MAX / 2) b |= 1ull << BTN_LEFT;
     if (lx > STICK_MAX / 2) b |= 1ull << BTN_RIGHT;
     if (ly > STICK_MAX / 2) b |= 1ull << BTN_UP;
@@ -1162,9 +1162,12 @@ static int vib_targets(uint32_t id, int out[8]) {
     int rbn_started(void), rbn_local_player(void), rbn_spectating(void);
     int mine = rbn_started() ? (rbn_spectating() ? -1 : rbn_local_player()) : 0;
     if ((int)id != mine) return 0;
-    int n = 0;
-    for (int p = 0; p < 8; p++) if (nnpad_present(p)) out[n++] = p;
-    return n;
+    /* (2026-12-07, Chino: a Pro Controller and four GameCube ports, every rumble sent five times, and the pads' reads waited
+     * for it: online fights stuttered) only the pad that played last (nnpad_sdl.c nnpad_active_player), else the first one */
+    int a = nnpad_active_player();
+    if (a >= 0 && nnpad_present(a)) { out[0] = a; return 1; }
+    for (int p = 0; p < 8; p++) if (nnpad_present(p)) { out[0] = p; return 1; }
+    return 0;
 }
 static int vib_gc_mounted(uint32_t id) {                    /* a GameCube controller of the adapter feels npad id's rumble */
     int t[8], n = vib_targets(id, t);

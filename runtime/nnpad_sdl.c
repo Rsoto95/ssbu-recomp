@@ -46,6 +46,9 @@ typedef struct {
     int slot, wireless, dropped, nbtn, naxes, nhats, gtype, has_accel, has_gyro, virt, gca;      /* gca: a port of the GameCube adapter (nnpad_gca.c) */
     char guid[40], name[80];
     Uint16 rl, rh; ULONGLONG rsent;
+    /* (2026-12-07) the rumble to send (rumble_thread: SDL is called there, never under the pad lock), and when the game's
+     * read last saw a button of this pad down (nnpad_active_player: online, the rumble goes to that pad only) */
+    Uint16 rw_l, rw_h; int rpend; ULONGLONG last_input;
     /* (2026-11-28) presses between two of the game's reads (latch_sample / nnpad_get_game): the buttons at the last sample,
      * the ones that went down / up since the game's last read, what that read gave, and for the other reads of the same
      * frame what the latch added / took away */
@@ -476,9 +479,18 @@ static void reassign_all(void) {                  /* [players] changed in the fi
     }
 }
 static void latch_all(void);
+static long long g_upd_slow, g_upd_worst_us;     /* (2026-12-07) SDL_UpdateJoysticks calls of 10 ms or more (logged: the first 10) */
 static void poll_devices(void) {                  /* lock held */
     int n = 0;
-    SDL_UpdateJoysticks();
+    {   LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
+        SDL_UpdateJoysticks();
+        QueryPerformanceCounter(&b);
+        long long us = g_qpf.QuadPart ? (b.QuadPart - a.QuadPart) * 1000000 / g_qpf.QuadPart : 0;
+        if (us >= 10000) {
+            if (us > g_upd_worst_us) g_upd_worst_us = us;
+            if (++g_upd_slow <= 10) say("nn::pad: reading the controllers took %.1f ms (SDL_UpdateJoysticks; slow reads so far %lld, the slowest %.1f ms)\n", us / 1000.0, g_upd_slow, g_upd_worst_us / 1000.0);
+        }
+    }
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     SDL_JoystickID *ids = SDL_GetJoysticks(&n);
     for (int i = 0; i < MAXDEV; i++) {
@@ -860,14 +872,102 @@ int nnpad_get_game(int player, NnPadState *out) {
     nnpad_poll(0);
     lock();
     Dev *d = dev_of(player);
-    if (d && !d->dropped) { dev_state(d, out); if (d->gca) gca_sample(d->id); if (latch_on()) latch_read(d, &out->buttons); r = 1; }
+    if (d && !d->dropped) {
+        dev_state(d, out); if (d->gca) gca_sample(d->id); if (latch_on()) latch_read(d, &out->buttons); r = 1;
+        if (out->buttons) d->last_input = GetTickCount64();
+    }
     unlock();
     return r;
+}
+/* (2026-12-07, Chino: online fights "muy mal" since the rumble reached every pad of the PC, runtime-d55e3c8) the menu's
+ * read of the pads, on the render thread, once per presented frame: it never waits. The pad lock is held while SDL reads
+ * the controllers (poll_devices) and that read waited for the rumble sent to them: 106-272 frames per fight of 35-63 ms
+ * in the menu's "buttons" step, the game a frame behind 41 % of the time, the other player stalled for it. When the lock
+ * is busy the menu gets this pad as the last read saw it (a press shows a frame later; the game's own reads do not
+ * come here). No hot-plug poll here either: the latch thread polls every millisecond. */
+static NnPadState g_menu_last[8]; static int g_menu_have[8];
+int nnpad_get_menu(int player, NnPadState *out) {
+    int r = 0;
+    if (!g_sdl_ok || player < 0 || player > 7) return 0;
+    if (g_cs_ready != 1 || !TryEnterCriticalSection(&g_cs)) { if (g_menu_have[player]) { *out = g_menu_last[player]; return 1; } return 0; }
+    Dev *d = dev_of(player);
+    if (d && !d->dropped) { dev_state(d, out); if (d->gca) gca_sample(d->id); r = 1; g_menu_last[player] = *out; }
+    g_menu_have[player] = r;
+    unlock();
+    return r;
+}
+unsigned nnpad_menu_keys_nowait(void) {               /* nnpad_menu_keys for the render thread: 0 when the lock is busy (a Home press is seen a frame later) */
+    unsigned r = 0;
+    if (!g_sdl_ok || g_cs_ready != 1 || !TryEnterCriticalSection(&g_cs)) return 0;
+    for (int i = 0; i < MAXDEV; i++) {
+        const Dev *d = &g_dev[i];
+        if (!d->used || d->ignored || !d->gp) continue;
+        if (SDL_GetGamepadButton(d->gp, SDL_GAMEPAD_BUTTON_GUIDE)) r |= 1;
+        if (SDL_GetGamepadButton(d->gp, SDL_GAMEPAD_BUTTON_MISC1)) r |= 2;
+    }
+    unlock();
+    return r;
+}
+/* (2026-12-07) online the rumble of this PC's fighter goes to the pad that played last (a button down at one of the game's
+ * reads in the last 10 minutes), not to every pad of the PC: Chino had a Pro Controller and four GameCube ports, each
+ * rumble went out five times. -1: no pad of this PC pressed anything yet. */
+int nnpad_active_player(void) {
+    int best = -1; ULONGLONG t = 0, now = GetTickCount64();
+    if (!g_sdl_ok) return -1;
+    lock();
+    for (int i = 0; i < MAXDEV; i++) {
+        const Dev *d = &g_dev[i];
+        if (d->used && !d->ignored && !d->dropped && d->slot >= 0 && d->last_input && now - d->last_input < 600000 && d->last_input > t) { t = d->last_input; best = d->slot; }
+    }
+    unlock();
+    return best;
+}
+
+/* (2026-12-07) the rumble is sent by this thread: nnpad_rumble only notes it. SDL is called here without the pad lock, so
+ * no read of the pads (the game's, the menu's, the latch thread's) waits for a controller to take its rumble; a call of
+ * 5 ms or more is counted and the first 10 logged. */
+static HANDLE g_rb_ev;
+static long long g_rb_sent, g_rb_slow; static double g_rb_worst;
+static DWORD WINAPI rumble_thread(LPVOID arg) {
+    (void)arg;
+    for (;;) {
+        WaitForSingleObject(g_rb_ev, INFINITE);
+        for (;;) {
+            SDL_JoystickID id = 0; int gp = 0, any = 0; Uint16 l = 0, h = 0; char name[80] = "";
+            lock();
+            for (int i = 0; i < MAXDEV && !any; i++) {
+                Dev *d = &g_dev[i];
+                if (d->used && d->rpend) { d->rpend = 0; id = d->id; gp = d->gp != NULL; l = d->rw_l; h = d->rw_h; any = 1; memcpy(name, d->name, sizeof name); }
+            }
+            unlock();
+            if (!any) break;
+            LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
+            if (gp) { SDL_Gamepad *g = SDL_GetGamepadFromID(id); if (g) SDL_RumbleGamepad(g, l, h, l || h ? 30000 : 0); }
+            else { SDL_Joystick *j = SDL_GetJoystickFromID(id); if (j) SDL_RumbleJoystick(j, l, h, l || h ? 30000 : 0); }
+            QueryPerformanceCounter(&b);
+            double ms = g_qpf.QuadPart ? (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)g_qpf.QuadPart : 0;
+            g_rb_sent++;
+            if (ms >= 5.0) {
+                if (ms > g_rb_worst) g_rb_worst = ms;
+                if (++g_rb_slow <= 10) { say("nn::pad: rumble to \"%s\" took %.1f ms to send (slow sends %lld of %lld, the slowest %.1f ms; no read of the pads waits for it)\n", name, ms, g_rb_slow, g_rb_sent, g_rb_worst); fflush(stdout); }
+            }
+        }
+    }
+}
+static void rumble_note(Dev *d, Uint16 rl, Uint16 rh) {     /* lock held */
+    if (!g_rb_ev) {
+        g_rb_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+        HANDLE t = g_rb_ev ? CreateThread(NULL, 0, rumble_thread, NULL, 0, NULL) : NULL;
+        if (t) CloseHandle(t); else if (g_rb_ev) { CloseHandle(g_rb_ev); g_rb_ev = NULL; }
+    }
+    if (!g_rb_ev) { if (d->gp) SDL_RumbleGamepad(d->gp, rl, rh, rl || rh ? 30000 : 0); else if (d->js) SDL_RumbleJoystick(d->js, rl, rh, rl || rh ? 30000 : 0); return; }
+    d->rw_l = rl; d->rw_h = rh; d->rpend = 1;
+    SetEvent(g_rb_ev);
 }
 void nnpad_disconnect(int player) {
     Dev *d;
     lock();
-    if ((d = dev_of(player)) != NULL) { d->dropped = 1; if (d->gp) SDL_RumbleGamepad(d->gp, 0, 0, 0); d->rl = d->rh = 0; }
+    if ((d = dev_of(player)) != NULL) { d->dropped = 1; if (d->gp) rumble_note(d, 0, 0); d->rl = d->rh = 0; }
     unlock();
 }
 void nnpad_swap(int a, int b) {
@@ -891,7 +991,7 @@ void nnpad_rumble(int player, float low, float high) {
         ULONGLONG now = GetTickCount64();
         if (rl != d->rl || rh != d->rh || ((rl || rh) && now - d->rsent > 20000)) {
             d->rl = rl; d->rh = rh; d->rsent = now;
-            if (d->gp) SDL_RumbleGamepad(d->gp, rl, rh, rl || rh ? 30000 : 0); else SDL_RumbleJoystick(d->js, rl, rh, rl || rh ? 30000 : 0);
+            rumble_note(d, rl, rh);                     /* (2026-12-07) sent by rumble_thread, not here under the lock */
         }
     }
     unlock();
