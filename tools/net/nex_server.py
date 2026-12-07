@@ -1687,6 +1687,54 @@ def nat_listener(here, socks, log):
                 hexdump(data[:4]), src[0], src[1], hexdump(out)))
 
 
+def tls_handoff(s, addr, to, bind):
+    """(2026-12-07, owner: sotosmashclub.com without :8443 timed out) a browser opening https://<domain>/ comes to port
+    443, the game's own server here (plain WebSocket): a connection whose first byte is a TLS handshake record (0x16) is
+    spliced to Caddy, which gets the browser's address in a PROXY v1 line. True = handed over (done here)."""
+    try:
+        s.settimeout(10)
+        first = s.recv(1, socket.MSG_PEEK)
+    except OSError:
+        return False
+    finally:
+        try:
+            s.settimeout(None)
+        except OSError:
+            pass
+    if first != b"\x16":
+        return False
+    try:
+        up = socket.create_connection(to, timeout=5)
+        up.settimeout(None)
+        here = s.getsockname()
+        up.sendall(("PROXY TCP4 %s %s %d %d\r\n" % (addr[0], here[0], addr[1], here[1])).encode())
+    except OSError:
+        s.close()
+        return True
+    def pump(src, dst):
+        try:
+            while True:
+                b = src.recv(65536)
+                if not b:
+                    break
+                dst.sendall(b)
+        except OSError:
+            pass
+        finally:
+            for x in (src, dst):
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+    t = threading.Thread(target=pump, args=(up, s), daemon=True)
+    t.start()
+    pump(s, up)
+    t.join(60)
+    s.close()
+    up.close()
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--bind", default="127.0.0.1")
@@ -1702,6 +1750,9 @@ def main():
     ap.add_argument("--lobby-notify", default="127.0.0.1:39500", help="the lobby (ssbu_lobby.py) told when a player leaves an arena "
                     "(its score starts again); empty: nobody told")
     ap.add_argument("--log-dir", default="", help="keep the game logs players send (POST /ssbu-logs, scripts/run.py) here")
+    ap.add_argument("--tls-to", default="", help="host:port: a connection that starts with a TLS handshake (a browser opening "
+                    "https://<domain>/ on this port) is handed there with a PROXY protocol v1 line (Caddy, the web pages); the "
+                    "game's own connections are plain WebSocket and stay here. Empty: off")
     ap.add_argument("--fake-ip", default="", help="the address games on this PC are told they have (two copies on one PC; "
                     "the same as their SSBU_ONLINE_MENU_FAKEIP, default there 10.200.0.1)")
     a = ap.parse_args()
@@ -1742,8 +1793,15 @@ def main():
     for host in NAT_HOSTS:
         for port in (33334, 33335):
             threading.Thread(target=sinkhole, args=(host, port, log), daemon=True).start()
+    tls_to = None
+    if a.tls_to:
+        h, _, pt = a.tls_to.rpartition(":")
+        tls_to = (h or "127.0.0.1", int(pt))
+        log("TLS connections (browsers) go to %s:%d" % tls_to)
     def serve(s, addr):
         try:
+            if tls_to and tls_handoff(s, addr, tls_to, a.bind):
+                return
             Client(s, addr, log).run()
         finally:
             CONNS.give(addr[0])
