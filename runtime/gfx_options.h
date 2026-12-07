@@ -19,9 +19,11 @@ typedef struct {
     int shader_load_auto;   /* 2026-11-02 (appended): 1 = the file says shader_load = auto (the default): shader_load above is what auto chose for
                              * this PC's memory (1 loading with 16 GB of RAM or less, else 0 start); the F1 menu shows "auto" */
     int ram_gb;             /* (appended) this PC's RAM, GB rounded (GlobalMemoryStatusEx), what auto went by */
-    int low_mem;            /* 2026-12-07 (appended): 1 = low-memory mode (graphics.ini low_memory = on, F1 > Graphics after two warnings; OFF by default; env SSBU_LOW_MEM=0/1 wins):
+    int low_mem;            /* 2026-12-07 (appended): 1 = low-memory mode (graphics.ini low_memory = auto: on under 12 GB of RAM, else off | on | off;
+                             * F1 > Graphics, two warnings to turn it on on a PC of 12 GB or more; env SSBU_LOW_MEM=0/1 wins):
                              * no pipeline made ahead from pipes.bin, a container met is not made whole into memory, a stage library only when a
                              * pipeline needs it (nvn_vk_m4.c). Measured on the owner's PC: a rollback fight ~4.7 GB in RAM instead of ~8 GB */
+    int low_mem_auto;       /* (appended) what auto chooses on this PC: 1 under 12 GB of RAM */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 /* U1 (settings menu, menu.cpp): the keys of graphics.ini that are not in GfxOptions, and the writer */

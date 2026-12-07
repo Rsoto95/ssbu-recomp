@@ -1005,11 +1005,13 @@ static void sec_graphics(void) {
         static int ask;                             /* 1 first warning open, 2 second */
         bool lm = S.lowmem != 0;
         if (ImGui::Checkbox("Low memory mode (8 GB PCs)", &lm)) {
-            if (lm) ask = 1;                        /* on: only after both warnings */
+            if (lm && gfx_options()->low_mem_auto) { S.lowmem = 1; ini("low_memory", "auto"); printf("menu: low memory mode turned on (auto: under 12 GB of RAM)\n"); fflush(stdout); }
+            else if (lm) ask = 1;                   /* 12 GB or more: on only after both warnings */
             else { S.lowmem = 0; ini("low_memory", "off"); printf("menu: low memory mode turned off\n"); fflush(stdout); }
         }
         tag(1, S.lowmem != S0.lowmem);
-        help("Off = normal (recommended). On = for PCs with 8 GB of RAM only: about 3 GB less memory, but small hitches the first time an effect shows up.");
+        if (gfx_options()->low_mem_auto) help("This PC has under 12 GB of RAM, so it is on by itself (recommended): about 3 GB less memory, small hitches the first time an effect shows up.");
+        else help("Off = normal (recommended with 12 GB of RAM or more). On = for PCs with 8 GB of RAM: about 3 GB less memory, but small hitches the first time an effect shows up.");
         if (ask == 1 && !ImGui::IsPopupOpen("LOW MEMORY MODE (1/2)##lm")) ImGui::OpenPopup("LOW MEMORY MODE (1/2)##lm");
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::BeginPopupModal("LOW MEMORY MODE (1/2)##lm", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
