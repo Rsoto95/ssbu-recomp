@@ -539,10 +539,12 @@ def runtime_only_update(work):
             os.replace(dst + '.part', dst)
         man = setup.read_manifest(dst)
         why = setup.runtime_mismatch(man) if man else 'not a runtime package'
-        if why and man and 'game-data interface' not in why and not os.path.exists(os.path.join(REPO, '.git')):
+        if why and man and 'game-data interface' not in why:
             # (2026-11-03) a player's copy with some files unlike the release's (kept edits, an old leftover): the program
             # is installed anyway; what it must fit is the game built here, checked below (game_data.h). Friends stayed on
             # the old program for good while their code was the newest.
+            # (2026-12-07, owner: "it says my version is old, it happens often") a git checkout too: main often has runtime
+            # commits not released yet, the release was refused for them and the game blocked Online as an OLD program.
             print('Note: %s. The game program is installed anyway (it only has to fit the game built here).' % why)
             why = None
         if why:
