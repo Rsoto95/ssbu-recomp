@@ -4372,7 +4372,7 @@ static void prewarm_start(void) {
         printf("nvn_vk: pipeline cache %s: %llu KB read\n", g_pcache_path, (unsigned long long)(ci.initialDataSize >> 10));
         free(data);
     }
-    if (getenv("SSBU_VK_PREWARM") && !atoi(getenv("SSBU_VK_PREWARM"))) { printf("nvn_vk: SSBU_VK_PREWARM=0: no pipeline is made ahead\n"); return; }
+    if (getenv("SSBU_VK_PREWARM") ? !atoi(getenv("SSBU_VK_PREWARM")) : gfx_options()->low_mem) { printf("nvn_vk: SSBU_VK_PREWARM=0: no pipeline is made ahead\n"); return; }
     FILE *fp = fopen("../cache/vk/pipes.bin", "rb");
     if (!fp) { printf("nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC, every pipeline is made at the draw that first needs it\n"); return; }
     fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
