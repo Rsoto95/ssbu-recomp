@@ -750,6 +750,9 @@ static void fight_shot_poll(int ticks) {
 }
 /* kind: 0 = a style the controller is not reported in (zeroed), 1 = NpadFullKeyState (Pro Controller, 0x28 bytes), 2 = NpadGcState (0x30 bytes:
  * the same first 0x24 bytes, then analog trigger L at +0x24 and R at +0x28, 0..0x7fff; the layout follows libnx / suyu, NOT VERIFIED on a console). */
+static volatile unsigned long long g_last_press_ms;
+/* (2026-12-06) milliseconds since a button or stick of any player was last seen by the game (from the start: since then) */
+unsigned long long nnhid_idle_ms(void) { static unsigned long long t0; unsigned long long now = GetTickCount64(); if (!t0) t0 = now; return now - (g_last_press_ms ? g_last_press_ms : t0); }
 static void fill_pad(uint64_t out, uint32_t id, int kind) {
     size_t size = kind == 2 ? 0x30 : 0x28;
     { void r1_wrote(uint64_t, uint64_t); r1_wrote(out, size); }   /* R1: marked (nothing without SSBU_R1_MARK) */
@@ -844,6 +847,7 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     if (ry > STICK_MAX / 2) buttons |= 1ull << (BTN_SL_UP + 4);
     if (rx > STICK_MAX / 2) buttons |= 1ull << (BTN_SL_RIGHT + 4);
     if (ry < -STICK_MAX / 2) buttons |= 1ull << (BTN_SL_DOWN + 4);
+    if (buttons) g_last_press_ms = GetTickCount64();          /* (2026-12-06) match_start.c: the main menu's idle wait for the title */
     wr64(out + 8, buttons);
     if (g_test_vk && (int)id == g_keyboard_player) { InterlockedIncrement(&g_test_polls); InterlockedOr64(&g_test_seen, (LONG64)buttons); }      /* U1 test only */
     if (id == 0) { void display_l1_poll(uint64_t buttons, long long fight_ticks, long long poll); int r1_ra_phase(void); if (r1_ra_phase() != 1) display_l1_poll(buttons, l1_ticks, (long long)g_seq_polls); }      /* (R1 run-ahead: the speculative pass's poll is not a poll of the real timeline) */      /* L1 (input latency): the time of player 1's poll, the press it saw */
