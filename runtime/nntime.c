@@ -41,7 +41,32 @@ static void read_calendar(uint64_t in, struct tm *t) {
 
 void host_clock_caller(const char *what, uint64_t lr);       /* nnsdk.c: SSBU_TICK_CALLERS */
 int host_fixed_clock(uint64_t lr);                            /* nnsdk.c: SSBU_FIXED_SEED */
-static void time_GetCurrentTime(Ctx *c) { host_clock_caller("GetCurrentTime", c->x[30]); wr64(A0, host_fixed_clock(c->x[30]) ? 1700000000ULL : (uint64_t)now_posix()); RET(0); }
+/* (2026-12-06) The match clock. Smashville (animal_village) builds itself from the console's clock: the hour of the day
+ * (light, the villagers), the day of the week. Two PCs in different time zones (AndGo and BEBOP, about 2 h apart) built
+ * two different Smashvilles: the fighters stayed the same but the stage's generators did not, every frame a DESYNC from
+ * frame 1 (or 448), and the ladder counted neither game. From the moment both games agree a match seed (a rollback
+ * match, a spectator, a replay: os_threads.c host_fixed_random_reseed) until the fight is over (rollback_controller.c
+ * rbg_fight_off), the clock is the same on every PC: a time made from the seed (a weekday, 8:00..19:59), standing
+ * still, in UTC; the clock snapshot's steady clock and location too. SSBU_MATCH_CLOCK=0: the PC's own clock, as before. */
+static volatile int64_t g_match_clock;                       /* 0: off */
+void host_match_clock_on(uint64_t seed) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_MATCH_CLOCK"); on = !(e && e[0] == '0'); }
+    if (!on) return;
+    uint64_t h = seed * 0x9E3779B97F4A7C15ull; h ^= h >> 29;
+    int64_t t = 1767571200LL                                  /* Monday 2026-01-05 00:00 UTC */
+              + (int64_t)(h % 5) * 86400 + (int64_t)(8 + (h >> 8) % 12) * 3600 + (int64_t)((h >> 16) % 60) * 60;
+    g_match_clock = t;
+    printf("match clock: the game's clock reads posix %lld (weekday %d, %02d:%02d UTC) on both PCs until the fight is over\n",
+           (long long)t, (int)(h % 5) + 1, (int)(8 + (h >> 8) % 12), (int)((h >> 16) % 60));
+    fflush(stdout);
+}
+void host_match_clock_off(void) { g_match_clock = 0; }
+static void time_GetCurrentTime(Ctx *c) {
+    host_clock_caller("GetCurrentTime", c->x[30]);
+    int64_t mc = g_match_clock;
+    wr64(A0, mc ? (uint64_t)mc : host_fixed_clock(c->x[30]) ? 1700000000ULL : (uint64_t)now_posix()); RET(0);
+}
 /* ------------------------------------------------------------------------------------------------------------------
  * Time zone rule (close4, 2026-10-09).
  * On the console: [sdk 0x391820] ToCalendarTime(out, info, posix) = ITimeZoneService slot +0x60 (ToCalendarTimeWithMyRule),
@@ -489,7 +514,19 @@ static void calendar_out(Ctx *c, const TzRule *r) {
     }
     RET(0);
 }
-static void time_ToCalendarTime(Ctx *c) { calendar_out(c, my_rule()); }    /* (CalendarTime *out, CalendarAdditionalInfo *info, const PosixTime &t) */
+static const TzRule *utc_rule(void) {                                       /* the match clock's zone: UTC, no transitions */
+    static TzRule rule;
+    static volatile LONG ready;
+    if (InterlockedCompareExchange(&ready, 1, 0) == 0) {
+        memset(&rule, 0, sizeof rule);
+        rule.typecnt = 1; rule.charcnt = 4; memcpy(rule.chars, "UTC", 4); rule.defaulttype = 0;
+        ready = 2;
+    }
+    while (ready != 2) SwitchToThread();
+    return &rule;
+}
+static const TzRule *active_rule(void) { return g_match_clock ? utc_rule() : my_rule(); }
+static void time_ToCalendarTime(Ctx *c) { calendar_out(c, active_rule()); }    /* (CalendarTime *out, CalendarAdditionalInfo *info, const PosixTime &t) */
 static void time_ToCalendarTimeRule(Ctx *c) { calendar_out(c, (const TzRule *)(uintptr_t)A3); }   /* ... , const TimeZoneRule &) */
 static void time_LoadTimeZoneRule(Ctx *c) {                                 /* (TimeZoneRule *out, const LocationName &) */
     char name[0x25];
@@ -521,8 +558,8 @@ static void time_ToCalendarTimeInUtc(Ctx *c) {            /* returns CalendarTim
 static void time_ToPosixTimeFromUtc(Ctx *c) { struct tm t; read_calendar(A0, &t); t.tm_isdst = 0; RET((int64_t)_mkgmtime64(&t)); }
 static void time_ToPosixTime(Ctx *c) {                    /* (int *outCount, PosixTime *out, int count, const CalendarTime &) */
     int64_t v[2];                                         /* [sdk 0x391970]: at most min(count, 2) results; the module answers 0 for a time that does not exist */
-    const TzRule *r = my_rule();
-    int max = (int32_t)A2 < 2 ? (int32_t)A2 : 2;
+    const TzRule *r = active_rule();
+    int max =(int32_t)A2 < 2 ? (int32_t)A2 : 2;
     int n = tz_to_posix(r, (int16_t)rd16(A3), (int8_t)rd8(A3 + 2), (int8_t)rd8(A3 + 3), (int8_t)rd8(A3 + 4), (int8_t)rd8(A3 + 5), (int8_t)rd8(A3 + 6), v);
     if (n > max) n = max < 0 ? 0 : max;
     for (int i = 0; i < n; i++) wr64(A1 + (uint64_t)i * 8, (uint64_t)v[i]);
@@ -641,9 +678,10 @@ static int auto_correction(void) {
 static void time_ToCalendarTime(Ctx *c);
 static void time_Snapshot_create(Ctx *c) {                /* (ClockSnapshot *out) */
     uint64_t s = A0;
-    int64_t now = now_posix(), tp;
+    int64_t now = now_posix(), tp, mc = g_match_clock;
     uint8_t id[16];
     steady_now(&tp, id);
+    if (mc) { now = mc; tp = 86400; memset(id, 0x5a, sizeof id); }       /* the match clock: the same snapshot on every PC */
     memset((void *)(uintptr_t)s, 0, 0xd0);
     for (int k = 0; k < 2; k++) {                          /* user and network clock: both are the Windows clock */
         uint64_t ctx = s + (uint64_t)k * 0x20;
@@ -656,8 +694,9 @@ static void time_Snapshot_create(Ctx *c) {                /* (ClockSnapshot *out
     }
     wr64(s + 0x90, (uint64_t)tp);
     memcpy((void *)(uintptr_t)(s + 0x98), id, 16);
-    location_name((char *)(uintptr_t)(s + 0xa8));
-    wr8(s + 0xcc, (uint8_t)auto_correction());
+    if (mc) { memset((void *)(uintptr_t)(s + 0xa8), 0, 0x24); memcpy((void *)(uintptr_t)(s + 0xa8), "UTC", 3); }
+    else location_name((char *)(uintptr_t)(s + 0xa8));
+    wr8(s + 0xcc, mc ? 1 : (uint8_t)auto_correction());
     wr8(s + 0xcd, 1);                                      /* ClockSnapshotType of this call ([sdk 0x38fd24] w2 = 1) */
     c->x[0] = s;
 }
