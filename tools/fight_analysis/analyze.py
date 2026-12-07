@@ -29,7 +29,8 @@ base = ['attack_11', 'attack_12', 'attack_13', 'attack_100', 'attack_100_end', '
 for sp in ['special_n', 'special_s', 'special_hi', 'special_lw', 'special_air_n', 'special_air_s', 'special_air_hi', 'special_air_lw']:
     base.append(sp)
     for suf in ['start', 'end', 'hold', 'loop', 'attack', 'shoot', 'fall', 'landing', 'catch', 'throw', 'jump', 'hit', 'charge', 'max', 'f', 'b', '1', '2', '3', 'start_f',
-                'start_b', 'attack_f', 'attack_b', 'turn', 'run', 'dash', 'fire', 'jump_end', 'lariat', 'lariat_end', 'judge', 'shoot_end', 'grab', 'throw_f', 'throw_b', 'throw_hi', 'throw_lw', 'cancel']:
+                'start_b', 'attack_f', 'attack_b', 'turn', 'run', 'dash', 'fire', 'jump_end', 'lariat', 'lariat_end', 'judge', 'shoot_end', 'grab', 'throw_f', 'throw_b', 'throw_hi', 'throw_lw', 'cancel', 'wall', 'wall_jump', 'wall_end',
+                'wall_attack_f', 'wall_attack_b']:  # wall* = Corrin's Dragon Lunge pinned in the ground / wall, then the kick
         base.append(sp + '_' + suf)
 for n in base:
     MOT[h40(n)] = n
@@ -50,7 +51,10 @@ frames = [rows[P] for P in sorted(rows) if len(rows[P]) == 2]
 # The frame line does not always run the two fighters in the same order (it changes, e.g. after a respawn): each line
 # goes to the fighter it continues (position and damage closest to that fighter's previous frame)
 def gap(a, b):
-    return abs(a['x'] - b['x']) + abs(a['y'] - b['y']) + 10 * abs(a['dmg'] - b['dmg']) + (0 if a['mot'] == b['mot'] else 3)
+    # (2026-12-07, replay 347: two fighters close together, e.g. a grab or a respawn, were swapped by position alone)
+    # the animation is the strongest sign: the same animation one frame further on (0..2 frames, slow motion / hitlag)
+    same_anim = a['mot'] == b['mot'] and -0.01 <= b['mf'] - a['mf'] <= 2.01
+    return abs(a['x'] - b['x']) + abs(a['y'] - b['y']) + 10 * abs(a['dmg'] - b['dmg']) + (0 if same_anim else 3 if a['mot'] == b['mot'] else 25)
 swaps = 0
 for i in range(1, len(frames)):
     p, c = frames[i - 1], frames[i]
