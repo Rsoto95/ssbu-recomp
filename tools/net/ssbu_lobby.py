@@ -253,7 +253,7 @@ T_PLAY_FOR = 9 * 60.0            # 2.6: s a game is "playing" with no result fro
 # (2026-11-03) the ladder queue: a player waits for an opponent; two waiting players of the same build are paired (the
 # closest ratings first) into a ladder match, a one-set tournament (tournament.py kind "ladder") played exactly as a
 # tournament set (stage strikes, fighters, the match starting by itself); when the set is over both ratings change.
-LADDER_RULES = {"kind": "ladder", "bo": 3, "bo_top8": 3, "bo_finals": 3, "bans": 2, "stocks": 3, "checkin": False,
+LADDER_RULES = {"kind": "ladder", "bo": 3, "bo_top8": 3, "bo_finals": 3, "bans": 3, "stocks": 3, "checkin": False,
                 "noshow": 300, "turn_for": 60, "organizer_name": "Ladder"}
 LADDER_RESULT_FOR = 180.0     # s: the game shows the last ladder set's result (rating before / after) this long
 LADDER_DC_FRAMES = 2 * 60 * 60  # (2026-11-03) a ladder game cut by a disconnection after 2 min of fight (frames):
@@ -1633,7 +1633,7 @@ class TourneyMixin:
             if game is None:
                 raise tournament_mod.Error("open your game (connected to this server) first: the tournament is made for its version")
             rules = {"bo": int(a.get("bo", 3)), "bo_top8": int(a.get("bo_top8", 5)), "bo_finals": int(a.get("bo_finals", 5)),      # (2.6: the owner's rules by default)
-                     "bans": int(a.get("bans", 2)), "stocks": int(a.get("stocks", 3)), "checkin": bool(a.get("checkin", True)),
+                     "bans": int(a.get("bans", 3)), "stocks": int(a.get("stocks", 3)), "checkin": bool(a.get("checkin", True)),
                      "rated": bool(a.get("rated", True)), "noshow": max(0, int(a.get("noshow", 300))),
                      "noshow_first": max(0, int(a.get("noshow_first", 900))),
                      "turn_for": max(0, int(a.get("turn_for", 60))),
@@ -4095,7 +4095,7 @@ function createForm() {
   const bo = (n, v) => "<label>" + n + "<select id=" + v[0] + ">" + [1, 3, 5, 7].map(x => "<option" + (x === v[1] ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>";
   return "<details class=panel><summary><b>Crear un torneo</b></summary><p class=sub>Ten el juego abierto y conectado a este servidor: el torneo se crea para tu versión del juego.</p><div class=grid>" +
     "<label>Nombre<input id=f_name maxlength=40></label>" + bo("Sets (mejor de)", ["f_bo", 3]) + bo("Top 8 (mejor de)", ["f_b8", 5]) + bo("Finales (mejor de)", ["f_bf", 5]) +
-    "<label>Bans desde el game 2<select id=f_bans>" + [0, 1, 2, 3, 4].map(x => "<option" + (x === 2 ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>" +
+    "<label>Bans desde el game 2<select id=f_bans>" + [0, 1, 2, 3, 4].map(x => "<option" + (x === 3 ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>" +
     "<label>Stocks<select id=f_stocks>" + [1, 2, 3, 4, 5].map(x => "<option" + (x === 3 ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>" +
     "<label>Check-in<select id=f_ci><option value=1 selected>Sí</option><option value=0>No</option></select></label>" +
     "<label>Cuenta para el ladder<select id=f_rated><option value=1 selected>Sí</option><option value=0>No</option></select></label>" +
