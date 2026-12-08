@@ -1086,7 +1086,7 @@ void rbg_fight_off(void) {
     { void ladder_fight_off(void); if (g_rbg_in_match == 1) ladder_fight_off(); }   /* (lobby 1.5) an agreed rollback match: its result to the ladder (ladder_report.c) */
     { void rpl_rec_end(int agreed); rpl_rec_end(g_rbg_in_match == 1); }             /* (2026-12-05) its replay written (replay.c; a match left: dropped) */
     int was_replay; { int rpl_play_active(void); void rpl_play_over(void); was_replay = rpl_play_active() == 2; rpl_play_over(); }      /* (2026-12-05) a replay played: over (back to the Replays screen) */
-    if (g_rbg_in_match == 1) {                          /* (2026-11-05) a PC at its limit: the sound off from the next fight (never over a choice in F1) */
+    if (g_rbg_in_match == 1 && !rbn_spectating()) {    /* (2026-11-05) a PC at its limit: the sound off from the next fight (never over a choice in F1); (2026-12-08, owner: "my sound does not work") not from a watched match: a late view's x4 catch-up (hidden passes) counted as a PC at its limit and turned the sound off; a spectator's load never slows the fighters */
         int over = 0, n = 0;
         for (int k = 0; k < g_rbg_nw; k++) if (!g_rbg_wk[k]) { n++; if (g_rbg_work[k] > 1000.0f / 60.0f) over++; }
         static int off = -1; if (off < 0) { const char *e = getenv("SSBU_AUTO_SOUND_OFF"); off = e && e[0] == '0'; }
