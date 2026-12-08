@@ -31,7 +31,7 @@ static void ad_style(const char *s, ImU32 *top, ImU32 *bot, ImU32 *edge, ImU32 *
 }
 /* the time of a banner in Spanish, this PC's own time: "JUEVES 10 DE DICIEMBRE · 8:00 PM" (big) / "jue 10 dic, 8:00 PM"
  * (short), "HOY" / "MAÑANA" when it is; left: "FALTAN 2 D 3 H" ... "¡AHORA!" */
-static void ad_when(long long when, char *big, size_t nb, char *small, size_t ns, char *left, size_t nl) {
+static void ad_when(long long when, char *big, size_t nb, char *brief, size_t nbr, char *left, size_t nl) {
     static const char *const days[] = {"DOMINGO", "LUNES", "MARTES", "MIÉRCOLES", "JUEVES", "VIERNES", "SÁBADO"};
     static const char *const sdays[] = {"dom", "lun", "mar", "mié", "jue", "vie", "sáb"};
     static const char *const months[] = {"ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"};
@@ -55,8 +55,8 @@ static void ad_when(long long when, char *big, size_t nb, char *small, size_t ns
     if (today) snprintf(big, nb, "HOY \xC2\xB7 %s", hm);
     else if (tomorrow) snprintf(big, nb, "MAÑANA %s \xC2\xB7 %s", days[lt.tm_wday], hm);
     else snprintf(big, nb, "%s %d DE %s \xC2\xB7 %s", days[lt.tm_wday], lt.tm_mday, months[lt.tm_mon], hm);
-    snprintf(small, ns, "%s %s", today ? "hoy" : tomorrow ? "mañana" : sdays[lt.tm_wday], hm);
-    if (!today && !tomorrow) snprintf(small, ns, "%s %d %s, %s", sdays[lt.tm_wday], lt.tm_mday, smonths[lt.tm_mon], hm);
+    snprintf(brief, nbr, "%s %s", today ? "hoy" : tomorrow ? "mañana" : sdays[lt.tm_wday], hm);
+    if (!today && !tomorrow) snprintf(brief, nbr, "%s %d %s, %s", sdays[lt.tm_wday], lt.tm_mday, smonths[lt.tm_mon], hm);
     long long s = when - (long long)nw;
     if (s > 86400) snprintf(left, nl, "FALTAN %lld D %lld H", s / 86400, s % 86400 / 3600);
     else if (s > 3600) snprintf(left, nl, "FALTAN %lld H %lld MIN", s / 3600, s % 3600 / 60);
@@ -94,8 +94,8 @@ static void draw_ads(void) {
     const float W = io.DisplaySize.x, H = io.DisplaySize.y;
     ImU32 top, bot, edge, ring; ad_style(ad.style, &top, &bot, &edge, &ring);
     const ImU32 white = IM_COL32(250, 250, 255, 255), green = IM_COL32(96, 230, 120, 255);
-    char big[96], small[64], left[48], cut[200];
-    if (ad.when) ad_when(ad.when, big, sizeof big, small, sizeof small, left, sizeof left); else big[0] = small[0] = left[0] = 0;
+    char big[96], brief[64], left[48], cut[200];
+    if (ad.when) ad_when(ad.when, big, sizeof big, brief, sizeof brief, left, sizeof left); else big[0] = brief[0] = left[0] = 0;
     const char *art_id = NULL; int art_kind = ART_STAGE;
     if (!strncmp(ad.art, "stage:", 6)) art_id = ad.art + 6; else if (!strncmp(ad.art, "fighter:", 8)) { art_id = ad.art + 8; art_kind = ART_WIDE; }
     double ph = fmod(since, AD_TURN_S);
@@ -171,9 +171,9 @@ static void draw_ads(void) {
         hs_fit(cut, sizeof cut, F, rh * 0.34f, tw, ad.title);
         hs_text(dl, F, rh * 0.34f, ImVec2(tx, a.y + rh * 0.08f), hs_alpha(white, pop), cut);
         char l2[160];
-        if (ad.tid && ad.signed_up) snprintf(l2, sizeof l2, "%s%sYa estás inscrito", small, small[0] ? "  \xC2\xB7  " : "");
-        else if (ad.tid) snprintf(l2, sizeof l2, "%s%sInscríbete: Torneo (o F3)", small, small[0] ? "  \xC2\xB7  " : "");
-        else snprintf(l2, sizeof l2, "%s%s%s", small, small[0] && ad.sub[0] ? "  \xC2\xB7  " : "", ad.sub);
+        if (ad.tid && ad.signed_up) snprintf(l2, sizeof l2, "%s%sYa estás inscrito", brief, brief[0] ? "  \xC2\xB7  " : "");
+        else if (ad.tid) snprintf(l2, sizeof l2, "%s%sInscríbete: Torneo (o F3)", brief, brief[0] ? "  \xC2\xB7  " : "");
+        else snprintf(l2, sizeof l2, "%s%s%s", brief, brief[0] && ad.sub[0] ? "  \xC2\xB7  " : "", ad.sub);
         hs_fit(cut, sizeof cut, f, rh * 0.26f, tw, l2);
         hs_text(dl, f, rh * 0.26f, ImVec2(tx, a.y + rh * 0.52f), hs_alpha(ad.tid && ad.signed_up ? green : edge, pop), cut);
     }
