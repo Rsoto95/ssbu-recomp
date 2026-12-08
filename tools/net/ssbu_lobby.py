@@ -4643,12 +4643,15 @@ def start_status_server(lobby, bind, port, started):
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Cache-Control", "public, max-age=86400" if ctype == "image/png" else "no-store")   # (pictures: a day)
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Robots-Tag", "noindex, nofollow, noimageindex, noarchive")   # (2026-12-08) low profile: no search engine
             self.end_headers()
 
         def route(self):
             """(code, body, content type) of a GET. The ladder documents never hold ids, keys or addresses."""
             path = self.path.split("?", 1)[0].rstrip("/")
             ld = lobby.ladder
+            if path == "/robots.txt":                                     # (2026-12-08) no search engine lists anything here
+                return 200, b"User-agent: *\nDisallow: /\n", "text/plain"
             if path == "/status":
                 return 200, status_json(lobby, started, time.monotonic()).encode(), "application/json"
             if path == "/online.json":                                    # (2026-12-01) who waits for a rival now
