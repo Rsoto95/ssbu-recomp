@@ -221,7 +221,7 @@ AR_OUT, AR_WAITING, AR_TURN, AR_PLAYING = range(4)
 HALL, HALL_STATE = 41, 42                    # 1.9 (2026-11-21): a hall, several pairs playing at the same time
 HALL_LIST, HALL_LIST_MOST = 45, 20
 HALL_ROSTER, HALL_ROSTER_PAGE = 46, 30      # 2.5 (2026-12-05, owner: "every connected player, with their medal and rating, with a scrollbar")           # 2.1 (2026-12-04): the open halls, for the Custom Room page's "Join a room"
-HALL_LINE_MOST = 6                           # 2.2: players in one station's line (seats 2 .. 7 of its matches)
+HALL_LINE_MOST = 2                           # 2.2: players in one station's line (seats 2 .. 7 of its matches); (2026-12-08, owner: at most 4 per station) was 6
 HALL_READY_FOR = int(os.environ.get("SSBU_LOBBY_HALL_READY_FOR", "60"))                           # 2.3 (2026-12-04, owner): s a seated player has to press + once everyone is back; then, with a line, to the back of it
 HALL_BACK_FOR = 180                           # 2.3: s after its match started that a game not back yet is taken as back (an older build never says it)
 (H_LEAVE, H_STAY, H_LOOK, H_MAKE, H_CHALLENGE, H_ACCEPT, H_DECLINE, H_SIT, H_STAND, H_CANCEL, H_READY, H_NOT_READY,
