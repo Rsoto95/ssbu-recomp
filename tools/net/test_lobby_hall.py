@@ -87,6 +87,12 @@ class P(T.Fake):
             for _ in range(n):
                 d["ch"][b[o]] = struct.unpack_from(">II", b, o + 1)
                 o += 9
+        d["wa"] = {}
+        if b[o:o + 2] == b"WA":                     # 3.0: every station's watchers (a mask over its QU line)
+            n, o = b[o + 2], o + 3
+            for _ in range(n):
+                d["wa"][b[o]] = b[o + 1]
+                o += 2
         if status != L.HS_IN:                       # (out of a hall: the fixed part only)
             return d
         assert o == len(b), (o, len(b))
@@ -344,34 +350,92 @@ def run_line(lob):
     time.sleep(0.2)
 
 
-def main():
+def run_watch(lob):
+    """3.0: at most HALL_LINE_MOST in a line to play, HALL_WATCH_MOST watchers after it who never sit"""
+    X, C = b"ssbu-recomp-ldn1-13.0.5", b"public"
+    ps = [P(lob, n, X, T.mods(), C) for n in ("Wa", "Wb", "Wc", "Wd", "We", "Wf", "Wg", "Wh", "Wi")]
+    a, b, c, d, e, f, g, hh, ii = ps
+    for x in ps:
+        x.join()
+    code = a.ask(L.H_MAKE)["code"]
+    for x in ps[1:]:
+        x.ask(L.H_STAY, 0, code)
+    a.ask(L.H_SIT, 5)
+    b.ask(L.H_SIT, 5)
+    a.hall(L.H_READY)                               # (ready at once: with a line, + is due within HALL_READY_FOR s)
+    b.hall(L.H_READY)
+    c.ask(L.H_QUEUE, 5)
+    d.ask(L.H_QUEUE, 5)
+    s = e.ask(L.H_QUEUE, 5)
+    check("watch: a line of 2 is full: a third one is not taken", s["state"] == L.HP_FREE and s["lines"][5] == [c.ip, d.ip], s["lines"])
+    s = e.ask(L.H_QUEUE, 5 | L.H_AS_WATCHER)
+    check("watch: but it can watch: queued, after the line (seat 4), its bit in WA", s["state"] == L.HP_QUEUED and s["sp"][1] == 4 and s["lines"][5] == [c.ip, d.ip, e.ip] and s["wa"] == {5: 4}, s)
+    for x in (f, g, hh):
+        x.ask(L.H_QUEUE, 5 | L.H_AS_WATCHER)
+    s = ii.ask(L.H_QUEUE, 5 | L.H_AS_WATCHER)
+    check("watch: 4 watchers at most", s["state"] == L.HP_FREE and len(s["lines"][5]) == 6 and s["wa"][5] == 0b111100, s)
+    s = c.ask()
+    check("watch: the fighters wait for all 6 in the line (its length)", s["sp"][5] == 6, s["sp"])
+    gid = s["sp"][0]
+    play(a, b, 3001)
+    for x in (c, d, e, f, g, hh):
+        x.ask(L.H_BACK)
+    a.result(7301, b.ip, 0, 2, 0)
+    b.result(7301, a.ip, 1, 2, 0)
+    time.sleep(0.3)
+    s = a.ask()
+    check("watch: the loser goes behind the line, before the watchers; the first of the line sits",
+          s["stations"][5][1:3] == (a.ip, c.ip) and s["lines"][5] == [d.ip, b.ip, e.ip, f.ip, g.ip, hh.ip] and s["wa"][5] == 0b111100 and s["sp"][0] != gid,
+          (s["stations"], s["lines"], s["wa"]))
+    a.ask(L.H_STAND)
+    s = e.ask()
+    check("watch: a free seat goes to the line, never to a watcher", s["stations"][5][1:3] == (c.ip, d.ip) and s["lines"][5] == [b.ip, e.ip, f.ip, g.ip, hh.ip], (s["stations"], s["lines"]))
+    s = e.ask(L.H_QUEUE, 5)
+    check("watch: a watcher moves to the line to play when it has room", s["lines"][5] == [b.ip, e.ip, f.ip, g.ip, hh.ip] and s["wa"][5] == 0b11100 and s["sp"][1] == 3, (s["lines"], s["wa"], s["sp"]))
+    s = f.ask(L.H_UNQUEUE)
+    check("watch: a watcher leaves: free", s["state"] == L.HP_FREE and s["wa"][5] == 0b1100, (s["state"], s["wa"]))
+    for x in ps:
+        x.hall(L.H_LEAVE)
+        x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
+    time.sleep(0.2)
+
+
+def lobby_up():
+    """a lobby of its own for one test (the one Custom Room keeps everyone: tests would share it); the match starts as
+    soon as both are ready (HALL_GO_AFTER 0)"""
     port = T.free_port()
     proc = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "ssbu_lobby.py"), "--bind", "127.0.0.1", "--port", str(port), "--stats", "0",
                              "--status-port", str(T.free_tcp_port()), "--search-secs", "30", "--match-secs", "60"],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ, SSBU_LOBBY_HALL_READY_FOR="4"))
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            env=dict(os.environ, SSBU_LOBBY_HALL_READY_FOR="4", SSBU_LOBBY_HALL_GO_AFTER="0"))
     lines = []
     threading.Thread(target=lambda: lines.extend(iter(proc.stdout.readline, "")), daemon=True).start()
-    try:
-        deadline = time.time() + 10
-        while time.time() < deadline and not any("UDP" in l for l in lines) and proc.poll() is None:
-            time.sleep(0.05)
-        run(("127.0.0.1", port))
-        run_line(("127.0.0.1", port))
-    except Exception:
-        global fails
-        fails += 1
-        import traceback
-        traceback.print_exc()
-    finally:
-        proc.terminate()
-        proc.wait(5)
-    bad = [l for l in lines if "Traceback" in l or "Error" in l]
-    if bad or fails:
-        print("--- the lobby's output (last lines)")
-        print("".join(lines[-40:]))
-        fails_total = fails + len(bad)
-    else:
-        fails_total = 0
+    deadline = time.time() + 10
+    while time.time() < deadline and not any("UDP" in l for l in lines) and proc.poll() is None:
+        time.sleep(0.05)
+    return proc, lines, ("127.0.0.1", port)
+
+
+def main():
+    global fails
+    bad = []
+    for t in (run, run_line, run_watch):
+        proc, lines, lob = lobby_up()
+        try:
+            t(lob)
+        except Exception:
+            fails += 1
+            import traceback
+            traceback.print_exc()
+        finally:
+            proc.terminate()
+            proc.wait(5)
+        b = [l for l in lines if "Traceback" in l or "Error" in l]
+        if b:
+            print("--- the lobby's output (last lines)")
+            print("".join(lines[-40:]))
+            bad += b
+    fails_total = fails + len(bad)
     print("%d failed" % fails_total if fails_total else "all passed")
     sys.exit(1 if fails_total else 0)
 
