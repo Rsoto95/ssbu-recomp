@@ -7,6 +7,8 @@ decompressed).
 
 ## Install and use
 
+Download `OpenSmashUltimate.flatpak` from the `flatpak-latest` Release on the repository's Releases page, then:
+
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 flatpak install --user ./OpenSmashUltimate.flatpak
@@ -74,8 +76,11 @@ flatpak build-bundle ~/.local/share/flatpak/repo OpenSmashUltimate.flatpak \
 
 The build runs two checks with no game data: `install_linux.py --check-tools` (clang, pkg-config, the Python packages
 and the headers) and `scripts/macos/host_check.py --target linux` (compiles and links the project's host runtime).
-The launcher's self-test can be run locally with `./build_flatpak.sh --self-test`. The GitHub Actions Flatpak workflow
-is disabled for now (`flatpak.yml.disabled`); the local script is the supported build path.
+The launcher's self-test can be run locally with `./build_flatpak.sh --self-test`.
+
+GitHub Actions builds are manual: **Actions → Flatpak → Run workflow**. The run builds the app, runs the launcher's
+self-test and uploads `OpenSmashUltimate.flatpak` as an artifact. Run it on `main` and it also updates the
+`flatpak-latest` Release.
 
 ## Known limits
 

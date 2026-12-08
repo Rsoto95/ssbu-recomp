@@ -48,25 +48,20 @@ modules:
         url: https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9b.tar.gz
         sha256: 8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb
 
-  # The two Eden Mii service source files the SDK self-test reads (public reference data; no game data). Pinned to the
-  # commit scripts/linux/install_deps.sh checks out. Downloaded in the build rather than with a `file` source: the Eden
-  # server refuses flatpak-builder's user agent (403) but allows Python's.
+  # The two suyu Mii service source files the SDK self-test reads (public reference data; no game data), from the same
+  # pinned commit as scripts/install.py. `type: file` lets flatpak-builder check the SHA-256 itself.
   - name: suyu-mii
     buildsystem: simple
     build-commands:
-      - |
-        python3 - <<'EOF'
-        import hashlib, urllib.request
-        base = 'https://git.eden-emu.dev/eden-emu/eden/raw/5df599128d6828fa0e42968909da848c255d22b1/src/core/hle/service/mii/'
-        for name, want in (('types/raw_data.cpp', '0f5b10dcde4038024fffd6079d75cd4bad8d72486efcf1ffa06e6c779803c486'),
-                           ('mii_types.h', '362dbb32e663816270822b6c45a85e482ae9aaf8bca731688f223c27d04a9877')):
-            data = urllib.request.urlopen(base + name, timeout=120).read()
-            assert hashlib.sha256(data).hexdigest() == want, name + ' changed'
-            open(name.replace('/', '_'), 'wb').write(data)
-        EOF
-      - install -d /app/share/ssbu/suyu/src/core/hle/service/mii/types
-      - install -m644 types_raw_data.cpp /app/share/ssbu/suyu/src/core/hle/service/mii/types/raw_data.cpp
-      - install -m644 mii_types.h /app/share/ssbu/suyu/src/core/hle/service/mii/mii_types.h
+      - install -Dm644 raw_data.cpp /app/share/ssbu/suyu/src/core/hle/service/mii/types/raw_data.cpp
+      - install -Dm644 mii_types.h /app/share/ssbu/suyu/src/core/hle/service/mii/mii_types.h
+    sources:
+      - type: file
+        url: https://raw.githubusercontent.com/suyu-emu/suyu-v0.0.4/c0dd2ff554327657f0c6318f29b740ac7e329ea0/src/core/hle/service/mii/types/raw_data.cpp
+        sha256: 0f5b10dcde4038024fffd6079d75cd4bad8d72486efcf1ffa06e6c779803c486
+      - type: file
+        url: https://raw.githubusercontent.com/suyu-emu/suyu-v0.0.4/c0dd2ff554327657f0c6318f29b740ac7e329ea0/src/core/hle/service/mii/mii_types.h
+        sha256: cf2e0c990b881c238f5b7fd823f33fe2c0a8d0846cdbf012ec6f702b1647f3e1
 
   # adw-gtk3 v6.4 (the GNOME 49 release): a GTK3 theme that looks like libadwaita, so the launcher's buttons, header
   # bar, lists and entries match the Bottles/Fedora Media Writer look without the GTK4/GNOME runtime. LGPL-2.1.

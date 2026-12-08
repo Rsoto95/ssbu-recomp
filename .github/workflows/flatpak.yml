@@ -1,27 +1,18 @@
-# Build the Flatpak bundle (packaging/flatpak/README.md). No game data is on the runner: the app's build-time checks
-# compile the project's own runtime and the toolchain only, and the game itself is built on the player's PC from their dump.
+# Build the Flatpak bundle (packaging/flatpak/README.md) by hand: Actions -> Flatpak -> Run workflow. No game data is
+# on the runner: the app's build-time checks compile the project's own runtime and the toolchain only, and the game
+# itself is built on the player's PC from their dump.
 name: Flatpak
 
 on:
-  push:
-    paths:
-      - 'packaging/flatpak/**'
-      - 'scripts/linux/**'
-      - 'scripts/setup.py'
-      - 'scripts/run.py'
-      - 'requirements.txt'
-      - 'tests/test_install_linux.py'
-      - '.github/workflows/flatpak.yml'
-  pull_request:
-    paths:
-      - 'packaging/flatpak/**'
-      - 'scripts/linux/**'
-      - 'scripts/setup.py'
-      - 'scripts/run.py'
-      - 'requirements.txt'
-      - 'tests/test_install_linux.py'
-      - '.github/workflows/flatpak.yml'
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One build at a time per branch; a manual run is never cancelled by another.
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   flatpak:
@@ -59,3 +50,20 @@ jobs:
           name: OpenSmashUltimate-flatpak
           path: OpenSmashUltimate.flatpak
           if-no-files-found: error
+
+      - name: Publish flatpak-latest
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=flatpak-latest
+          notes="$RUNNER_TEMP/flatpak-release.md"
+          printf 'Flatpak bundle from main at `%s`.\n\n%s\n\nNo game data. Install: `flatpak install --user ./OpenSmashUltimate.flatpak` (Flathub needed).\n' \
+            "$GITHUB_SHA" "$(git log -1 --pretty=%s)" > "$notes"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" OpenSmashUltimate.flatpak --clobber
+            gh release edit "$tag" --latest=false --notes-file "$notes"
+          else
+            gh release create "$tag" OpenSmashUltimate.flatpak --target "$GITHUB_SHA" \
+              --title "Flatpak (latest main)" --latest=false --notes-file "$notes"
+          fi

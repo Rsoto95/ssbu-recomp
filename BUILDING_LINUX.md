@@ -26,7 +26,9 @@ the same 1.5–2.5 hours as above and needs about 30 GB free (45 GB while a `.ns
 continued. The launcher uses the `adw-gtk3` GTK3 theme (libadwaita-like controls, system dark/light); it keeps the
 current freedesktop runtime, so the install size stays about 2.3 GB.
 
-- Install: `flatpak install --user ./OpenSmashUltimate.flatpak` (Flathub must be added; see
+- Install: download `OpenSmashUltimate.flatpak` from the
+  [`flatpak-latest` Release](../../releases/tag/flatpak-latest), then
+  `flatpak install --user ./OpenSmashUltimate.flatpak` (Flathub must be added; see
   [packaging/flatpak/README.md](packaging/flatpak/README.md)). From a checkout, `./build_flatpak.sh` does the app
   build for you: it installs the runtime if needed, builds and installs the app, and opens the launcher (`--no-run`
   stops before opening it; `--bundle` also writes `OpenSmashUltimate.flatpak`).
