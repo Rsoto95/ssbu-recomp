@@ -1,0 +1,9 @@
+[Unit]
+Description=SSBU: nightly read-only copy of the server for the home backup
+
+[Timer]
+OnCalendar=*-*-* 09:45:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

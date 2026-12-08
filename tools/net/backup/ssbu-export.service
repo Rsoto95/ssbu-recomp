@@ -1,0 +1,9 @@
+[Unit]
+Description=SSBU: nightly read-only copy of the server for the home backup (elvergalarga)
+After=ssbu-backup.service
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/ssbu-export
