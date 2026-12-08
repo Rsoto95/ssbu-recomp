@@ -1160,6 +1160,7 @@ static void spec_nack(int force);
 static void rpl_feed(void);
 static void spec_final(long long f);
 static void spec_start(void);
+static ULONGLONG g_spec_leave_t0; static volatile LONG g_spec_left_by_player;      /* (2026-12-08) B / Esc held: rbn_spec_quit_wanted */
 static void spec_report(FILE *o, long long frames);
 static double spec_pace(long long f); static int spec_buf(void);
 /* ---------------------------------------------------------------- the session */
@@ -1940,6 +1941,8 @@ static int g_spec_seen, g_spec_noticed, g_spec_said;
 static uint64_t g_spec_nack_ms[2];
 static int g_spec_ck_f[2][RBS_CK]; static uint32_t g_spec_ck[2][RBS_CK];
 static void spec_start(void) {
+    g_spec_leave_t0 = GetTickCount64(); InterlockedExchange(&g_spec_left_by_player, 0);
+    if (g_spec_hall && !g_spec_tq && rpl_play_active() != 2) { void menu_toast(const char *text, int ms); menu_toast("Watching. Hold B (or Esc) to stop watching.", 4000); }     /* (2026-12-08) */
     memset(g_spec_newest, 0, sizeof g_spec_newest); g_spec_pkts = g_spec_nack_tx = g_spec_waits = g_spec_long_waits = g_spec_slow = g_spec_fast = g_spec_lead_n = g_spec_lead_sum = 0;
     g_spec_lead_min = -1; g_spec_lead_max = 0; g_spec_ck_ok = g_spec_ck_bad = g_spec_ck_lost = g_spec_far = 0; g_spec_ck_first = -1; g_spec_wait_ms = g_spec_wait_max = 0;
     g_spec_seen = g_spec_noticed = g_spec_said = 0; memset(g_spec_nack_ms, 0, sizeof g_spec_nack_ms); memset(g_spec_ck_f, 0, sizeof g_spec_ck_f);
@@ -2039,7 +2042,34 @@ static long long spec_confirmed(void) {
     long long a = rb_input_remote_newest_consecutive_frame(0), b = rb_input_remote_newest_consecutive_frame(1);
     return a < b ? a : b;
 }
-int rbn_spec_quit_wanted(void) { return g_spec && g_spec_quit; }
+/* (2026-12-08, owner: "it should be possible to leave while watching a fight; now you cannot until it ends") a hall's
+ * spectator holds B (or Esc, this window in front) for 1 s: its view is left at once the way a desynced view is (player 1
+ * walks off, the hall's screen opens); it stays in its line (the hall's screen: B / Y to leave the line). The fighters
+ * never wait for a spectator: nothing changes for them. Not for a replay (its own bar) nor a tournament set's view. */
+static ULONGLONG g_spec_leave_t0;
+static int spec_leave_held(void) {
+    if (!g_spec || !g_spec_hall || g_spec_tq || rpl_play_active() == 2) return 0;
+    ULONGLONG now = GetTickCount64();
+    if (!g_spec_leave_t0 || now - g_spec_leave_t0 < 2000) return 0;     /* (a B still held from the hall's screen) */
+    static ULONGLONG since;
+    int down = 0;
+    HWND fg = GetForegroundWindow(); DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId() && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) down = 1;
+    if (nnhid_menu_buttons() & 2) down = 1;
+    if (!down) { since = 0; return 0; }
+    if (!since) since = now;
+    return now - since >= 1000;
+}
+static volatile LONG g_spec_left_by_player;
+int rbn_spec_quit_wanted(void) {
+    if (g_spec && !g_spec_quit && spec_leave_held()) {
+        InterlockedExchange(&g_spec_left_by_player, 1); InterlockedExchange(&g_spec_quit, 1);
+        printf("[rbnet] spectator: hall: B / Esc held at frame %lld: this player stops watching the match, back to the hall\n", (long long)g_cur); fflush(stdout);
+    }
+    return g_spec && g_spec_quit;
+}
+int rbn_spec_left_by_player(void) { return InterlockedExchange(&g_spec_left_by_player, 0); }
 static void spec_compare(int p, long long f, uint32_t ck) {
     uint32_t mine = (uint32_t)(g_hash[f % HR] ^ (g_hash[f % HR] >> 32));
     if (mine == ck) { g_spec_ck_ok++; return; }

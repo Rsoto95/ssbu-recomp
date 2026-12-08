@@ -646,8 +646,9 @@ static void rbg_step_body(Ctx *c) {
             if (rbn_spec_quit_wanted() && !rpl_play_active()) {
                 void menu_hall_screen_open_now(void);
                 if (stalled) { g_rbg_stall_ms += now_ms() - ts; stalled = 0; }
-                rbn_spec_give_up("this view differs from the fight (desync)");
-                LOG("r1: RB NET: spectator: desync at frame %lld: this view is left at once (player 1 walks off), the hall's screen opens\n", i);
+                int rbn_spec_left_by_player(void); int byp = rbn_spec_left_by_player();
+                rbn_spec_give_up(byp ? "the player stopped watching (B / Esc held)" : "this view differs from the fight (desync)");
+                LOG("r1: RB NET: spectator: %s at frame %lld: this view is left at once (player 1 walks off), the hall's screen opens\n", byp ? "B / Esc held" : "desync", i);
                 menu_hall_screen_open_now();
                 g_rbg_in_match = 2; g_rbg_quit_t0 = now_ms();
                 break;
