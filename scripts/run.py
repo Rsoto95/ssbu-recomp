@@ -1033,6 +1033,13 @@ def fetch_server_media(url, work):
     import re
     import fetch_media as fm
     st, body = replay_http(url + '/media.json', timeout=8)
+    insecure = False
+    if st == 0:
+        # (2026-12-08, ShawnFox) a PC that does not trust the server's certificate (Let's Encrypt's newer chain, see
+        # fetch_media.urlopen_pinned): only libopus-0.dll is fetched then, without the certificate check, because its
+        # pinned SHA-256 is checked; the other files (pictures, the easter egg's song) need the checked connection
+        st, body = replay_http(url + '/media.json', timeout=8, insecure=True)
+        insecure = True
     if st != 200:
         return
     try:
@@ -1046,6 +1053,8 @@ def fetch_server_media(url, work):
             continue
         if name.endswith('.dll') and name != 'libopus-0.dll':
             continue
+        if insecure and name != 'libopus-0.dll':
+            continue
         dst = os.path.join(work, name)
         if name.endswith('.dll') and os.path.exists(dst):
             continue                                  # (a DLL that is there already is never replaced: only a missing one)
@@ -1055,7 +1064,7 @@ def fetch_server_media(url, work):
                     continue
         except OSError:
             pass
-        st, data = replay_http(url + '/media/' + name, timeout=30)
+        st, data = replay_http(url + '/media/' + name, timeout=30, insecure=insecure)
         if st == 200 and hashlib.sha1(data).hexdigest() == info.get('sha1'):
             if name.endswith('.dll') and hashlib.sha256(data).hexdigest() != fm.OPUS_DLL_SHA256:
                 continue
@@ -1065,14 +1074,17 @@ def fetch_server_media(url, work):
                 pass
 
 
-def replay_http(url, body=None, timeout=20):
-    """(status, bytes); (0, b'') when the server could not be reached"""
+def replay_http(url, body=None, timeout=20, insecure=False):
+    """(status, bytes); (0, b'') when the server could not be reached. insecure: no certificate check (only for a file
+    whose pinned SHA-256 is checked afterwards: fetch_server_media)"""
     import urllib.error
     import urllib.request
     r = urllib.request.Request(url, data=body, method='POST' if body is not None else 'GET',
                                headers={'Content-Type': 'application/gzip'} if body is not None else {})
     try:
-        with urllib.request.urlopen(r, timeout=timeout) as f:
+        import ssl
+        ctx = ssl._create_unverified_context() if insecure else None
+        with urllib.request.urlopen(r, timeout=timeout, context=ctx) as f:
             return f.status, f.read(8 * 1024 * 1024)
     except urllib.error.HTTPError as e:
         try:
