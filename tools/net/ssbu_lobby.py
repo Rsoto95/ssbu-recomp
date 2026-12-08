@@ -3435,7 +3435,7 @@ const TX = {
       "<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>" +
       "<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>" +
       "<li>Contra alguien <b>300 puntos o más por debajo</b> de ti: si ganas, ganas como máximo <b>5</b>; si pierdes, pierdes lo normal (como se esperaba que ganaras, suele ser bastante). Para subir hay que ganarle a gente de tu nivel.</li>" +
-      "<li><b>Platino o más:</b> si en <b>3 días</b> no juegas <b>10 games contra gente de tu nivel</b>, con <b>3 personas diferentes</b> como mínimo (de tu nivel: de <b>Oro o más</b> y a menos de 300 puntos por debajo de ti, o más arriba), pierdes <b>25 puntos</b> al cumplirse los 3 días y <b>25 más cada día</b> que sigas así, hasta el inicio de Oro I.</li>",
+      "<li><b>Platino o más:</b> si en <b>3 días</b> no juegas <b>10 games contra gente de tu nivel</b>, con <b>3 personas diferentes</b> como mínimo (de tu nivel: de <b>Oro o más</b> y a menos de <b>250 puntos</b> por debajo de ti, o más arriba), pierdes <b>25 puntos</b> al cumplirse los 3 días y <b>25 más cada día</b> que sigas así, hasta el inicio de Oro I.</li>",
 
     fairList: "<li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>" +
       "<li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>" +
@@ -3471,7 +3471,7 @@ const TX = {
       "<li>Winning raises your rating and losing lowers it. Beating a stronger player gives more points.</li>" +
       "<li>You drop a division only a little under its line: one bad game does not drop you.</li>" +
       "<li>Against someone <b>300 points or more below</b> you: a win gives at most <b>5</b>; a loss costs the normal amount (you were expected to win, so usually a lot). You climb by beating people at your level.</li>" +
-      "<li><b>Platinum and above:</b> if in <b>3 days</b> you do not play <b>10 games against people at your level</b>, with <b>3 different people</b> at least (at your level: <b>Gold or above</b> and less than 300 points below you, or above), you lose <b>25 points</b> as the 3 days are complete and <b>25 more each day</b> after that, down to the start of Gold I.</li>",
+      "<li><b>Platinum and above:</b> if in <b>3 days</b> you do not play <b>10 games against people at your level</b>, with <b>3 different people</b> at least (at your level: <b>Gold or above</b> and less than <b>250 points</b> below you, or above), you lose <b>25 points</b> as the 3 days are complete and <b>25 more each day</b> after that, down to the start of Gold I.</li>",
 
     fairList: "<li>After <b>10 games in a row against the same person</b> in a day, each game is worth a little less. Play several people to climb faster.</li>" +
       "<li>Two players in <b>the same house / the same network</b> earn nothing from each other.</li>" +

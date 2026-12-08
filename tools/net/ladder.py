@@ -98,6 +98,7 @@ DECAY_FROM, DECAY_GRACE, DECAY_PER_DAY = 14, 3, 25.0     # (14: Platino III; own
 DECAY_RIVALS = 3      # (owner 2026-12-07: "tiene que jugar con 4 personas diferentes", then "que sean 3 personas de su nivel") different people at its level in DECAY_GRACE days
 DECAY_LEVEL_MIN = T_FIRST + 9                 # (owner 2026-12-07: "la gente de su nivel no puede bajar de oro") 11: Oro III
 DECAY_LEVEL_MIN_RATING = RANK_BASE + (DECAY_LEVEL_MIN - T_FIRST) * RANK_STEP     # 1500: Oro III's line
+DECAY_GAP = 250.0     # (owner 2026-12-07: "que sea 250pts", 300 was too loose) at its level: less than this below it (UPSET_GAP stays 300)
 DECAY_GAMES = 10      # (owner 2026-12-07: "unas 10 peleas con gente de su nivel y 3 diferentes rivales como minimo") counted games at its level in DECAY_GRACE days
 DECAY_FLOOR = RANK_BASE + (DECAY_FROM - 1 - T_FIRST) * RANK_STEP     # 1600: Oro I's line
 UPSET_GAP, UPSET_MAX_GAIN = 300.0, 5.0
@@ -578,7 +579,7 @@ class Ladder:
 
     def level_activity(self, x, now=None):
         """(2026-12-07, rule 1) x's counted games at its level in the last DECAY_GRACE days: (how many games, how many
-        different people). At its level: the opponent was not UPSET_GAP or more below it and had DECAY_LEVEL_MIN_RATING
+        different people). At its level: the opponent was not DECAY_GAP or more below it and had DECAY_LEVEL_MIN_RATING
         (Oro III's line) at least, by the ratings before the game, and its rank now is Oro III or above (placed: a new
         player's 1500 is not Oro)"""
         now = self.now() if now is None else now
@@ -587,7 +588,7 @@ class Ladder:
                                " AND ((g.p1 = ? AND (g.r1 IS NULL OR g.r2 IS NULL OR (g.r2 > g.r1 - ? AND g.r2 >= ?)))"
                                " OR (g.p2 = ? AND (g.r1 IS NULL OR g.r2 IS NULL OR (g.r1 > g.r2 - ? AND g.r1 >= ?))))",
                                (x, now - DECAY_GRACE * DAY, DECAY_LEVEL_MIN, T_LEYENDA,
-                                x, UPSET_GAP, DECAY_LEVEL_MIN_RATING, x, UPSET_GAP, DECAY_LEVEL_MIN_RATING)).fetchall()
+                                x, DECAY_GAP, DECAY_LEVEL_MIN_RATING, x, DECAY_GAP, DECAY_LEVEL_MIN_RATING)).fetchall()
         opps = [r[0] for r in rows if r[0] is not None]
         return len(opps), len(set(opps))
 

@@ -443,6 +443,14 @@ class LadderTest(unittest.TestCase):
         self.assertIsNone(self.ld.report(self.a, c, report(302, 0)))
         self.ld.report(c, self.a, report(302, 1))
         self.assertEqual(self.ld.level_activity(self.a), (1, 1))                # (placement: not Oro yet)
+        self.set_rating(self.a, 1830)
+        self.set_rating(self.b, 1570)
+        self.play(303, 0)
+        self.assertEqual(self.ld.level_activity(self.a), (1, 1))                # (Oro but 260 below: over DECAY_GAP 250)
+        self.set_rating(self.a, 1810)
+        self.set_rating(self.b, 1570)
+        self.play(304, 0)
+        self.assertEqual(self.ld.level_activity(self.a), (2, 1))                # (240 below: counts)
 
     def test_oro_does_not_decay(self):
         self.counted(self.a, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
