@@ -846,7 +846,7 @@ void nnaudio_set_volume(int percent) {
 #define EGG_RATE 48000
 #define EGG_FADE 36000                                /* 0.75 s */
 #define EGG_DECS 8
-#define EGG_RMS 0.11                                  /* the song's loudness (RMS of full scale) after its gain */
+#define EGG_RMS 0.21                                  /* the song's loudness (RMS of full scale) after its gain. (2026-12-08, owner: "it can hardly be heard") was 0.11: four players' logs measured the stage music it replaces at 0.18-0.21; the song (0.134, peak under 17.7k) gets x1.57, no clipping */
 static volatile LONG g_egg_on, g_egg_state;           /* state: 0 not loaded, 1 loading, 2 ready, -1 no file / unreadable */
 static int16_t *g_egg_pcm;                            /* stereo, 48 kHz */
 static long g_egg_frames;
