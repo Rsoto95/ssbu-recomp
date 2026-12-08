@@ -19,6 +19,7 @@ typedef struct { uint64_t buttons; int16_t lx, ly, rx, ry; } RbPad;      /* as n
 /* ---------------------------------------------------------------- input queues (rb_input.c) */
 void rb_input_reset(int nplayers, int local, int delay);   /* frames are counted from 1 */
 int rb_input_delay(void);
+void rb_input_raise_delay(int delay);     /* (2026-11-29) a larger input delay mid-match (the gap frame repeats the newest pad) */
 RbPad rb_pad_rest(RbPad p);                        /* the stick clamp both sides apply before a pad is stored or sent */
 int rb_pad_equal(const RbPad *a, const RbPad *b);
 /* the local player's pad read at `frame`: kept for frame + delay; returns the pad that applies at `frame` (empty in the first frames) */
@@ -27,6 +28,8 @@ int rb_input_local_newest_frame(void);            /* newest frame with a local p
 int rb_input_local_get(int frame, RbPad *out);     /* 1 when that frame's local pad is known (to send it again) */
 /* a pad of player `p` for `frame` from the network; a frame already known is ignored (redundant copies) */
 void rb_input_remote_put(int p, int frame, RbPad pad);
+void rb_input_remote_replace(int p, int frame, RbPad pad);      /* (2026-12-06) a replay taken over: the countdown's end */
+void rb_input_remote_rewind(int p, int frame);       /* (2026-12-05) a replay rewound: pads again from `frame` */
 int rb_input_remote_newest_consecutive_frame(int p);   /* newest consecutive frame received from player p (0 = none) */
 /* the pad player p uses at `frame`: the real one, or the last real one repeated (*predicted = 1, recorded for the check) */
 RbPad rb_input_get(int p, int frame, int *predicted);

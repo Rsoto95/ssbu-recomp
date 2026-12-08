@@ -60,6 +60,7 @@ tests/**/golden/
 *.log
 trace_*.txt
 !media/*.png
+!media/ranks/*.png
 
 # everything scripts/setup.py produces from your dump, and tools you put in deps/
 build/
@@ -82,3 +83,20 @@ __pycache__/
 
 # an SD card folder with Skyline plugins and mods you installed (docs/SKYLINE.md)
 /sd/
+
+# (2026-12-05) secrets and local tool state: never committed
+*.key
+*.pem
+*.p12
+.env
+.env.*
+id_rsa*
+id_ed25519*
+.claude/
+.playwright-mcp/
+tools/net/arena_notify/node_modules/
+tools/net/arena_notify/auth*/
+tools/net/arena_notify/baileys_auth*/
+
+# fight analyses (tools/fight_analysis/run_analysis.py)
+/analysis/

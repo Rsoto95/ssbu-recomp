@@ -1,0 +1,13 @@
+# boot -> title -> main menu -> ZR (the side panel) -> down, down, A (Local Wireless = Tournament)
+@movie
+@draws:22-26/30
+@draws:36-44/30
+30:Z
+@draws:700-800/40 30:Z
+150
+60:S
+120
+60:d/8
+40:d/8
+60:Z
+400

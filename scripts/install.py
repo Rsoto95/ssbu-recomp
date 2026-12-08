@@ -106,8 +106,7 @@ TOOLS = {   # checked 2026-10-19: SDL3 and glslang equal GitHub's own asset dige
 # The prebuilt runtime package of the GitHub Release of this version (scripts/make_release.py): (URL, SHA-256 of the zip).
 # (None, None) until the maintainer has uploaded the package made from this commit and written its hash here; the
 # download is refused when the hash does not match, and setup.py uses the package only with the tree it was built from.
-RUNTIME_RELEASE = ('https://github.com/Rsoto95/ssbu-recomp/releases/download/runtime-14764e5/ssbu-runtime-14764e5305.zip',
-                   'ea5569326e9b40693265fb0a8ae5defbb53599d396cc94d3f661b6def36024eb')
+RUNTIME_RELEASE = ('https://github.com/Rsoto95/ssbu-recomp/releases/download/runtime-416e17e/ssbu-runtime-416e17e833.zip', '83cb381d91e7fb9a6b32371877f40ee7be8fffd822b178d037090ffdbb7d4b2d')
 
 SETUP_STEPS = ['deps', 'stage', 'convert', 'modules', 'tables', 'lift', 'sdk', 'compile', 'nro', 'link', 'check']
 # expected seconds, measured 2026-10-19 on a PC with 12 jobs and 32 threads (compile and nro scale with 12 / jobs)
@@ -151,6 +150,18 @@ class Prog:
         if secs is None:
             secs = time.time() - self.t0.get(sid, time.time())
         self.emit(ev='step', id=sid, state=state, secs=round(secs, 1), msg=msg)
+
+
+def compiled_without_inline():
+    """(2026-12-02) True when the game objects were compiled with --no-inline (the installer window's "Shorter build"):
+    build\\work\\obj_eh_o1\\_inline.txt says 0 (tools/lifter/build_opt.py). The choice was not kept: Play SSBU.bat's
+    automatic update runs install.py without it, so every object was deleted and compiled again with inlining (hours on
+    a laptop, the window "stuck at Compile"; closed half way it started from zero the next time)."""
+    try:
+        with open(os.path.join(BUILD, 'work', 'obj_eh_o1', '_inline.txt')) as f:
+            return f.read().strip() == '0'
+    except OSError:
+        return False
 
 
 class State:
@@ -892,6 +903,16 @@ def step_dlc(cx):
 def step_build(cx, P):
     """setup.py, its "[k/11] name ..." lines forwarded as step events with the ids of setup.py's steps."""
     a, st = cx.a, cx.st
+    work = os.path.join(BUILD, 'work')
+    if (not a.dry_run and not getattr(a, 'build_here', False) and os.path.isfile(os.path.join(work, 'ssbu_game_eh_o1.dll'))
+            and not os.path.isdir(os.path.join(work, 'obj_eh_o1'))):
+        # (2026-12-02) a game built on another PC and copied here (its build\work has the game DLL but neither the objects
+        # nor the lifted sources): setup.py would make the whole game again from the dump (hours: a friend's update "stuck
+        # at Compile"). Stopped here; Play SSBU.bat then installs the new game program alone (run.py runtime_only_update).
+        raise Stop('this game was built on another PC and copied here (build\\work has no obj_eh_o1): it cannot be compiled '
+                   'again here part by part, only made again from zero (hours)',
+                   'Open "Play SSBU.bat": it installs the new game program by itself and the game starts. To build the whole '
+                   'game on this PC anyway: python scripts\\install.py --build-here')
     if a.dry_run:
         done = {}
         try:
@@ -907,7 +928,7 @@ def step_build(cx, P):
                 P.end(s, 'dry', 'would run scripts/setup.py step %s' % s)
         return
     cmd = [sys.executable, os.path.join(HERE, 'setup.py'), '--build', BUILD, '--dump', cx.dump] + cx.setup_args
-    if getattr(a, 'no_inline', False):
+    if getattr(a, 'no_inline', False) or (not getattr(a, 'inline', False) and compiled_without_inline()):
         cmd += ['--no-inline']
     if a.jobs:
         cmd += ['--jobs', str(a.jobs)]
@@ -1080,6 +1101,10 @@ def parse(argv):
                                         'so Resume, setup.py, run.py, Play SSBU.bat and the shortcuts use it too')
     ap.add_argument('--jobs', type=int, help='parallel compiler jobs')
     ap.add_argument('--no-inline', action='store_true', help='a shorter game compile (about 45 %% less), a slower game (setup.py --no-inline)')
+    ap.add_argument('--inline', action='store_true', help='back to the normal compile after --no-inline (the game objects are compiled '
+                                                     'again once); with neither, the choice the game was compiled with is kept')
+    ap.add_argument('--build-here', action='store_true', help='build the game on this PC even when its build\\work was copied '
+                                                         'from another PC (no obj_eh_o1): everything from zero, hours')
     ap.add_argument('--rollback', action='store_true', help='not needed any more (online rollback runs on the normal build); ignored')
     ap.add_argument('--prepare-only', action='store_true', help='stop before the build (steps 1-7 only)')
     ap.add_argument('--runtime', help='prebuilt runtime package (zip or folder) to use instead of the one of the GitHub Release')

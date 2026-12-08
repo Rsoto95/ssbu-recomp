@@ -295,7 +295,9 @@ static void pilot_tick(void) {                           /* once per poll of pla
     if (!g_pilot_state) return;
     if (g_pilot_hold > 0 && --g_pilot_hold == 0) g_pilot_vk = 0;
     if (rbn_hs_waiting()) { pilot_end("the game waits for the hall's match", 0); return; }
-    if (!gfx_hall() || !net_hall_member()) { pilot_end("in no hall any more", 0); return; }
+    {   long long net_tourney_over_ms(void);          /* (2026-12-05) a tournament game's results (the set's last one too): the pilot runs outside a hall */
+        long long tov = net_tourney_over_ms();
+        if ((!gfx_hall() || !net_hall_member()) && !(g_pilot_state == PL_RESULTS && tov >= 0 && tov < 90000)) { pilot_end("in no hall any more", 0); return; } }
     if (GetTickCount64() - g_pilot_t0 > 75000) { pilot_end("time limit", 1); return; }
     LONG d = g_frame_draws_seen;
     int st = g_pilot_state, n = ++g_pilot_n, gap = d <= 60;
@@ -307,7 +309,11 @@ static void pilot_tick(void) {                           /* once per poll of pla
     switch (st) {
     case PL_RESULTS:                                     /* A every 45 polls until 10 black polls in a row */
         g_pilot_run = d <= 12 ? g_pilot_run + 1 : 0;
-        if (g_pilot_run >= 10 && n > 90) { void rbg_after_stop(void); rbg_after_stop(); g_pilot_gap = 1; pilot_go(PL_SETTLE); printf("hall pilot: the results are over (poll %lld)\n", (long long)g_seq_polls); fflush(stdout); break; }
+        if (g_pilot_run >= 10 && n > 90) { void rbg_after_stop(void); rbg_after_stop(); g_pilot_gap = 1; pilot_go(PL_SETTLE); printf("hall pilot: the results are over (poll %lld)\n", (long long)g_seq_polls); fflush(stdout);
+            {   int match_start_home_pending(void);    /* (2026-12-05) the game goes back to the main menu: nothing more is pressed */
+                if (match_start_home_pending()) { void net_hall_op(int op, uint32_t arg, const char *code); pilot_end("the results are over: back to the main menu", 0); net_hall_op(14 /* NET_HALL_BACK */, 0, ""); return; } }
+            { void net_hall_op(int op, uint32_t arg, const char *code); net_hall_op(14 /* NET_HALL_BACK */, 0, ""); }      /* (lobby 2.3) back in the hall: the next match waits for everyone */
+            break; }
         if (n > 60 && n % 45 == 0 && !getenv("SSBU_RESULTS_AUTO_TEST")) pilot_press('Z', 8);      /* (test aid: left to results_auto_tick) */
         break;
     case PL_MAIN1: if (n == 20) pilot_press('Z', 8); if (n >= 170) pilot_go(PL_MAIN2); break;      /* Smash */
@@ -379,10 +385,15 @@ static int keyboard_ours(void) {
     static int ours;
     if (mode < 0) mode = (getenv("SSBU_SEQ") || getenv("SSBU_PLAY")) && !getenv("SSBU_SEQ_KEYBOARD") ? 0 : 1;
     if (!mode) return 0;
-    if (checked_at != g_sampling) {                       /* once per poll */
+    static ULONGLONG checked_ms;
+    ULONGLONG now_ms_ = GetTickCount64();
+    /* once per poll, and at least every 50 ms: (2026-12-04, owner: "the controller does not work even after clicking that
+     * game's window") while a hall match is awaited the game polls no pads, and the answer of its last poll (another window
+     * in front) stayed: the hall screen's + could never be pressed */
+    if (checked_at != g_sampling || now_ms_ - checked_ms >= 50) {
         DWORD pid = 0;
         HWND fg = GetForegroundWindow();
-        checked_at = g_sampling;
+        checked_at = g_sampling; checked_ms = now_ms_;
         ours = fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId();
     }
     return ours;
@@ -630,7 +641,7 @@ static int x_present(int slot) {
     if (g_x[slot].present) {
         if (now != g_x[slot].read) {
             g_x[slot].read = now;
-            if (x_get_state((DWORD)slot, &g_x[slot].st) != 0) { g_x[slot].present = 0; g_x[slot].checked = now; printf("nn::hid: pad %d disconnected\n", slot + 1); }
+            if (x_get_state((DWORD)slot, &g_x[slot].st) != 0) { g_x[slot].present = 0; g_x[slot].checked = now; printf("nn::hid: pad %d disconnected\n", slot + 1); { void ladder_note_pad_lost(void); ladder_note_pad_lost(); } }
         }
     } else if (!g_x[slot].checked || now - g_x[slot].checked >= 1000) {
         g_x[slot].checked = now;
@@ -739,6 +750,9 @@ static void fight_shot_poll(int ticks) {
 }
 /* kind: 0 = a style the controller is not reported in (zeroed), 1 = NpadFullKeyState (Pro Controller, 0x28 bytes), 2 = NpadGcState (0x30 bytes:
  * the same first 0x24 bytes, then analog trigger L at +0x24 and R at +0x28, 0..0x7fff; the layout follows libnx / suyu, NOT VERIFIED on a console). */
+static volatile unsigned long long g_last_press_ms;
+/* (2026-12-06) milliseconds since a button or stick of any player was last seen by the game (from the start: since then) */
+unsigned long long nnhid_idle_ms(void) { static unsigned long long t0; unsigned long long now = GetTickCount64(); if (!t0) t0 = now; return now - (g_last_press_ms ? g_last_press_ms : t0); }
 static void fill_pad(uint64_t out, uint32_t id, int kind) {
     size_t size = kind == 2 ? 0x30 : 0x28;
     { void r1_wrote(uint64_t, uint64_t); r1_wrote(out, size); }   /* R1: marked (nothing without SSBU_R1_MARK) */
@@ -833,6 +847,7 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     if (ry > STICK_MAX / 2) buttons |= 1ull << (BTN_SL_UP + 4);
     if (rx > STICK_MAX / 2) buttons |= 1ull << (BTN_SL_RIGHT + 4);
     if (ry < -STICK_MAX / 2) buttons |= 1ull << (BTN_SL_DOWN + 4);
+    if (buttons) g_last_press_ms = GetTickCount64();          /* (2026-12-06) match_start.c: the main menu's idle wait for the title */
     wr64(out + 8, buttons);
     if (g_test_vk && (int)id == g_keyboard_player) { InterlockedIncrement(&g_test_polls); InterlockedOr64(&g_test_seen, (LONG64)buttons); }      /* U1 test only */
     if (id == 0) { void display_l1_poll(uint64_t buttons, long long fight_ticks, long long poll); int r1_ra_phase(void); if (r1_ra_phase() != 1) display_l1_poll(buttons, l1_ticks, (long long)g_seq_polls); }      /* (R1 run-ahead: the speculative pass's poll is not a poll of the real timeline) */      /* L1 (input latency): the time of player 1's poll, the press it saw */
@@ -850,6 +865,48 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
  * no recording). The keyboard is not here: the menus read keys from the window (display.c). 0 in scripted runs. */
 /* U1, the Controls page: the keyboard player chosen in the menu is used at once */
 void nnhid_kb_player_refresh(void) { if (sdl_on()) { g_keyboard_player = nnpad_keyboard_player(); printf("nn::hid: keyboard = player %d (settings menu)\n", g_keyboard_player + 1); } }
+/* (2026-12-06) port 1's controllers as they are right now, without a poll of the game (fill_pad's sources: the keyboard
+ * of the test scripts / the keyboard player, SDL with this PC's other pads merged, XInput; a GameCube trigger past 25% is
+ * L / R): a replay taken over reads it at its countdown's end, while the game is stopped (net_session.c). 0: none. */
+int nnhid_port1_now(uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
+    uint64_t buttons = 0; int x = 0, y = 0, u = 0, v = 0; unsigned gl = 0, gr = 0;
+    hid_setup();
+    if (!player_connected(0)) return 0;
+    static const struct { int vk, bit; } map[] = {
+        {'Z', BTN_A}, {'X', BTN_B}, {'C', BTN_X}, {'V', BTN_Y}, {'Q', BTN_L}, {'E', BTN_R}, {'A', BTN_ZL}, {'S', BTN_ZR},
+        {VK_RETURN, BTN_PLUS}, {VK_BACK, BTN_MINUS}, {'J', BTN_LEFT}, {'I', BTN_UP}, {'L', BTN_RIGHT}, {'K', BTN_DOWN},
+    };
+    if (!(g_x_synth == 1) && (0 == g_keyboard_player || scripted_run() || g_pilot_state)) {
+        for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) if (key_for(0, map[i].vk, map[i].bit)) buttons |= 1ull << map[i].bit;
+        x = (key_for(0, VK_RIGHT, 18) - key_for(0, VK_LEFT, 16)) * STICK_MAX;
+        y = (key_for(0, VK_UP, 17) - key_for(0, VK_DOWN, 19)) * STICK_MAX;
+    }
+    if (sdl_on()) {
+        if (devices_live() && !in_blocked())
+            for (int p = 0; p < (net_merge() ? 8 : 1); p++) { NnPadState ps; if (!nnpad_get_game(p, &ps)) continue;
+                buttons |= ps.buttons;
+                if (ps.lx || ps.ly) { x = ps.lx; y = ps.ly; }
+                if (ps.rx || ps.ry) { u = ps.rx; v = ps.ry; }
+                if (ps.gc) { if ((unsigned)ps.trig_l > gl) gl = (unsigned)ps.trig_l; if ((unsigned)ps.trig_r > gr) gr = (unsigned)ps.trig_r; } }
+    } else if (x_present(g_source[0]) && devices_live() && !in_blocked()) {
+        const XGamepad *g = &g_x[g_source[0]].st.pad;
+        static const struct { WORD x; int pos, label; } xmap[] = {
+            {0x1000, BTN_B, BTN_A}, {0x2000, BTN_A, BTN_B}, {0x4000, BTN_Y, BTN_X}, {0x8000, BTN_X, BTN_Y},
+            {0x0100, BTN_L, BTN_L}, {0x0200, BTN_R, BTN_R}, {0x0010, BTN_PLUS, BTN_PLUS}, {0x0020, BTN_MINUS, BTN_MINUS},
+            {0x0040, BTN_STICK_L, BTN_STICK_L}, {0x0080, BTN_STICK_R, BTN_STICK_R},
+            {0x0001, BTN_UP, BTN_UP}, {0x0002, BTN_DOWN, BTN_DOWN}, {0x0004, BTN_LEFT, BTN_LEFT}, {0x0008, BTN_RIGHT, BTN_RIGHT},
+        };
+        for (size_t i = 0; i < sizeof xmap / sizeof xmap[0]; i++) if (g->buttons & xmap[i].x) buttons |= 1ull << (g_label_layout ? xmap[i].label : xmap[i].pos);
+        if (g->lt >= 85) buttons |= 1ull << BTN_ZL;
+        if (g->rt >= 85) buttons |= 1ull << BTN_ZR;
+        if (g->lx || g->ly) { x = g->lx < -STICK_MAX ? -STICK_MAX : g->lx; y = g->ly < -STICK_MAX ? -STICK_MAX : g->ly; }
+        u = g->rx < -STICK_MAX ? -STICK_MAX : g->rx; v = g->ry < -STICK_MAX ? -STICK_MAX : g->ry;
+    }
+    if (gl > 0x7fff / 4) buttons |= 1ull << BTN_L;
+    if (gr > 0x7fff / 4) buttons |= 1ull << BTN_R;
+    *b = buttons; *lx = x; *ly = y; *rx = u; *ry = v;
+    return 1;
+}
 int nnhid_kb_player(void) { hid_setup(); return g_keyboard_player; }
 /* U1, the Controls page's test area: what player <id>'s controller and keyboard hold right now, as the game would get it
  * (configured bindings), without any effect on the game (no sampling number, no sequence) and also while the menu is open.
@@ -882,7 +939,7 @@ uint64_t nnhid_menu_buttons(void) {
     for (int id = 0; id < 8; id++) {
         if (sdl_on()) {
             NnPadState ps;
-            if (nnpad_get(id, &ps)) { b |= ps.buttons; if (abs(ps.lx) > abs(lx)) lx = ps.lx; if (abs(ps.ly) > abs(ly)) ly = ps.ly; }
+            if (nnpad_get_menu(id, &ps)) { b |= ps.buttons; if (abs(ps.lx) > abs(lx)) lx = ps.lx; if (abs(ps.ly) > abs(ly)) ly = ps.ly; }      /* (2026-12-07) never waits (nnpad_sdl.c) */
             continue;
         }
         int slot = g_source[id];
@@ -902,7 +959,7 @@ uint64_t nnhid_menu_buttons(void) {
         if (abs(g->ly) > abs(ly)) ly = g->ly;
         { XState ex; if (x_get_state_ex && !g_x_synth && x_get_state_ex((DWORD)slot, &ex) == 0 && (ex.pad.buttons & 0x0400)) b |= 1ull << 16; }      /* U1: Guide */
     }
-    if (sdl_on()) { unsigned nnpad_menu_keys(void); unsigned k = nnpad_menu_keys(); b |= (uint64_t)(k & 1) << 16 | (uint64_t)(k >> 1 & 1) << 17; }
+    if (sdl_on()) { unsigned nnpad_menu_keys_nowait(void); unsigned k = nnpad_menu_keys_nowait(); b |= (uint64_t)(k & 1) << 16 | (uint64_t)(k >> 1 & 1) << 17; }
     if (lx < -STICK_MAX / 2) b |= 1ull << BTN_LEFT;
     if (lx > STICK_MAX / 2) b |= 1ull << BTN_RIGHT;
     if (ly > STICK_MAX / 2) b |= 1ull << BTN_UP;
@@ -1093,13 +1150,41 @@ static int vib_slot(uint32_t handle, uint32_t *id, uint32_t *dev) {
     *id = (handle >> 8) & 0xff; *dev = (handle >> 16) & 0xff;
     return (handle & 0xff) == 3 && *id < 8 && *dev < 2;
 }
+/* (2026-12-06, owner: "rumble works everywhere but in the ranked matches") the pads of this PC that feel npad id's rumble.
+ * Online (net_merge) every pad of this PC plays port 1, and in a rollback match this PC's fighter is port
+ * rbn_local_player() + 1: the joiner's fighter is npad 1, which has no device here (its rumble went nowhere), and a pad
+ * merged into port 1 from another slot (a GameCube adapter's port 4) never felt npad 0's. So online the rumble of this
+ * PC's fighter goes to every pad of this PC, the other fighter's to none. SSBU_RUMBLE_MAP=0: as before (npad id = slot). */
+static int vib_targets(uint32_t id, int out[8]) {
+    if (id > 7) return 0;
+    static int off = -1; if (off < 0) { const char *e = getenv("SSBU_RUMBLE_MAP"); off = e && e[0] == '0'; }
+    if (off || !sdl_on() || !net_merge()) { out[0] = (int)id; return 1; }
+    int rbn_started(void), rbn_local_player(void), rbn_spectating(void);
+    int mine = rbn_started() ? (rbn_spectating() ? -1 : rbn_local_player()) : 0;
+    if ((int)id != mine) return 0;
+    /* (2026-12-07, Chino: a Pro Controller and four GameCube ports, every rumble sent five times, and the pads' reads waited
+     * for it: online fights stuttered) only the pad that played last (nnpad_sdl.c nnpad_active_player), else the first one */
+    int a = nnpad_active_player();
+    if (a >= 0 && nnpad_present(a)) { out[0] = a; return 1; }
+    for (int p = 0; p < 8; p++) if (nnpad_present(p)) { out[0] = p; return 1; }
+    return 0;
+}
+static int vib_gc_mounted(uint32_t id) {                    /* a GameCube controller of the adapter feels npad id's rumble */
+    int t[8], n = vib_targets(id, t);
+    for (int k = 0; k < n; k++) if (nnpad_is_gc(t[k])) return 1;
+    return 0;
+}
 static void vib_apply(uint32_t id) {
     int slot = g_source[id];
     if (sdl_on()) {                                         /* SDL: the low band to the low-frequency (large) motor, the high band to the high-frequency one */
         float lo = 0, hi = 0;
         for (int d = 0; d < 2; d++) if (g_vib[id][d].set) { if (g_vib[id][d].v[0] > lo) lo = g_vib[id][d].v[0]; if (g_vib[id][d].v[2] > hi) hi = g_vib[id][d].v[2]; }
         if (!devices_live()) lo = hi = 0;
-        nnpad_rumble((int)id, lo, hi);
+        int t[8], n = vib_targets(id, t);
+        for (int k = 0; k < n; k++) nnpad_rumble(t[k], lo, hi);
+        {   static int said[8] = {-1, -1, -1, -1, -1, -1, -1, -1};      /* (2026-12-06) the log: where port id's rumble goes, once per change */
+            int code = n ? t[0] * 16 + n : 0;
+            if ((lo > 0 || hi > 0) && said[id] != code) { said[id] = code; printf("nn::hid: rumble of port %u: %d pad(s) of this PC%s (first slot %d)%c", id + 1, n, net_merge() ? ", online" : "", n ? t[0] + 1 : 0, 10); fflush(stdout); } }
         return;
     }
     if (!x_set_state || !x_present(slot)) return;
@@ -1124,7 +1209,7 @@ static void hid_GetVibrationDeviceInfo(Ctx *c) {            /* (VibrationDeviceI
     uint32_t handle = rd32(A1);
     uint32_t style = handle & 0xff;
     uint32_t gid = (handle >> 8) & 0xff;
-    int gc_mounted = style == 8 && gid < 8 && ((gid == 7 && g_gc_test_mounted) || (sdl_on() && nnpad_is_gc((int)gid)));
+    int gc_mounted = style == 8 && gid < 8 && ((gid == 7 && g_gc_test_mounted) || (sdl_on() && vib_gc_mounted(gid)));
     if (gc_mounted) {
         wr32(A0, 2);                                        /* VibrationDeviceType_GcErm: the GameCube controller's eccentric motor */
         wr32(A0 + 4, (handle >> 16 & 0xff) == 0 ? 1 : 2);
@@ -1167,7 +1252,7 @@ static int gc_handle_check(Ctx *c, uint32_t handle, const char *what) {      /* 
     uint32_t style = handle & 0xff, id = (handle >> 8) & 0xff, dev = (handle >> 16) & 0xff;
     if (!((style >= 3 && style <= 8) || style == 13 || style == 32 || style == 33) || !(id < 8 || id == 0x10 || id == 0x20) || dev > 2)
         guest_trap(what, c->x[30] - 4);
-    return style == 8 && id < 8 && ((id == 7 && g_gc_test_mounted) || (sdl_on() && nnpad_is_gc((int)id)));      /* a mounted device: a controller of the GameCube adapter (or the self-test's) */
+    return style == 8 && id < 8 && ((id == 7 && g_gc_test_mounted) || (sdl_on() && vib_gc_mounted(id)));      /* a mounted device: a controller of the GameCube adapter (or the self-test's) */
 }
 static void hid_SendVibrationGcErmCommand(Ctx *c) {         /* (const VibrationDeviceHandle &, const VibrationGcErmCommand &) */
     uint32_t handle = rd32(A0), id = (handle >> 8) & 0xff;
@@ -1178,9 +1263,10 @@ static void hid_SendVibrationGcErmCommand(Ctx *c) {         /* (const VibrationD
     if (!mounted || command > 2) return;
     g_gc_erm[id] = command;
     int slot = g_source[id];
-    if (sdl_on() && nnpad_is_gc((int)id)) {                  /* the adapter's rumble motor: Start = on, Stop / StopHard = off */
+    if (sdl_on() && vib_gc_mounted(id)) {                    /* the adapter's rumble motor: Start = on, Stop / StopHard = off */
         float v = command == 1 && devices_live() ? 1.0f : 0.0f;
-        nnpad_rumble((int)id, v, v);
+        int t[8], n = vib_targets(id, t);                    /* (2026-12-06) online: every pad of this PC, for its own fighter only */
+        for (int k = 0; k < n; k++) nnpad_rumble(t[k], v, v);
         return;
     }
     if (x_set_state && x_present(slot)) {

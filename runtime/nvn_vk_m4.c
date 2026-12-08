@@ -1240,6 +1240,8 @@ static void variants_known(const SSrc *src, uint64_t hb) {
     }
 }
 static int g_pix_ready;
+int g_vk_eager_libs = 1;                           /* 2026-12-07, low-RAM work: 0 = a program handed over gets its stages, but its stage libraries only when a pipeline needs them (SSBU_VK_EAGER_LIBS=0) */
+int g_vk_announce = 1;                              /* 2026-12-07, low-RAM work: 0 = a container met is NOT made whole into memory (SSBU_VK_ANNOUNCE=0) */
 static LONG64 g_pix_ambiguous;
 static uint8_t g_pix_announced[1024];
 static int pix_find(uint64_t hb, int *files);
@@ -1284,9 +1286,10 @@ static void job_prog(Job *j) {
         cont_learn(pc);
         LeaveCriticalSection(&g_sh_lock);
     }
-    if (D.has_gpl && !g_offline && gpl_sep() && !(fs && j->sshade) && stage_fits_universal(vs) && (!fs || stage_fits_universal(fs))) { int lh; stagelib_ensure(vs, 0, &lh); if (fs) stagelib_ensure(fs, 0, &lh); else stagelib_ensure(vs, 1, &lh); }      /* SSBU_VK_GPL=2: a library per stage (a program without a fragment stage: both forms of its vertex stage) */
+    if (D.has_gpl && !g_offline && gpl_sep() && !(fs && j->sshade) && stage_fits_universal(vs) && (!fs || stage_fits_universal(fs))) { int lh; if (!g_vk_eager_libs) goto libs_later; stagelib_ensure(vs, 0, &lh); if (fs) stagelib_ensure(fs, 0, &lh); else stagelib_ensure(vs, 1, &lh); }      /* SSBU_VK_GPL=2: a library per stage (a program without a fragment stage: both forms of its vertex stage) */
     else
     if (D.has_gpl && !g_offline && !j->prep) { int lh; pairlib_ensure(vs, fs, 1, fs ? j->sshade : 0, &lh); }      /* session 9: the pair's shaders compiled now, without pass formats; a draw links */
+libs_later:                                        /* (low-RAM: the stage libraries are made by pipe_build, when a pipeline needs them) */
     NVK_GUESS(vs, fs, j) if (!g_predict || j->prep) return;
     EnterCriticalSection(&g_sh_lock);
     PairRec *pr = pair_get(vs, fs);
@@ -1359,7 +1362,7 @@ static PrepFile g_prep_file[1024];
  * nvnProgramSetShaders outside a fight wait for that queue). why: 0 a pool was laid over its code, 1 one of its programs was handed over. */
 static void pix_announce(int f, int why) {
     char path[400];
-    if (f < 0 || f >= 1024) return;
+    if (f < 0 || f >= 1024 || !g_vk_announce) return;
     EnterCriticalSection(&g_sh_lock);
     int was = g_pix_announced[f];
     g_pix_announced[f] = 1;
@@ -1653,7 +1656,7 @@ static void prewarm_start(void) {
     g_cscan_log = getenv("SSBU_VK_CSCAN_LOG") && atoi(getenv("SSBU_VK_CSCAN_LOG"));
     if (getenv("SSBU_VK_CSCAN_STEP") && atoi(getenv("SSBU_VK_CSCAN_STEP")) >= 8) g_cscan_step = (uint64_t)atoi(getenv("SSBU_VK_CSCAN_STEP")) & ~7ull;
     if (getenv("SSBU_VK_CSCAN_REACH") && atoi(getenv("SSBU_VK_CSCAN_REACH")) > 0) g_cscan_reach = (uint64_t)atoi(getenv("SSBU_VK_CSCAN_REACH"));
-    int ahead = !(getenv("SSBU_VK_PREWARM") && !atoi(getenv("SSBU_VK_PREWARM")));
+    int ahead = getenv("SSBU_VK_PREWARM") ? atoi(getenv("SSBU_VK_PREWARM")) != 0 : !gfx_options()->low_mem;      /* 2026-12-07: off in the low-memory mode (gfx_options.h low_mem) */
     FILE *fp = ahead ? fopen(vkc_file(VK_PIPES_BIN), "rb") : NULL;
     if (fp) {
         fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
@@ -1664,7 +1667,7 @@ static void prewarm_start(void) {
         qsort(g_pw_rec, (size_t)g_pw_n, sizeof(PipeRec), piperec_cmp);
         for (int i = 0; i < g_pw_n; i++) if (g_pw_rec[i].magic == PIPEREC_MAGIC && nvk_vl_rec_ok(&g_pw_rec[i].k) && (!kept || memcmp(&g_pw_rec[kept - 1], &g_pw_rec[i], sizeof(PipeRec)))) g_pw_rec[kept++] = g_pw_rec[i];
         g_pw_n = kept; NVK_GUESS_START()
-    } else printf(ahead ? "nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC; stages and pipelines are made when the game hands its programs over\n" : "nvn_vk: SSBU_VK_PREWARM=0: the pipeline list of earlier runs is not read\n");
+    } else printf(ahead ? "nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC; stages and pipelines are made when the game hands its programs over\n" : "nvn_vk: SSBU_VK_PREWARM=0 or the low-memory mode: the pipeline list of earlier runs is not read\n");
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     g_pw_nthread = (int)si.dwNumberOfProcessors - 2;
@@ -1678,6 +1681,9 @@ static void prewarm_start(void) {
     g_pw_t0 = tk();
     for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = CreateThread(NULL, 0, pw_main, (void *)(uintptr_t)i, 0, NULL);
     g_m4_on = !(getenv("SSBU_VK_HANDOVER") && !atoi(getenv("SSBU_VK_HANDOVER")));
+    if (gfx_options()->low_mem) { g_vk_eager_libs = 0; g_vk_announce = 0; }      /* 2026-12-07, low-memory mode: ~0.5 GB each (env below wins) */
+    if (getenv("SSBU_VK_EAGER_LIBS")) g_vk_eager_libs = atoi(getenv("SSBU_VK_EAGER_LIBS")) != 0;
+    if (getenv("SSBU_VK_ANNOUNCE")) g_vk_announce = atoi(getenv("SSBU_VK_ANNOUNCE")) != 0;
     printf("nvn_vk: %d pipelines listed in ../cache/vk/pipes.bin; %d worker threads; programs are handed to them when the game sets their shaders: %s; key prediction: %s\n", g_pw_n, g_pw_nthread,
            g_m4_on ? "yes" : "no (SSBU_VK_HANDOVER=0)", g_predict ? "blind (SSBU_VK_PREDICT=1)" : g_scan_on ? "look-ahead of every batch" : D.has_eds3 ? "none (SSBU_VK_LOOKAHEAD=0)" : "none (blend state is part of the key on this GPU)");
     if (!(getenv("SSBU_VK_PREWARM_BENCH") && atoi(getenv("SSBU_VK_PREWARM_BENCH")))) prep_start();      /* PR #33: the bench measures the prewarm alone (vkd_init) */

@@ -1448,6 +1448,7 @@ void host_fixed_random_reseed(uint64_t seed) {
     g_fr_state = seed * 0x9E3779B97F4A7C15ull + 1; g_fr_mode = 2; g_fr_after = 0;
     InterlockedExchange(&g_fr_lock, 0);
     printf("fixed seed: nn::os::GenerateRandomBytes from the agreed match seed on (%ld calls before)\n", (long)g_fr_calls);
+    { void host_match_clock_on(uint64_t s); host_match_clock_on(seed); }      /* (2026-12-06, nntime.c) the same clock on both PCs too */
 }
 int host_fixed_random(void *buffer, uint64_t size, const char *who, uint64_t lr) {
     if (g_fr_mode < 0) { const char *e = getenv("SSBU_FIXED_SEED"); if (e && *e) { g_fr_state = strtoull(e, NULL, 0) * 0x9E3779B97F4A7C15ull + 1; g_fr_mode = 1; } else g_fr_mode = 0; }

@@ -24,6 +24,11 @@
 #       sudo ssbu-ladder-invite <name>                a one-use invitation code for a player (it goes in the game's
 #                                                     graphics.ini as ladder_invite = <code>)
 #       sudo ssbu-account list | rename <old> <new> | ban <name> | unban <name> | delete <name>    the players' accounts
+#       sudo ssbu-account merge <keep> <other> | merge-machines | season-new <name> | reviews | approve <id> | void <id>
+#                                                     (2026-12-01) ranks: accounts, seasons and the games waiting for review
+#   Ranks admin panel on /ladder: its key is made once in /etc/ssbu-ladder-admin.key (sudo cat it, paste it in the page).
+# Live streams (live.py, next to ssbu_lobby.py; with the ladder): /live shows the fights being played and the players'
+#   streams (their YouTube channel, or this server's video: run deploy_live.sh too, for MediaMTX).
 # Tournaments (tournament.py, next to ssbu_lobby.py; with the ladder): made and played in the game (F1 > Tournament), the
 #   brackets on https://<domain>/tournaments. By default any account may make one; to allow only some:
 #       sudo LADDER_OPEN=1 TOURNAMENT_ADMINS="Rober,napky" bash deploy_lobby.sh
@@ -52,6 +57,7 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || { echo "python 3
 
 install -d -m 755 /opt/ssbu-lobby
 install -m 644 "$HERE/ssbu_lobby.py" /opt/ssbu-lobby/ssbu_lobby.py
+install -m 644 "$HERE/ratelimit.py" /opt/ssbu-lobby/ratelimit.py        # (2026-12-05, security: its limits)
 LADDER_ARGS=""
 if [ "$LADDER" = auto ] && [ ! -f "$HERE/ladder.py" ]; then
     echo "note: ladder.py is not next to this script: no ranked ladder"; LADDER=off
@@ -61,7 +67,20 @@ if [ "$LADDER" != off ] && [ "$LADDER" != 0 ]; then
     install -m 644 "$HERE/ladder.py" /opt/ssbu-lobby/ladder.py
     if [ -f "$HERE/tournament.py" ]; then install -m 644 "$HERE/tournament.py" /opt/ssbu-lobby/tournament.py   # (tournaments: with the ladder)
     else echo "note: tournament.py is not next to this script: no tournaments"; fi
+    if [ -f "$HERE/live.py" ]; then install -m 644 "$HERE/live.py" /opt/ssbu-lobby/live.py   # (2026-12-04) /live: the players' streams
+    else echo "note: live.py is not next to this script: no /live page"; fi
+    # (2026-12-01) the rank emblems of /ladder: a ranks/ folder next to this script, else the repository's media/ranks
+    RANKS_SRC=""
+    for d in "$HERE/ranks" "$HERE/../../media/ranks"; do [ -f "$d/master.png" ] && { RANKS_SRC="$d"; break; }; done
+    if [ -n "$RANKS_SRC" ]; then install -d -m 755 /opt/ssbu-lobby/ranks; install -m 644 "$RANKS_SRC"/*.png /opt/ssbu-lobby/ranks/
+    else echo "note: no ranks/ folder (media/ranks) next to this script: /ladder shows no rank emblems"; fi
     LADDER_ARGS=" --ladder-db /var/lib/ssbu-lobby/ladder.db"
+    # (2026-12-01) the ranks' admin panel (/ladder): a key made once, readable by the service only
+    if [ ! -s /etc/ssbu-ladder-admin.key ]; then
+        umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(18))' > /etc/ssbu-ladder-admin.key; umask 022
+        echo "the ranks' admin key is in /etc/ssbu-ladder-admin.key (sudo cat /etc/ssbu-ladder-admin.key)"
+    fi
+    LADDER_ARGS="$LADDER_ARGS --ladder-admin-key /etc/ssbu-ladder-admin.key"
     [ -n "$LADDER_OPEN" ] && [ "$LADDER_OPEN" != 0 ] && LADDER_ARGS="$LADDER_ARGS --ladder-open"
     if [ -n "$TOURNAMENT_ADMINS" ]; then
         [[ "$TOURNAMENT_ADMINS" =~ ^[^\"]+$ ]] || { echo "TOURNAMENT_ADMINS: account names, comma-separated, without quotes"; exit 1; }
@@ -70,6 +89,7 @@ if [ "$LADDER" != off ] && [ "$LADDER" != 0 ]; then
 fi
 # a fixed system user (not DynamicUser): the ladder's database is written both by the service and by ssbu-ladder-invite
 id ssbu-lobby >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ssbu-lobby
+if [ -f /etc/ssbu-ladder-admin.key ]; then chgrp ssbu-lobby /etc/ssbu-ladder-admin.key; chmod 640 /etc/ssbu-ladder-admin.key; fi   # (the service reads it)
 cat > /usr/local/bin/ssbu-ladder-invite <<'EOF'
 #!/bin/sh
 # a one-use invitation code for the lobby's ranked ladder: ssbu-ladder-invite <player name>
@@ -85,7 +105,12 @@ case "$1" in
   list)   exec $L --account-list ;;
   rename) [ -n "$2" ] && [ -n "$3" ] || { echo "usage: ssbu-account rename <old name> <new name>"; exit 1; }; exec $L --account-rename "$2" "$3" ;;
   ban|unban|delete) [ -n "$2" ] || { echo "usage: ssbu-account $1 <name>"; exit 1; }; exec $L --account-$1 "$2" ;;
-  *) echo "usage: ssbu-account list | rename <old> <new> | ban <name> | unban <name> | delete <name>"; exit 1 ;;
+  merge)  [ -n "$2" ] && [ -n "$3" ] || { echo "usage: ssbu-account merge <keep> <other>"; exit 1; }; exec $L --account-merge "$2" "$3" ;;
+  merge-machines) exec $L --merge-machines ;;
+  season-new) [ -n "$2" ] || { echo "usage: ssbu-account season-new <name>"; exit 1; }; exec $L --season-new "$2" ;;
+  reviews) exec $L --review-list ;;
+  approve|void) [ -n "$2" ] || { echo "usage: ssbu-account $1 <game id>"; exit 1; }; exec $L --game-$1 "$2" ;;
+  *) echo "usage: ssbu-account list | rename <old> <new> | ban <name> | unban <name> | delete <name> | merge <keep> <other> | merge-machines | season-new <name> | reviews | approve <id> | void <id>"; exit 1 ;;
 esac
 EOF
 chmod 755 /usr/local/bin/ssbu-account

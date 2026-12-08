@@ -36,7 +36,7 @@ match over RB messages (16) addressed to each other. The lobby counts the pair T
 between them. On the public lobby code an RB message to one player is relayed only to the player matched with the
 sender (or a player of its Local Wireless room). An older lobby ignores op 2 (the game then says "older lobby").
 
-Ranked ladder (lobby 1.5, --ladder-db, ladder.py): Glicko-2 over Bo3 sets of rollback matches between invited players.
+Ranked ladder (lobby 1.5, --ladder-db, ladder.py): Glicko-2 ratings; since 2026-12-01 over every rated game (see Ranks).
 JOIN may end (after the 'M''S' block) with 'L''D' + version u8 (1) + ladder id[16] + HMAC-SHA256(key, JOIN nonce)[32] +
 flags u8 (1: key[32] + invitation length u8 + invitation follow: the sign-up, sent until the lobby says "ranked"). WELCOME
 then ends with 'L''D' + status u8 (1 ranked, 0 not, 2 unknown id: sign up again) + rating u16 + RD u16 + wins u16 +
@@ -51,7 +51,14 @@ that seq): 1 sign up, 2 withdraw, 3 create (name[32], bo, bo of the top 8, bo of
 4 start, 5 cancel, 6 seeding mode (u8: 0 rating, 1 random, 2 manual), 7 move a seed (from u8, to u8), 8 disqualify
 (entrant u8), 9 a set's result (set u16, winner i8: 0 / 1 side, -1 clear), 10 a stage step (set u16, length u8, stage
 name), 11 ready at the set-up (fighter u64, confirm u8), 12 not ready, 13 check in, 14 open the check-in (organizer).
-Ops 10-12 always act on the player's own set (the tournament id is not read). TOURNEY_STATE (30): acknowledged seq u16 + text
+Ops 10-12 always act on the player's own set (the tournament id is not read).
+(2.7) 20 watch a set (set u16; 0xFFFF stops): any game of the build, no account needed. The watcher's TOURNEY_STATE then has
+"wt <tournament> <set> <group key hex> <go 0/1> <game> <on 0/1> <seat> <A> vs <B>" while the set is played; the set's players get
+"sp <group key hex> <watchers>": player 1 waits a few seconds for the watchers' HELLO in that RB_GROUP before it proposes.
+(2.9, 2026-12-06) op 20 may end with ready u8 (1: the watcher's game is on its main menu, able to go to the fight; an
+older game sends nothing: always ready). Both players ready, the game starts only when every seated watcher is ready, or
+after rules["watch_wait"] s ("spw <watchers not ready> <s left>" to the players). 21 a cut game's choice (u8: 1 play
+again, 2 dispute; "cut ..." line, see t_set_lines). 22 a mod (organizer: on u8 + account name[32]). TOURNEY_STATE (30): acknowledged seq u16 + text
 lines (the player's own view: the list, its set, the stage procedure; see t_state). TOURNEY_DOC (31): tournament id u32 +
 version u32 + chunk index u8 + chunks u8 + a piece of the bracket's text (t_doc), sent when the game's version is older.
 A tournament player who searches a rollback match (MATCH op 2) is paired only with the opponent of its set, once both are
@@ -85,10 +92,18 @@ rollback search, 0 outside one): a match in another room starts it again at 0-0,
 (a game that loses the lobby for a moment and comes back to the same room keeps it). Both fighters
 are told when their match starts and after each counted result; the game shows it over the fight (menu.cpp).
     28 SCORE        lobby:  the other fighter's address u32, wins u16, losses u16 (the one told), wins u16, losses u16 (the other),
-                            name[32] (the one told), name[32] (the other): the ladder name, else the lobby name
+                            name[32] (the one told), name[32] (the other): the ladder name, else the lobby name; then
+                            (2026-12-01) rank u8 (the one told), rank u8 (the other): ladder.py's rank codes
     43 ROOM_SCORE   lobby:  (2026-11-22) the arena u32, rows u8, then per row name[32], wins u16, losses u16, flags u8
-                            (1 = the one told): the table of a Battle Arena, most wins first, to each of its players every
-                            2 s (room_score_send); the game shows it while no fight is on. An older game drops it.
+                            (1 = the one told; 2026-12-01: bits 1..5 = the player's rank): the table of a Battle Arena,
+                            most wins first, to each of its players every 2 s (room_score_send); the game shows it while
+                            no fight is on. An older game drops it.
+Ranks (2026-12-01, ladder.py): every 1-on-1 rollback game between two accounts is rated by itself once both games' RESULTs
+agree (rate_result); the account is the PC (the 'M''C' block of JOIN). WELCOME's 'L''D' tail and RESULT_ACK end with the
+'R''K' block (rank_block), and RESULT_ACK, once the game is settled, with 'G''M' (ladder_ack): what the game shows after
+each game. Admin: with --ladder-admin-key (a file with a secret), the web page /ladder has an admin panel (log in with the
+key: the browser signs a nonce, the key never travels) to approve or take back games, merge, ban and rename accounts; the
+same from the command line: --account-merge, --merge-machines, --season-new, --review-list, --game-approve, --game-void.
     41 HALL         game:   cookie u64, op u8, argument u32, code[5] (ASCII, NUL padded)        (1.9, 2026-11-21)
     42 HALL_STATE   lobby:  see hall_send
        A HALL is a room where several pairs play rollback matches at the same time (Smash versus, as the 1.6 arena; the
@@ -99,9 +114,38 @@ are told when their match starts and after each counted result; the game shows i
        (its lobby address), 5 accept the challenge of `argument`, 6 decline it, 7 sit at the station `argument` (0: the
        lowest one with a single player, else a new one), 8 stand up, 9 take the challenge back. A player at a full
        station is paired (MATCH op 2) with the other one of its station only, and nobody else is paired with either.
+       (2.1, 2026-12-04) op 2 (LOOK) from a player in no hall: the lobby answers HALL_LIST, the halls of its build and
+       lobby code (every hall is public: the game's Custom Room page lists them under "Join a room").
+       (2.1) op 10 READY / 11 NOT READY: a seated player is ready to start (the game's + in the hall's screen). HALL_STATE
+       then ends with "RD" + this player ready u8 + the other player of its station ready u8: when both are, both games
+       start the match at once (no game waits alone in the fight's loading). Ready goes back to 0 when the station's
+       match is played, and for a player who stands up or sits elsewhere.
+       (2.2, 2026-12-04, owner: "a queue, as in Battle Arenas, and the ones in it watch the match") op 12 QUEUE: in line at
+       the station `argument` (a full one; at a station with a free seat: sits there). The players in line WATCH its
+       matches (spectators fed by the fighters, as in a Battle Arena: the RB_GROUP of key = the station's match id). After a
+       match with a winner the winner stays, the loser goes to the back of the line and the first in line sits (as player
+       2); a draw changes nothing. A free seat (a player stood up or left) is taken by the first in line. Op 13 UNQUEUE:
+       out of the line. State 4 (HP_QUEUED): in a line. HALL_STATE then ends (after "RD") with "SP" + the match id of this
+       player's station or line u32 (new for every match) + this player's seat u8 (0 / 1 the station's players, 2 + i
+       the i-th in its line, 255 none) + that station u8 + it plays u8 + both its players ready u8 + its line's length u8,
+       and "QU" + count u8 + count x (station u8, length u8, length x address u32): every station's line.
+       (2.8, 2026-12-05, owner: "I should see which fighters the others use") op 1 STAY's argument: the CRC-32 of this
+       player's fighter (the low 32 bits of hash40("ui_chara_<name>"); 0 none). HALL_STATE then ends (after "NM") with
+       "CH" + count u8 + count x (station u8, player 1's fighter u32, player 2's fighter u32): every station's fighters.
+    45 HALL_LIST    lobby:  n u8 + n x {code[5], members u8, stations playing u8, name length u8, the maker's name
+                    (UTF-8, at most 32 bytes)}: the fullest first, at most HALL_LIST_MOST; full halls are left out.
     40 ROOM_LEFT    nex_server.py on this host (from 127.0.0.1 only): arena gid u32, the player's public address u32: the
                     players at that address whose count is of that arena start again at 0-0 (they left the room: by its
                     menu, a dropped connection, or the arena closed)
+    44 ARENA_INFO   nex_server.py on this host (from 127.0.0.1 only; 2.0, 2026-12-01): a Battle Arena of no sala, gid u32,
+                    open u8 (0: closed), members u8, most u8, code[5], the host's public address u32, seconds since it was
+                    made u16 (again every 20 s while it is open). The lobby keeps the open arenas (an arena not heard of
+                    for OPEN_ARENA_FOR s is dropped) and tells them to the games at the end of PONG ("OA" block, below),
+                    to the launcher and the web page (/online.json): finding a rival without a group chat.
+    PONG may end with (2.0) "OA" + flags u8 (1: this player is in a Battle Arena now) + arenas where a host waits alone u8
+                    + arenas being played (2 or more members) u8 + n u8 + n x {gid u32, code[5], the host's rank u8
+                    (ladder.py codes), seconds waited u16, name length u8, name (UTF-8)}: the waiting ones, the longest
+                    waiting first, at most 4, never the player's own
 
 Python 3.8+, standard library only. No encryption: run it for people you know."""
 import argparse
@@ -116,11 +160,15 @@ import select
 import socket
 import sqlite3
 import struct
+import zlib
 import sys
 import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ratelimit import Bucket, no_control      # noqa: E402  (2026-12-05, security: next to this file)
 
 try:                         # ladder.py from this file's own directory (python -I leaves that directory out of sys.path)
     import importlib.util
@@ -135,9 +183,21 @@ try:                         # tournament.py, the same way (1.7)
     _spec.loader.exec_module(tournament_mod)
 except (ImportError, OSError):
     tournament_mod = None
+try:                         # (2026-12-04) live.py, the same way: the players' streams on /live
+    _spec = importlib.util.spec_from_file_location("live", os.path.join(os.path.dirname(os.path.abspath(__file__)), "live.py"))
+    live_mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(live_mod)
+except (ImportError, OSError):
+    live_mod = None
+try:                         # (2026-12-05) replays.py, the same way: every online fight's replay (plan/replays.md)
+    _spec = importlib.util.spec_from_file_location("replays", os.path.join(os.path.dirname(os.path.abspath(__file__)), "replays.py"))
+    replays_mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(replays_mod)
+except (ImportError, OSError):
+    replays_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "1.9"
+LOBBY_VERSION = "2.8"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -148,6 +208,9 @@ ARENA, ARENA_STATE = 24, 25                  # 1.6 arena: a queue of players tak
 RB_GROUP = 27                                # 1.7 (2026-11-02): a Battle Arena's group (fighters + spectators, key = the arena)
 RELAY_HB = 32                                # (2026-11-05) a relay near the players says it is up (ssbu_relay.py; 33 is its RELAY)
 RELAY_FOR = 30.0                             # s: a relay whose last RELAY_HB is older is not offered
+ARENA_INFO = 44                              # 2.0 (2026-12-01): from nex_server.py on this host (127.0.0.1 only): an open Battle Arena
+OPEN_ARENA_FOR = 60.0                        # s: an open arena not heard of (nex_server.py repeats them every 20 s) is dropped
+OPEN_ARENAS_SENT = 4                         # waiting arenas at the end of a PONG
 ROOM_LEFT = 40                               # 1.8 (29..33: the tournaments and the relay): from nex_server.py on this host (127.0.0.1 only): a player left a Battle Arena
 SCORE = 28                                   # 1.8 (2026-11-07): the session's wins / losses of the two fighters of a rollback match
 SCORE_IDLE = 3600.0                          # a player's score starts again at 0-0 after an hour without a match
@@ -156,27 +219,51 @@ ROOM_SCORE_FOR = 1200.0                      # s: a player is of a room this lon
 F_STOCKS_FALLS = 4                           # RESULT flag: stocks left = the rule's stocks less the falls (a newer game: its winner is right)
 AR_OUT, AR_WAITING, AR_TURN, AR_PLAYING = range(4)
 HALL, HALL_STATE = 41, 42                    # 1.9 (2026-11-21): a hall, several pairs playing at the same time
-(H_LEAVE, H_STAY, H_LOOK, H_MAKE, H_CHALLENGE, H_ACCEPT, H_DECLINE, H_SIT, H_STAND, H_CANCEL) = range(10)
+HALL_LIST, HALL_LIST_MOST = 45, 20
+HALL_ROSTER, HALL_ROSTER_PAGE = 46, 30      # 2.5 (2026-12-05, owner: "every connected player, with their medal and rating, with a scrollbar")           # 2.1 (2026-12-04): the open halls, for the Custom Room page's "Join a room"
+HALL_LINE_MOST = 6                           # 2.2: players in one station's line (seats 2 .. 7 of its matches)
+HALL_READY_FOR = int(os.environ.get("SSBU_LOBBY_HALL_READY_FOR", "60"))                           # 2.3 (2026-12-04, owner): s a seated player has to press + once everyone is back; then, with a line, to the back of it
+HALL_BACK_FOR = 180                           # 2.3: s after its match started that a game not back yet is taken as back (an older build never says it)
+(H_LEAVE, H_STAY, H_LOOK, H_MAKE, H_CHALLENGE, H_ACCEPT, H_DECLINE, H_SIT, H_STAND, H_CANCEL, H_READY, H_NOT_READY,
+ H_QUEUE, H_UNQUEUE, H_BACK) = range(15)
 HS_OUT, HS_IN, HS_NONE, HS_FULL = range(4)   # HALL_STATE status: not in a hall, in one, no hall with that code, no room (hall / halls full)
-HP_FREE, HP_SEATED, HP_MATCHED, HP_PLAYING = range(4)   # a player in a hall: free, alone at a station, its station is full (go and fight), playing
+HP_FREE, HP_SEATED, HP_MATCHED, HP_PLAYING, HP_QUEUED = range(5)   # a player in a hall: free, alone at a station, its station is full (go and fight), playing
 HALL_CODE = "ABCDEFGHJKLMNPQRSTUVWXY0123456789"
-HALL_MEMBERS, HALL_STATIONS, HALLS_MOST = 30, 16, 64
+HALL_MEMBERS, HALL_STATIONS, HALLS_MOST = 100, 30, 64   # (2.4, owner: 30 stations; the game keeps 30, older ones see 16)
+# 2.4 (2026-12-05, owner: "one Custom Room for everyone, always open, joined at once, up to 100 people"): every hall request
+# (make one, or enter any code) puts the player in THE hall of its build and lobby code, of this code; it is never closed.
+# Empty = the old way (halls made by players, each its own code). HALL_STATE then carries at most HALL_STATE_BYTES (one
+# packet: no IP fragments): the members that matter to this player first, the rest as far as they fit, and "NM" + the
+# whole count u8 at its end.
+HALL_ONE = os.environ.get("SSBU_LOBBY_HALL_ONE", "SMASH").strip().upper()[:5]
+HALL_STATE_BYTES = 1400
+# 2.5 (2026-12-05, owner: "the next match started by itself: it must wait until both press start, and at least 3 s on the
+# Custom Room screen, so one can still leave"): the match of a station starts HALL_GO_AFTER s after both its players pressed
+# + (everyone back); a + from before (sent while the last match was on) does not count: ready is cleared at each result.
+HALL_GO_AFTER = float(os.environ.get("SSBU_LOBBY_HALL_GO_AFTER", "3"))
 HALL_CHALLENGE_FOR, HALL_IDLE_FOR, HALL_PLAY_FOR, HALL_EMPTY_FOR = 30.0, 300.0, 900.0, 600.0
 ARENA_TURN_FOR, ARENA_PLAY_FOR, ARENA_WATCH_FOR, ARENA_LIST = 120.0, 900.0, 3.0, 16
 TOURNEY, TOURNEY_STATE, TOURNEY_DOC = 29, 30, 31   # 1.7 tournaments (tournament.py; 26 is the games' own RB_DIRECT, net_relay.c)
 (T_LOOK, T_SIGNUP, T_WITHDRAW, T_CREATE, T_START, T_CANCEL, T_SEEDMODE, T_MOVE, T_DQ, T_RESULT, T_STAGE, T_READY,
- T_UNREADY, T_CHECKIN, T_OPEN_CHECKIN, T_LADDER_JOIN, T_LADDER_LEAVE) = range(17)
+ T_UNREADY, T_CHECKIN, T_OPEN_CHECKIN, T_LADDER_JOIN, T_LADDER_LEAVE,
+ T_DECIDE, T_PROBLEM, T_HOLD, T_WATCH, T_CUT, T_MOD) = range(23)       # 2.6 (2026-12-05): the organizer decides a game (sid u16, side i8: -1 again) / holds a set (sid u16); a player reports a problem (reason u8)
+# 2.7 (2026-12-05, owner: "pick a set in the bracket and watch it, as in the Ranked rooms"): T_WATCH (set u16; 0xFFFF stops)
+# any player of the tournament's build watches that set from its next game on (see t_watch_set)
+T_PLAY_FOR = 9 * 60.0            # 2.6: s a game is "playing" with no result from either game (7:00 + 2 min): it is played again
 # (2026-11-03) the ladder queue: a player waits for an opponent; two waiting players of the same build are paired (the
 # closest ratings first) into a ladder match, a one-set tournament (tournament.py kind "ladder") played exactly as a
 # tournament set (stage strikes, fighters, the match starting by itself); when the set is over both ratings change.
-LADDER_RULES = {"kind": "ladder", "bo": 3, "bo_top8": 3, "bo_finals": 3, "bans": 2, "stocks": 3, "checkin": False,
+LADDER_RULES = {"kind": "ladder", "bo": 3, "bo_top8": 3, "bo_finals": 3, "bans": 3, "stocks": 3, "checkin": False,
                 "noshow": 300, "turn_for": 60, "organizer_name": "Ladder"}
 LADDER_RESULT_FOR = 180.0     # s: the game shows the last ladder set's result (rating before / after) this long
 LADDER_DC_FRAMES = 2 * 60 * 60  # (2026-11-03) a ladder game cut by a disconnection after 2 min of fight (frames):
 LADDER_DC_SILENT = 5.0          #   the player whose game lost the lobby too (gone, or silent this many s) loses the set
 LADDER_GONE_FOR = float(os.environ.get("SSBU_LADDER_GONE_FOR", "180"))   # s: a ladder player's game gone this long: the other wins the set (both gone: no set, no rating)
-T_PLAYER_OPS = (T_STAGE, T_READY, T_UNREADY)        # (they act on the player's own set, whatever tournament it looks at)
+T_PLAYER_OPS = (T_STAGE, T_READY, T_UNREADY, T_PROBLEM, T_CUT)
+# (2.9, 2026-12-06) the RESULT flags a cut game's culprit is read from (runtime net_stats.h NET_LADDER_F_*)
+F_PEER_GONE, F_PAD_LOST, F_PEER_STALLED = 2, 8, 16        # (they act on the player's own set, whatever tournament it looks at)
 T_CHUNK, T_LIST, T_REPORT_WAIT, T_ERR_FOR = 1000, 8, 60.0, 8.0
+T_WATCH_SEATS = 6                 # 2.7: watchers of a set player 1 waits for (seats 2..7 of the fight's group); more are fed, not waited for
 LD_UNRANKED, LD_RANKED, LD_UNKNOWN = 0, 1, 2
 LD_COPIED = 3       # (2026-11-09) the identity belongs to another PC (a copied game folder): the game makes a new one and joins again
 OUT_WAIT, OUT_OK, OUT_DRAW, OUT_DISPUTED, OUT_UNRANKED = range(5)
@@ -202,7 +289,9 @@ def hdr(kind):
 
 
 def text(raw):
-    return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+    """a NUL-ended string from a packet, without control characters (2026-12-05: a name with a newline forged log lines,
+    and the WhatsApp bot reads the log)"""
+    return no_control(raw.split(b"\0", 1)[0].decode("utf-8", "replace"))
 
 
 def vip_text(ip):
@@ -270,14 +359,23 @@ class Client:
         self.room_gid = 0         # (2026-11-22) the Battle Arena it was last seen in (a search with its key, its group), 0 = none
         self.room_seen = 0.0      # (when)
         self.room_tx = 0.0        # (when it was last sent the room's table)
+        self.rb_at = 0.0          # (2026-12-01) when it last sent a rollback message to one player, and to whom (its ip):
+        self.rb_to = 0            # it is fighting while these keep coming (/online.json)
         self.hall = None          # 1.9: the Hall it is in
         self.hall_to = None       # (the Client it challenged, and when)
+        self.hall_ready = False   # 2.1: ready to start its station's match (HALL op 10)
+        self.hall_chara = 0       # 2.8: its fighter in the hall (CRC-32 of "ui_chara_<name>", HALL op 1's argument; 0 none)
+        self.hall_back = True     # 2.3: its game is back in the hall after its last match (HALL op 14); the station's next match waits for it
+        self.hall_back_at = 0.0
         self.hall_to_at = 0.0
         self.t_seq = None         # 1.7: the last TOURNEY op done (its seq), its outcome, the tournament it looks at
         self.t_err = ""
         self.t_err_at = 0.0
         self.t_focus = 0
         self.t_have = 0
+        self.t_watch = None       # 2.7: (tournament id, set id) this game watches (T_WATCH), since when
+        self.t_watch_at = 0.0
+        self.t_watch_ready = 1    # 2.9: its game is on the main menu, able to go to the watched fight (an older game: always)
 
 
 class Station:
@@ -289,6 +387,14 @@ class Station:
         self.at = now             # since when it is in its state
         self.last_seed = None
         self.wins = {}            # Client -> matches won at this station against the other one
+        self.queue = []           # 2.2: Clients in line (they watch the matches), the next first
+        self.gid = secrets.randbits(31) | 1     # 2.2: this match's id (the spectators' group key): new after every match
+        self.ready_since = None   # 2.3: since when its next match waits only for the players' + (everyone back), its line not empty
+        self.both_at = None       # 2.5: since when both players pressed + (and everyone is back): the match starts HALL_GO_AFTER s later
+        self.go_told = False      # 2.5: the games were told "both ready" (sp_both) for this wait
+
+    def new_match(self):
+        self.gid = secrets.randbits(31) | 1
 
     def full(self):
         return len(self.players) == 2
@@ -303,6 +409,9 @@ class Hall:
         self.version = 0
         self.empty_since = None
         self.made = now
+        self.owner = ""           # 2.1: the name of the player who made it (HALL_LIST)
+        self.roster_dirty = True  # 2.5: HALL_ROSTER to send (at most once a second, hall_sweep)
+        self.roster_at = 0.0
 
     def station_of(self, c):
         for st in self.stations.values():
@@ -310,10 +419,17 @@ class Hall:
                 return st
         return None
 
+    def line_of(self, c):
+        """2.2: the station in whose line c waits, or None"""
+        for st in self.stations.values():
+            if c in st.queue:
+                return st
+        return None
+
     def state_of(self, c):
         st = self.station_of(c)
         if st is None:
-            return HP_FREE
+            return HP_QUEUED if self.line_of(c) is not None else HP_FREE
         if not st.full():
             return HP_SEATED
         return HP_PLAYING if st.playing else HP_MATCHED
@@ -533,8 +649,9 @@ class TourneyMixin:
         self.t_changed(t, now)
 
     def t_rate(self, t):
-        """(2026-11-03) the ratings of finished sets: a ladder match's set, and every set of a rated tournament won by
-        playing it (not a bye, a forfeit or the organizer's result). Each set once (rules["rated_sets"])."""
+        """(2026-11-03) the record of finished sets: a ladder match's set, and every set of a rated tournament won by
+        playing it (not a bye, a forfeit or the organizer's result). Each set once (rules["rated_sets"]). (2026-12-01)
+        the ratings changed with each game already (rate_result): the set is kept with the ratings before and after it."""
         if self.ladder is None or not t.sets or not (t.is_ladder() or t.rules.get("rated")):
             return
         done = t.rules.setdefault("rated_sets", [])
@@ -552,8 +669,10 @@ class TourneyMixin:
                 ch = list(g.get("chara") or [None, None]) + [None, None]
                 games.append((g.get("winner"), ch[0] if isinstance(ch[0], int) else None, ch[1] if isinstance(ch[1], int) else None))
             try:
+                ra, rb = t.entrants[ea].get("rating"), t.entrants[eb].get("rating")
                 out = self.ladder.record_set(bytes.fromhex(pa), bytes.fromhex(pb), 1 if v["winner"] == ea else 2, sc[0], sc[1],
-                                             t.id if t.is_ladder() else None, games)
+                                             t.id if t.is_ladder() else None, games,
+                                             (ra, rb) if ra is not None and rb is not None else None)   # (its games were rated one by one)
             except ValueError:
                 out = None
             if out is None:
@@ -638,9 +757,31 @@ class TourneyMixin:
             return None
         t, e, sid = a
         side = t.view[sid]["p"].index(e)
-        if not t.go(sid):
+        if not self.t_go(t, sid, time.monotonic()):
             return None, side
         return self.t_client(t, t.view[sid]["p"][1 - side]), side
+
+    def t_go(self, t, sid, now):
+        """2.9 (2026-12-06, owner: "the players wait for the spectators 1 min, give everyone a chance to come"): set sid's game
+        starts once both players are ready (tournament.py go) and every seated watcher's game is ready to watch it, or
+        rules["watch_wait"] s after both were ready"""
+        key = (t.id, sid, (t.procs.get(str(sid)) or {}).get("game"))
+        if not t.go(sid):
+            self.t_go_at.pop(key, None)
+            self.t_go_open.discard(key)
+            return False
+        at = self.t_go_at.setdefault(key, now)
+        return not self.t_watch_wait(t, sid, now, at)[0]
+
+    def t_watch_wait(self, t, sid, now, at=None):
+        """(watchers not ready yet, s left) of set sid's start; (0, 0): nobody is waited for"""
+        key = (t.id, sid, (t.procs.get(str(sid)) or {}).get("game"))
+        at = self.t_go_at.get(key) if at is None else at
+        if at is None:
+            return 0, 0
+        left = int(t.rules.get("watch_wait", 60) - (now - at))
+        waiting = sum(1 for x in self.t_watchers(t, sid)[:T_WATCH_SEATS] if not x.t_watch_ready)
+        return (waiting, left) if waiting and left > 0 else (0, 0)
 
     def on_tourney(self, c, p, now):
         seq, op, tid, have = struct.unpack_from(">HBII", p, 12)
@@ -662,6 +803,8 @@ class TourneyMixin:
     def t_do(self, c, op, tid, args, now):
         if self.tourneys is None:
             return "this lobby has no tournaments (it needs the ladder: --ladder-db)"
+        if op == T_WATCH:                             # 2.7: anyone of the build may watch (no account needed)
+            return self.t_watch_set(c, tid, args, now)
         pid = self.t_pid(c)
         if pid is None:
             return "you need an account on this lobby first (F1 > Online > Your account)"
@@ -671,7 +814,7 @@ class TourneyMixin:
             self.lq_leave(c, "left by the player")
             return None
         if op == T_CREATE:
-            if self.tourney_admins is not None and c.ladder_why.lower() not in self.tourney_admins:
+            if not self.is_tadmin(c.ladder_id):
                 return "only the lobby's organizers can make tournaments here"
             name = t_text(args[:32]) or "%s's tournament" % c.ladder_why
             bo, b8, bf, bans, stocks = args[32:37]
@@ -696,6 +839,15 @@ class TourneyMixin:
                 if sid2 != sid:
                     return "that set is over"
                 t.stage_step(sid, e, args[3:3 + n].decode("ascii", "replace"))
+            elif op == T_PROBLEM:
+                t.problem(sid, t.view[sid]["p"].index(e), args[0] if args else 3)
+                self.say("tournament %d: set %d: %s reported a problem" % (t.id, sid, t.entrants[e]["name"]))
+            elif op == T_CUT:                          # 2.9: Play again / Dispute for a cut game
+                ch = args[0] if args else 0
+                res = t.cut_choice(sid, t.view[sid]["p"].index(e), ch)
+                self.say("tournament %d: set %d: %s chose %s for the cut game" % (t.id, sid, t.entrants[e]["name"], t.CHOICES[ch]))
+                if res == "review" and not self.t_staff_online(t, now):
+                    self.t_auto_cut(t, sid, "disputed, and no organizer or mod is online", now)
             elif op == T_READY:
                 chara, confirm = struct.unpack_from(">QB", args, 0)
                 t.seen_at_setup(sid, e)
@@ -719,7 +871,20 @@ class TourneyMixin:
         elif op == T_CHECKIN:
             t.check_in(pid)
             self.say("tournament %d: %s checked in" % (t.id, c.ladder_why))
-        elif op in (T_START, T_CANCEL, T_SEEDMODE, T_MOVE, T_DQ, T_RESULT, T_OPEN_CHECKIN):
+        elif op in (T_DECIDE, T_HOLD) and t.is_staff(pid) and not org:      # 2.9: a mod decides disputes and holds sets
+            sid, w = struct.unpack_from(">Hb", args + b"\0", 0)
+            if op == T_DECIDE:
+                t.decide(sid, w)
+            else:
+                t.hold(sid)
+            self.say("tournament %d: set %d: the mod %s %s" % (t.id, sid, c.ladder_why, "held it" if op == T_HOLD else "ordered a replay" if w < 0 else "gave the game to side %d" % w))
+        elif op == T_MOD:
+            if not org:
+                return "only the organizer (%s) can do that" % t.rules.get("organizer_name", "?")
+            mid, mname = self.t_account(t_text(args[1:33]))
+            t.set_mod(mid, mname, bool(args[0]))
+            self.say("tournament %d: %s is %s" % (t.id, mname, "a mod" if args[0] else "no mod any more"))
+        elif op in (T_START, T_CANCEL, T_SEEDMODE, T_MOVE, T_DQ, T_RESULT, T_OPEN_CHECKIN, T_DECIDE, T_HOLD):
             if not org:
                 return "only the organizer (%s) can do that" % t.rules.get("organizer_name", "?")
             if op == T_START:
@@ -740,16 +905,97 @@ class TourneyMixin:
             elif op == T_RESULT:
                 sid, w = struct.unpack_from(">Hb", args, 0)
                 t.override(sid, None if w < 0 else w)
+            elif op == T_DECIDE:
+                sid, w = struct.unpack_from(">Hb", args, 0)
+                t.decide(sid, w)
+                self.say("tournament %d: set %d: the organizer %s" % (t.id, sid, "ordered a replay" if w < 0 else "gave the game to side %d" % w))
+            elif op == T_HOLD:
+                sid = struct.unpack_from(">H", args, 0)[0]
+                t.hold(sid)
+                self.say("tournament %d: set %d: held by the organizer" % (t.id, sid))
         else:
             return "unknown request"
         return self.t_changed(t, now)
+
+    # ---- 2.7 (2026-12-05) watching a tournament set, the Ranked Room line's way (the spectators fed by the fighters through
+    # the group RB_GROUP of the game's key). A watcher's game goes to the fight when the set's next game starts ("wt" go: both
+    # players ready); the set's player 1 waits a few seconds for the watchers' HELLO ("sp": the key and how many watch), never
+    # longer (a tournament is not held for a spectator). A game already on is not joined (late watching desynced: off).
+    def t_watch_gid(self, t, sid):
+        """the group key of set sid's current game (a new one for each game)"""
+        game = (t.procs.get(str(sid)) or {}).get("game", 1)
+        return (zlib.crc32(b"tw:%d:%d:%d:%d" % (t.id, sid, game, t.salt & 0xffffffff)) | 0x80000000) & 0xffffffff
+
+    def t_watchers(self, t, sid):
+        """the games watching set sid, the first to come first (its seat in the fight: 2 + its place, up to T_WATCH_SEATS)"""
+        return sorted((x for x in self.by_at.values() if x.t_watch == (t.id, sid)), key=lambda x: x.t_watch_at)
+
+    def t_watch_set(self, c, tid, args, now):
+        sid = struct.unpack_from(">H", args, 0)[0]
+        old = c.t_watch
+        if sid == 0xFFFF:
+            c.t_watch = None
+            if old is not None:
+                self.say("tournament %d: %s stops watching set %d" % (old[0], c.name, old[1]))
+                self.t_tell_set(old, now)
+            return None
+        t = self.tourneys.get(tid)
+        if t is None or t.rules.get("part") != [c.part[0].decode("ascii", "replace"), c.part[1]]:
+            return "no such tournament (or it is for another version of the game)"
+        if t.state != "running" or not 0 <= sid < len(t.sets) or t.view[sid]["state"] not in ("ready", "playing"):
+            return "that set is not being played now"
+        a = self.t_active(c)
+        if a is not None:
+            return "you have a set to play: watch others after it" if not (a[0] is t and a[2] == sid) else "you play that set"
+        c.t_watch_ready = args[2] if len(args) > 2 else 1     # 2.9: its game can go to the fight now
+        if old != (t.id, sid):
+            c.t_watch_at = now
+        c.t_watch = (t.id, sid)
+        if old is not None and old != c.t_watch:
+            self.t_tell_set(old, now)
+        if old != c.t_watch:
+            self.say("tournament %d: %s watches set %d" % (t.id, c.name, sid))
+        self.t_tell_set(c.t_watch, now)
+        return None
+
+    def t_tell_set(self, w, now):
+        """the two players of set w (tournament id, set id) and its watchers get their state again (the watchers changed)"""
+        t = self.tourneys.get(w[0]) if self.tourneys is not None else None
+        if t is None or not 0 <= w[1] < len(t.sets):
+            return
+        for e in t.view[w[1]]["p"]:
+            x = self.t_client(t, e) if e not in (None, tournament_mod.BYE) else None
+            if x is not None:
+                self.t_send(x, now)
+        for x in self.t_watchers(t, w[1]):
+            self.t_send(x, now)
+
+    def t_watch_line(self, c):
+        """"wt <tournament> <set> <key hex> <go 0/1> <game> <on 0/1> <seat> <A> vs <B>" while c watches a set being played
+        (seat: 2.. its place among the watchers, 255 past T_WATCH_SEATS: fed, but not waited for); the watch ends by itself
+        with the set (or when c gets a set of its own to play)"""
+        w = c.t_watch
+        if w is None:
+            return None
+        t = self.tourneys.get(w[0]) if self.tourneys is not None else None
+        sid = w[1]
+        if t is None or t.state != "running" or not 0 <= sid < len(t.sets) or t.view[sid]["state"] not in ("ready", "playing") \
+                or self.t_active(c) is not None:
+            c.t_watch = None
+            return None
+        p = t.procs.get(str(sid)) or {}
+        names = [t.entrants[x]["name"] if x not in (None, tournament_mod.BYE) else "?" for x in t.view[sid]["p"]]
+        place = self.t_watchers(t, sid).index(c)
+        return "wt %d %d %08x %d %d %d %d %s vs %s" % (t.id, sid, self.t_watch_gid(t, sid), 1 if self.t_go(t, sid, time.monotonic()) else 0, p.get("game", 1),
+                                                       1 if p.get("phase") == "playing" else 0, 2 + place if place < T_WATCH_SEATS else 255,
+                                                       names[0], names[1])
 
     def t_changed(self, t, now):
         """save t, and send the new state to its players (and to whoever looks at it)"""
         self.t_rate(t)
         self.tourneys.save(t)
         for x in list(self.by_at.values()):
-            if x.t_focus == t.id or (x.ladder_id is not None and t.find(x.ladder_id.hex()) >= 0):
+            if x.t_focus == t.id or (x.ladder_id is not None and t.find(x.ladder_id.hex()) >= 0) or (x.t_watch is not None and x.t_watch[0] == t.id):
                 self.t_send(x, now)
         return None
 
@@ -758,7 +1004,7 @@ class TourneyMixin:
         r = t.rules
         lines = ["T %d %s %s %d %d %d %d %d %s" % (t.id, t.state, t.seed_mode, r["bo"], r["bo_top8"], r["bo_finals"], r["bans"], r["stocks"],
                                                    r.get("organizer_name", "?")),
-                 "N %s" % t.name,
+                 "N %s" % t.name] + (["W %d" % t.rules["start_at"]] if t.rules.get("start_at") and t.state in ("signup", "checkin") else []) + [   # (2026-12-05) its start time
                  "P s %s" % " ".join(r["starters"]), "P c %s" % " ".join(r["counterpicks"])]
         for i, en in enumerate(t.entrants):
             lines.append("E %d %d %s %s" % (i, 1 if en["dq"] else 0, "-" if en["rating"] is None else "%d" % en["rating"], en["name"]))
@@ -768,6 +1014,19 @@ class TourneyMixin:
             lines.append("S %d %s %d %d %d %s %d %d %d %d" % (i, st["br"], st["round"], -2 if v["p"][0] is None else v["p"][0],
                                                             -2 if v["p"][1] is None else v["p"][1], v["state"],
                                                             -1 if v["winner"] in (None, tournament_mod.BYE) else v["winner"], sc[0], sc[1], v["bo"]))
+        # 2.6 (2026-12-05, owner: an interactive bracket): "G <set> <game> <winning side> <stage> <chara side 0 hex> <chara side 1 hex>"
+        # for each game played; "L <set> <game> <phase> <stage>" for a set being played now; "X <set>" a set waiting for the organizer
+        for key, r in sorted(t.results.items(), key=lambda kv: int(kv[0])):
+            for n, g in enumerate(r.get("games") or []):
+                ch = list(g.get("chara") or [None, None]) + [None, None]
+                lines.append("G %s %d %d %s %s %s" % (key, n + 1, g.get("winner") if g.get("winner") is not None else -1, g.get("stage") or "-",
+                                                      "%x" % ch[0] if isinstance(ch[0], int) else "-", "%x" % ch[1] if isinstance(ch[1], int) else "-"))
+        for i, v in enumerate(t.view):
+            p = t.procs.get(str(i))
+            if v["state"] in ("ready", "playing") and p is not None:
+                lines.append("L %d %d %s %s" % (i, p.get("game", 1), p.get("phase", "-"), p.get("stage") or "-"))
+        for sid, _, _ in t.flags():
+            lines.append("X %d" % sid)
         if t.sets:
             for place, e in t.standings():
                 lines.append("R %d %d" % (place, e))
@@ -776,9 +1035,13 @@ class TourneyMixin:
     def t_state(self, c):
         """the player's own view (TOURNEY_STATE text): the list, the tournament it looks at, its set and what it must do"""
         pid = self.t_pid(c)
-        out = ["acct %d %d" % (1 if pid else 0, 1 if (pid and (self.tourney_admins is None or c.ladder_why.lower() in self.tourney_admins)) else 0)]
+        out = ["acct %d %d" % (1 if pid else 0, 1 if (pid and self.is_tadmin(c.ladder_id)) else 0)]
         if self.tourneys is None:
             out.append("off")
+        else:
+            wl = self.t_watch_line(c)               # 2.7: the set this game watches
+            if wl is not None:
+                out.append(wl)
         if c.t_err and time.monotonic() - c.t_err_at < T_ERR_FOR:     # (an error is shown a few seconds, then it is gone)
             out.append("err %s" % c.t_err)
         ts = [t for t in self.t_list(c.part) if not t.is_ladder()]
@@ -792,6 +1055,11 @@ class TourneyMixin:
                                                  1 if pid == t.organizer else 0, t.name))
         if focus is not None:
             out.append("f %d %d %d" % (focus.id, focus.version, (len(self.t_doc(focus)) + T_CHUNK - 1) // T_CHUNK))
+        # 2.6: "rv <tournament> <set> <in review 0/1> <A> vs <B>: <the set's last line>" for the tournaments this player organizes
+        for t in ts:
+            if pid and t.is_staff(pid) and t.state == "running":      # 2.9: and its mods
+                for sid, inrev, text in t.flags()[:6]:
+                    out.append("rv %d %d %d %s vs %s: %s" % (t.id, sid, inrev, t.side_name(sid, 0), t.side_name(sid, 1), text))
         # (2026-11-02) the player's own tournament (its set, check-in, place), whatever tournament the list shows:
         # "mt <id> <state> <checked in 0/1> <name>" then the "me" lines of it
         own = self.lq_ladder_match(c) or next((t for t in mine if t.state == "running"), None) or next((t for t in mine if t.state == "checkin"), None) \
@@ -825,6 +1093,8 @@ class TourneyMixin:
             elif own.state == "done":
                 place = next((pl for pl, x in own.standings() if x == e), 0)
                 out.append("me %d -1 done %d" % (e, place))
+            elif own.state in ("signup", "checkin"):         # (2.6) signed up: the game knows its own row before the start
+                out.append("me %d -1 %s 0" % (e, own.state))
         return "\n".join(out)
 
     def t_next_line(self, t, e):
@@ -869,9 +1139,32 @@ class TourneyMixin:
         reveal = theirs is not None and first is not None and first != side      # (game 2 on: the winner's fighter, to the loser)
         lines.append("ready %d %d %s %s" % (1 if mine else 0, 1 if theirs else 0, "%016x" % theirs["chara"] if reveal else "-",
                                             tournament_mod.chara_name(theirs["chara"]) if reveal else ""))
-        lines.append("go %d" % (1 if t.go(sid) else 0))
+        now = time.monotonic()
+        lines.append("go %d" % (1 if self.t_go(t, sid, now) else 0))
+        ww = self.t_watch_wait(t, sid, now)              # 2.9: "spw <watchers not ready> <s left>"
+        if ww[0]:
+            lines.append("spw %d %d" % ww)
+        c = p.get("cut")                                 # 2.9: "cut <s left> <culprit: 0 none, 1 me, 2 the other> <my stocks> <theirs> <my choice> <theirs> <why>"
+        if c:
+            st = c.get("stocks") or [-1, -1]
+            cul = c.get("culprit")
+            lines.append("cut %d %d %d %d %d %d %s" % (t.cut_left(sid) or 0, 0 if cul not in (0, 1) else 1 if cul == side else 2,
+                                                       st[side] if st[side] is not None else -1, st[1 - side] if st[1 - side] is not None else -1,
+                                                       c["choice"][side] or 0, c["choice"][1 - side] or 0, c["why"]))
+        # 2.6: "dcw <the disconnected one: 0 me / 1 the other> <seconds left>", "review <why>", "log <the set's last lines>"
+        dl = t.dc_left(sid)
+        if dl is not None:
+            lines.append("dcw %d %d" % (0 if dl[0] == side else 1, dl[1]))
+        if p.get("phase") == "review":
+            lines.append("review %s" % ((p.get("review") or {}).get("why") or "in review by the organizer"))
+        for _, text in ((t.results.get(str(sid)) or {}).get("log") or [])[-3:]:
+            lines.append("log %s" % text)
         if t.featured(sid):
             lines.append("feature %s" % t.featured(sid))
+        ns = t.noshow_left(sid)                          # (2026-12-05) "ns <s left> <0: the other one is missing, 1: this player is>"
+        if ns is not None:
+            lines.append("ns %d %d" % (ns[0], 0 if ns[1] == side else 1))
+        lines.append("sp %08x %d" % (self.t_watch_gid(t, sid), min(len(self.t_watchers(t, sid)), T_WATCH_SEATS)))     # 2.7: its watchers' group, how many to wait for
         return lines
 
     def t_send(self, c, now):
@@ -924,9 +1217,20 @@ class TourneyMixin:
         win = None if win_slot is None else side if win_slot == slot else 1 - side
         why = "a desync" if desyncs else "a disconnection" if flags & 2 else "a player left the match" if flags & 1 else ""
         mine_c = (c0, c1) if slot == 0 else (c1, c0)        # (fighters by side: this side's first)
-        rep["by"][side] = {"win": win, "bad": bool(why), "chara": mine_c if side == 0 else mine_c[::-1], "why": why, "frames": frames}
+        mine_s = (s0, s1) if slot == 0 else (s1, s0)        # (2.9: the stocks left by side, F_STOCKS_FALLS: what the rule reads)
+        rep["by"][side] = {"win": win, "bad": bool(why), "chara": mine_c if side == 0 else mine_c[::-1], "why": why, "frames": frames,
+                           "stocks": list(mine_s) if side == 0 else list(mine_s[::-1]), "flags": flags}
         if len(rep["by"]) == 2:
             self.t_settle(seed, now)
+
+    def t_dropper(self, t, sid, why, now):
+        """(2026-12-05) the set side whose game also lost the lobby (gone, or silent LADDER_DC_SILENT s) in a game cut by a
+        disconnection / a player leaving / one result missing; None: both still there (only the link between them broke)
+        or both gone: nobody is blamed"""
+        if not any(k in why for k in ("disconnection", "left the match", "only one")):
+            return None
+        gone = [k for k, e in enumerate(t.view[sid]["p"]) if (lambda x: x is None or now - x.seen > LADDER_DC_SILENT)(self.t_client(t, e))]
+        return gone[0] if len(gone) == 1 else None
 
     def t_settle(self, seed, now):
         rep = self.t_reports.pop(seed)
@@ -938,18 +1242,34 @@ class TourneyMixin:
         wins = {r["win"] for r in by}
         why = rep.get("why") or next((r["why"] for r in by if r["bad"]), "") or ("a draw" if None in wins else "the two games disagree" if len(wins) > 1 else "")
         counted = False
-        if why and t.is_ladder() and self.lq_dc_loser(t, sid, by, why, now):
+        if why and not t.is_ladder():                  # 2.9 (2026-12-06): the players choose, then the staff or the rule
+            culprit, gone = self.t_culprit(t, sid, rep["by"], why, now)
+            self.t_cut(t, sid, why, self.t_cut_stocks(rep["by"], culprit), culprit, gone, now)
+        elif why and t.is_ladder() and self.lq_dc_loser(t, sid, by, why, now):
             counted = True                          # (the player who lost the connection lost the set: lq_dc_loser)
+        elif why and self.t_dropper(t, sid, why, now) is not None:      # 2.6: who lost the connection is known
+            side = self.t_dropper(t, sid, why, now)
+            names = [t.side_name(sid, 0), t.side_name(sid, 1)]
+            self.t_dc(t, sid, side, now)
+        elif why == "the two games disagree":                          # 2.6: the organizer decides
+            t.dispute(sid, {"why": why, "reports": [{"side": k, "win": r["win"], "frames": r.get("frames")} for k, r in rep["by"].items()]})
+            for e in t.view[sid]["p"]:
+                x = self.t_client(t, e)
+                if x is not None:
+                    x.t_err, x.t_err_at = "the two games disagree on the winner: in review by the organizer", now
+            self.say("tournament %d: set %d: the two games disagree: in review" % (t.id, sid))
         elif why:
-            p = t.proc(sid)
-            if p is not None:
-                p["ready"], p["phase"] = [None, None], "chars"
+            if "desync" in why:                      # 2.6: two desyncs in a set: the organizer is told
+                r = t.results.setdefault(str(sid), {"players": t.view[sid]["p"], "games": [], "winner": None, "by": "games"})
+                r["desyncs"] = r.get("desyncs", 0) + 1
+                if r["desyncs"] == 2:
+                    t.problem(sid, -1, 0)
+            t.replay(sid, why)
             for e in t.view[sid]["p"]:
                 x = self.t_client(t, e)
                 if x is not None:
                     x.t_err, x.t_err_at = "the last game was not counted (%s): play it again" % why, now
             self.say("tournament %d: set %d: a game was not counted (%s)" % (t.id, sid, why))
-            t.changed()
         else:
             counted = True
             w = wins.pop()
@@ -968,11 +1288,142 @@ class TourneyMixin:
                 if x is not None and x.ladder_id is not None:
                     self.ladder_ack(x, seed, OUT_OK if counted else OUT_DISPUTED, o)
 
+    def t_dc(self, t, sid, side, now):
+        """2.6: side's game lost the connection in a game of set sid: played again once back (dc_back s), or the
+        other's at a second time; the one who stayed is told"""
+        names = [t.side_name(sid, 0), t.side_name(sid, 1)]
+        if not t.is_ladder():                         # 2.9: a cut game (nothing is known of its stocks)
+            self.t_cut(t, sid, "%s's game left the lobby during the game" % names[side], None, side, True, now)
+            return
+        res, _ = t.disconnect(sid, side)               # (its own clock: wall time, not the lobby's monotonic one)
+        counted = res == "lost"
+        stay = self.t_client(t, t.view[sid]["p"][1 - side])
+        if stay is not None:
+            back = t.rules.get("dc_back", 300)
+            stay.t_err, stay.t_err_at = ("%s lost the connection a second time: the game is yours" % names[side] if counted else
+                                         "%s lost the connection: if not back in %d:%02d the game is yours" % (names[side], back // 60, back % 60)), now
+        self.say("tournament %d: set %d: %s lost the connection (%s)" % (t.id, sid, names[side], "the game is the other's" if counted else "played again once back"))
+
+    # ---- 2.9 (2026-12-06, owner, after tournament 1): cut games (tournament.py cut): who caused it, the stocks, the staff
+    def t_culprit(self, t, sid, by, why, now):
+        """(side that caused set sid's cut game or None, its game left the lobby). From the lobby's own view first (one
+        game gone or silent: t_dropper), then from the reports: a game says the other went silent or stopped sending its
+        moves (F_PEER_GONE / F_PEER_STALLED), or that its own controller was unplugged (F_PAD_LOST); one report missing
+        while that game is still on the lobby: the missing one."""
+        d = self.t_dropper(t, sid, why, now)
+        if d is not None:
+            return d, True
+        blame = set()
+        for side, r in by.items():
+            f = r.get("flags") or 0
+            if f & (F_PEER_GONE | F_PEER_STALLED):
+                blame.add(1 - side)
+            if f & F_PAD_LOST:
+                blame.add(side)
+        if len(blame) == 1:
+            return blame.pop(), False
+        if len(by) == 1 and "only one" in why:
+            return 1 - next(iter(by)), False
+        return None, False
+
+    @staticmethod
+    def t_cut_stocks(by, culprit):
+        """[side 0, side 1] stocks left at the cut: the report of who did not cause it, else the two when they agree"""
+        rs = [r for s, r in by.items() if s != culprit and r.get("stocks")] or [r for r in by.values() if r.get("stocks")]
+        if not rs:
+            return None
+        if culprit is None and len(rs) == 2 and rs[0]["stocks"] != rs[1]["stocks"]:
+            return None                                  # (a desync: each game saw its own fight)
+        return rs[0]["stocks"]
+
+    def t_cut(self, t, sid, why, stocks, culprit, gone, now):
+        """set sid's game was cut: the players are asked (or the culprit's second cut: the game is the other's)"""
+        names = [t.side_name(sid, 0), t.side_name(sid, 1)]
+        res, _ = t.cut(sid, why, stocks, culprit, gone)
+        by = "" if culprit is None else ", caused by %s" % names[culprit]
+        for k in (0, 1):
+            x = self.t_client(t, t.view[sid]["p"][k])
+            if x is not None:
+                x.t_err, x.t_err_at = (("%s caused a second cut: the game is %s" % (names[culprit], "yours" if k != culprit else names[1 - culprit] + "'s"))
+                                       if res == "lost" else "the game was cut (%s%s): Play again or Dispute" % (why, by)), now
+        self.say("tournament %d: set %d: game cut (%s%s; stocks %s)%s" % (t.id, sid, why, by, "-".join("?" if s is None else str(s) for s in stocks) if stocks else "unknown",
+                                                                     ": the game is the other's (a second cut)" if res == "lost" else ": the players choose"))
+
+    def t_staff_online(self, t, now):
+        """the organizer or one of its mods has a game on the lobby now"""
+        return any(x.ladder_id is not None and t.is_staff(x.ladder_id.hex()) and now - x.seen < 30.0 for x in self.by_at.values())
+
+    def t_auto_cut(self, t, sid, why, now):
+        what, _ = t.auto_cut(sid, why)
+        if what:
+            self.say("tournament %d: set %d: %s: %s" % (t.id, sid, why, what))
+            for k in (0, 1):
+                x = self.t_client(t, t.view[sid]["p"][k]) if t.view[sid]["state"] in ("ready", "playing") else None
+                if x is not None:
+                    x.t_err, x.t_err_at = "%s: %s" % (why, what), now
+
+    def t_account(self, name):
+        """(account id hex, its name) of the account named name (a mod)"""
+        row = self.ladder.db.execute("SELECT id, name FROM players WHERE name = ?", (name,)).fetchone() if self.ladder is not None and name else None
+        if row is None:
+            raise tournament_mod.Error("no account named %r on this lobby" % name)
+        return bytes(row[0]).hex(), row[1]
+
     def t_sweep(self, now):
         """the tournaments' clocks (stage steps, no-shows: tournament.py sweep); a game with one report only after
         T_REPORT_WAIT s: it counts when the other player's game is gone (it closed), else the game is played again"""
         if self.tourneys is None:
             return
+        for t in list(self.tourneys.all.values()):      # (2026-12-05) a tournament with a start time: it starts by itself then
+            at = t.rules.get("start_at") or 0
+            if at and t.state in ("signup", "checkin") and not t.is_ladder() and time.time() >= at:
+                try:
+                    t.start()
+                    self.say("tournament %d \"%s\": started by itself at its time with %d players" % (t.id, t.name, len(t.entrants)))
+                except tournament_mod.Error as ex:
+                    t.cancel()
+                    self.say("tournament %d \"%s\": not started at its time (%s): cancelled" % (t.id, t.name, ex))
+                self.t_changed(t, now)
+        for t in list(self.tourneys.all.values()):      # 2.6: a disconnected player back; a game with no result at all
+            if t.state != "running":
+                continue
+            moved = False
+            for sid, v in enumerate(t.view):
+                if v["state"] not in ("ready", "playing"):
+                    continue
+                dl = t.dc_left(sid)
+                if dl is not None:
+                    x = self.t_client(t, v["p"][dl[0]])
+                    if x is not None and now - x.seen < 3.0 and t.back(sid, dl[0]):
+                        moved = True
+                p = t.procs.get(str(sid)) or {}
+                key = (t.id, sid, p.get("game"))
+                if p.get("phase") == "playing" and dl is None and now - self.t_play_at.get(key, now) > 5.0                         and not any(r["tid"] == t.id and r["sid"] == sid for r in self.t_reports.values()):
+                    gone = [self.t_client(t, v["p"][k]) for k in (0, 1)]
+                    gone = [x is None or now - x.seen > 12.0 for x in gone]        # (12 s: longer than a loading stall)
+                    if gone.count(True) == 1:                  # 2.6: one game closed (or went silent) mid-fight: its clock starts now
+                        self.t_play_at.pop(key, None)
+                        self.t_dc(t, sid, gone.index(True), now)
+                        moved = True
+                        continue
+                if p.get("phase") == "review" and p.get("cut") and not t.is_ladder() and not self.t_staff_online(t, now):
+                    self.t_auto_cut(t, sid, "disputed, and no organizer or mod is online", now)      # 2.9
+                    moved = True
+                    continue
+                if t.go(sid) and key not in self.t_go_open and self.t_go(t, sid, now):              # 2.9: the watchers' wait is over
+                    self.t_go_open.add(key)
+                    moved = True
+                if p.get("phase") == "playing":
+                    at = self.t_play_at.setdefault(key, now)
+                    if now - at > T_PLAY_FOR and not any(r["tid"] == t.id and r["sid"] == sid for r in self.t_reports.values()):
+                        self.t_play_at.pop(key, None)
+                        t.replay(sid, "no result from either game")
+                        self.say("tournament %d: set %d: no result in %d min: played again" % (t.id, sid, T_PLAY_FOR // 60))
+                        moved = True
+                else:
+                    self.t_play_at.pop(key, None)
+            if moved:
+                self.t_changed(t, now)
         for t in list(self.tourneys.all.values()):
             done = t.sweep()
             for sid, what in done:
@@ -981,19 +1432,50 @@ class TourneyMixin:
                 self.t_changed(t, now)
         for seed, rep in list(self.t_reports.items()):
             t0 = self.tourneys.get(rep["tid"])
-            quick = (t0 is not None and t0.is_ladder() and len(rep["by"]) == 1 and now - rep["at"] > 1.0
-                     and self.t_client(t0, t0.view[rep["sid"]]["p"][1 - next(iter(rep["by"]))]) is None)   # (its game left the lobby)
+            other = self.t_client(t0, t0.view[rep["sid"]]["p"][1 - next(iter(rep["by"]))]) if t0 is not None and len(rep["by"]) == 1 else None
+            quick = (t0 is not None and len(rep["by"]) == 1 and now - rep["at"] > 1.0
+                     and (other is None or (not t0.is_ladder() and now - other.seen > LADDER_DC_SILENT)))   # (its game left the lobby; 2.6: a tournament's, or went silent)
             if quick or now - rep["at"] > T_REPORT_WAIT:
                 t = self.tourneys.get(rep["tid"])
                 if t is not None and len(rep["by"]) == 1:
                     missing = 1 - next(iter(rep["by"]))
                     e = t.view[rep["sid"]]["p"][missing]
-                    if e not in (None, tournament_mod.BYE) and self.t_client(t, e) is not None:
-                        rep["why"] = "only one of the two games sent its result"
+                    only = next(iter(rep["by"].values()))
+                    if e not in (None, tournament_mod.BYE) and self.t_client(t, e) is not None and (only["bad"] or only["win"] is None):
+                        rep["why"] = "only one of the two games sent its result"     # (2.6: a complete fight, one report: it counts)
                 self.t_settle(seed, now)
 
     # ---- (2026-11-02) the organizer's web page: log in with the account code, then the same actions as F1 > Tournament
     WEB_LOGIN_FOR = 12 * 3600.0
+    WEB_ADMIN_FOR = 2 * 3600.0         # (2026-12-05, security) an organizer's or the admin's login
+
+    def is_tadmin(self, acc):
+        """(2026-12-05, security) may this account (id bytes) organize tournaments? By account id, never by name (a
+        look-alike name, or a renamed account, took the name)"""
+        if self.tourney_admins is None:
+            return acc is not None
+        if acc is not None and bytes(acc) not in self.tourney_admin_ids and getattr(self, "tadmin_pending", None):
+            self.resolve_tadmins(self.tadmin_pending)    # (a name not made yet when the lobby started: once it exists)
+        return acc is not None and bytes(acc) in self.tourney_admin_ids
+
+    def resolve_tadmins(self, names=None):
+        """--tournament-admins: account ids (32 hex digits) or names; a name is turned into its account's id now (the
+        exact name as it is today); one not found is said, and is no organizer"""
+        if names is None:
+            self.tourney_admin_ids = set()
+        self.tadmin_pending = []
+        for x in (self.tourney_admins or ()) if names is None else list(names):
+            if re.fullmatch(r"[0-9a-f]{32}", x):
+                self.tourney_admin_ids.add(bytes.fromhex(x))
+                continue
+            row = self.ladder.db.execute("SELECT id, name FROM players WHERE name = ?", (x,)).fetchone() if self.ladder is not None else None
+            if row is None:
+                self.tadmin_pending.append(x)
+                if names is None:
+                    self.say("tournaments: organizer %r: no account with that name yet" % x)
+            else:
+                self.tourney_admin_ids.add(bytes(row[0]))
+                self.say("tournaments: organizer %s = account %s" % (row[1], bytes(row[0]).hex()))
 
     def web_call(self, fn, timeout=5.0):
         """from an HTTP thread: run fn(now) on the lobby's thread (the main loop drains web_q), and return its result"""
@@ -1020,6 +1502,9 @@ class TourneyMixin:
     def web_nonce(self, now):
         """a one-use challenge for the login (valid 2 minutes)"""
         self.web_nonces = {n: t for n, t in getattr(self, "web_nonces", {}).items() if t > now}
+        if len(self.web_nonces) >= 5000:               # (2026-12-05, security: never without end; the oldest go)
+            for k in sorted(self.web_nonces, key=self.web_nonces.get)[:2500]:
+                del self.web_nonces[k]
         n = secrets.token_hex(16)
         self.web_nonces[n] = now + 120.0
         return {"nonce": n}
@@ -1038,9 +1523,11 @@ class TourneyMixin:
             raise tournament_mod.Error("that is not an account code (F1 > Online > Account code > Copy)")
         if self.ladder is None:
             raise tournament_mod.Error("this lobby has no accounts")
-        row = self.ladder.db.execute("SELECT key, name, banned FROM players WHERE id = ?", (pid,)).fetchone()
-        if row is None or not hmac.compare_digest(hmac.new(bytes(row[0]), nonce.encode(), hashlib.sha256).digest(), proof):
+        got = self.ladder.resolve(pid)                 # (2026-12-01) an account's own id or an alias of it (a reinstalled game)
+        if got is None or not hmac.compare_digest(hmac.new(got[1], nonce.encode(), hashlib.sha256).digest(), proof):
             raise tournament_mod.Error("no account with that code on this lobby")
+        pid = got[0]
+        row = self.ladder.db.execute("SELECT key, name, banned FROM players WHERE id = ?", (pid,)).fetchone()
         if row[2]:
             raise tournament_mod.Error("that account is banned")
         for tok, v in list(self.web_tokens.items()):
@@ -1049,13 +1536,88 @@ class TourneyMixin:
         tok = secrets.token_hex(16)
         self.web_tokens[tok] = (pid.hex(), row[1], now + self.WEB_LOGIN_FOR)
         self.say("web: %s logged in as organizer" % row[1])
-        return {"token": tok, "name": row[1], "admin": self.tourney_admins is None or row[1].lower() in self.tourney_admins}
+        if self.is_tadmin(pid) and self.tourney_admins is not None:          # (2026-12-05) an organizer's login: 2 h
+            self.web_tokens[tok] = (pid.hex(), row[1], now + self.WEB_ADMIN_FOR)
+        return {"token": tok, "name": row[1], "admin": self.is_tadmin(pid)}
+
+    def web_ladder_login(self, a, now):
+        """(2026-12-01) the ladder's admin panel: the page signs the nonce with the admin key (--ladder-admin-key; the key
+        never travels): {"nonce", "proof": HMAC-SHA256(key, nonce)} -> {"token"}"""
+        nonce = str(a.get("nonce", ""))
+        if getattr(self, "web_nonces", {}).pop(nonce, 0) < now:
+            raise tournament_mod.Error("the login took too long: try again")
+        try:
+            proof = bytes.fromhex(str(a.get("proof", "")))
+        except ValueError:
+            proof = b""
+        if not self.ladder_admin_key or not hmac.compare_digest(hmac.new(self.ladder_admin_key, nonce.encode(), hashlib.sha256).digest(), proof):
+            raise tournament_mod.Error("wrong admin key")
+        self.ladder_admin_tokens = {t: u for t, u in self.ladder_admin_tokens.items() if u > now}
+        tok = secrets.token_hex(16)
+        self.ladder_admin_tokens[tok] = now + self.WEB_ADMIN_FOR      # (2026-12-05: the admin's login lasts 2 h)
+        self.say("web: ladder admin logged in")
+        return {"token": tok}
+
+    def web_ladder(self, token, action, a, now):
+        """(2026-12-01) the ladder's admin panel (/ladder), after web_ladder_login. reviews: the games waiting for the
+        admin (and the latest not counted); approve / void {"id"}: count a game in review / take one back; merge {"keep",
+        "other"}: other's account joins keep's; ban / unban / rename. -> a document, or Error"""
+        if self.ladder is None:
+            raise tournament_mod.Error("this lobby has no ladder")
+        if self.ladder_admin_tokens.get(token or "", 0) < now:
+            raise tournament_mod.Error("log in again (admin key)")
+        name = "admin"
+        if action == "reviews":
+            return {"ok": True, "games": self.ladder.reviews(), "accounts": [r[0] for r in self.ladder.accounts()]}
+        if action in ("approve", "void"):
+            why = (self.ladder.approve if action == "approve" else self.ladder.void)(int(a["id"]))
+        elif action == "merge":
+            why = self.ladder.merge_names(str(a.get("keep", "")), str(a.get("other", "")))
+        elif action in ("ban", "unban"):
+            why = self.ladder.ban(str(a.get("name", "")), action == "ban")
+        elif action == "rename":
+            why = self.ladder.rename(str(a.get("old", "")), str(a.get("new", "")))
+        else:
+            raise tournament_mod.Error("unknown action")
+        if why:
+            raise tournament_mod.Error(why)
+        self.say("web: ladder admin %s: %s %s" % (name, action, json.dumps(a)[:120]))
+        return {"ok": True}
 
     def web_who(self, token, now):
         v = self.web_tokens.get(token or "")
         if v is None or v[2] < now:
             raise tournament_mod.Error("log in again (paste your account code)")
+        if self.ladder is not None:                   # (2026-12-05) a banned account's logins end at once
+            row = self.ladder.db.execute("SELECT banned FROM players WHERE id = ?", (bytes.fromhex(v[0]),)).fetchone()
+            if row is None or row[0]:
+                self.web_tokens.pop(token, None)
+                raise tournament_mod.Error("log in again (paste your account code)")
         return v
+
+    def web_logout(self, token):
+        """(2026-12-05) /api/logout: that login ends now"""
+        self.web_tokens.pop(token or "", None)
+        self.ladder_admin_tokens.pop(token or "", None)
+        return {"ok": True}
+
+    def web_stream(self, token, action, a, now):
+        """(2026-12-04) a player's stream settings on /live (logged in with its account code): me (the settings, made the
+        first time), key (a new secret), youtube {"channel", "title"} (already checked by the HTTP thread; "" removes it)"""
+        if self.ladder is None:
+            raise tournament_mod.Error("this lobby has no accounts")
+        pid_hex, name, _ = self.web_who(token, now)
+        pid = bytes.fromhex(pid_hex)
+        if action == "youtube":
+            self.ladder.set_youtube(pid, a.get("channel") or None, a.get("title") or "")
+            self.say("live: %s %s" % (name, "links YouTube channel %s" % a["channel"] if a.get("channel") else "removes its YouTube channel"))
+        info = self.ladder.stream_info(pid, new_key=action == "key")
+        if info is None:
+            raise tournament_mod.Error("log in again (paste your account code)")
+        if action == "key":
+            self.say("live: %s takes a new stream key" % name)
+        info["name"] = name
+        return info
 
     def web_action(self, token, tid, action, a, now):
         """an organizer's action from the web page; returns {"ok": True} or raises Error (its text is shown)"""
@@ -1063,16 +1625,17 @@ class TourneyMixin:
             raise tournament_mod.Error("this lobby has no tournaments")
         pid, name, _ = self.web_who(token, now)
         if action == "me":
-            return {"name": name, "admin": self.tourney_admins is None or name.lower() in self.tourney_admins}
+            return {"name": name, "admin": self.is_tadmin(bytes.fromhex(pid))}
         if action == "create":
-            if self.tourney_admins is not None and name.lower() not in self.tourney_admins:
+            if not self.is_tadmin(bytes.fromhex(pid)):
                 raise tournament_mod.Error("only the lobby's organizers can make tournaments here")
             game = next((x for x in self.by_at.values() if x.ladder_id is not None and x.ladder_id.hex() == pid), None)
             if game is None:
                 raise tournament_mod.Error("open your game (connected to this server) first: the tournament is made for its version")
-            rules = {"bo": int(a.get("bo", 3)), "bo_top8": int(a.get("bo_top8", 3)), "bo_finals": int(a.get("bo_finals", 5)),
-                     "bans": int(a.get("bans", 2)), "stocks": int(a.get("stocks", 3)), "checkin": bool(a.get("checkin", True)),
-                     "rated": bool(a.get("rated", False)), "noshow": max(0, int(a.get("noshow", 600))),
+            rules = {"bo": int(a.get("bo", 3)), "bo_top8": int(a.get("bo_top8", 5)), "bo_finals": int(a.get("bo_finals", 5)),      # (2.6: the owner's rules by default)
+                     "bans": int(a.get("bans", 3)), "stocks": int(a.get("stocks", 3)), "checkin": bool(a.get("checkin", True)),
+                     "rated": bool(a.get("rated", True)), "noshow": max(0, int(a.get("noshow", 300))),
+                     "noshow_first": max(0, int(a.get("noshow_first", 900))),
                      "turn_for": max(0, int(a.get("turn_for", 60))),
                      "part": [game.part[0].decode("ascii", "replace"), game.part[1]], "organizer_name": name}
             if any(rules[k] not in (1, 3, 5, 7) for k in ("bo", "bo_top8", "bo_finals")):
@@ -1080,16 +1643,38 @@ class TourneyMixin:
             if not 0 <= rules["bans"] <= 4 or not 1 <= rules["stocks"] <= 5:
                 raise tournament_mod.Error("0 to 4 bans, 1 to 5 stocks")
             tname = " ".join(str(a.get("name", "")).split())[:40] or "%s's tournament" % name
+            if a.get("start_at"):                         # (2026-12-05) a start time: checked before the tournament is made
+                at = int(a["start_at"])
+                if not time.time() + 60 < at < time.time() + 90 * 86400:
+                    raise tournament_mod.Error("the start time must be in the next 90 days")
+                rules["start_at"] = at
             t = self.tourneys.create(tname, pid, rules)
-            self.say("tournament %d \"%s\" made by %s (web)" % (t.id, tname, name))
+            self.say("tournament %d \"%s\" made by %s (web)%s" % (t.id, tname, name, time.strftime(", starts %Y-%m-%d %H:%M UTC", time.gmtime(rules["start_at"])) if rules.get("start_at") else ""))
             self.t_changed(t, now)
             return {"ok": True, "id": t.id}
         t = self.tourneys.get(int(tid))
         if t is None:
             raise tournament_mod.Error("no such tournament (or it is over)")
+        if action in ("decide", "hold") and t.is_staff(pid) and pid != t.organizer:      # 2.9: a mod decides disputes and holds sets
+            if action == "decide":
+                t.decide(int(a["set"]), int(a["side"]))
+            else:
+                t.hold(int(a["set"]))
+            self.say("tournament %d: set %s: the mod %s %s (web)" % (t.id, a.get("set"), name, action))
+            self.t_changed(t, now)
+            return {"ok": True}
         if pid != t.organizer:
             raise tournament_mod.Error("only the organizer (%s) can do that" % t.rules.get("organizer_name", "?"))
-        if action == "open_checkin":
+        if action == "mods":                          # 2.9: the mods, by account name ("A, B"; empty: none)
+            want = [x.strip() for x in str(a.get("names", "")).split(",") if x.strip()][:8]
+            found = [self.t_account(x) for x in want]
+            for mid in list(t.rules.get("mods", [])):
+                if mid not in [f[0] for f in found]:
+                    t.set_mod(mid, "", False)
+            for mid, mname in found:
+                t.set_mod(mid, mname, True)
+            self.say("tournament %d: mods: %s (web)" % (t.id, ", ".join(f[1] for f in found) or "none"))
+        elif action == "open_checkin":
             t.open_checkin()
         elif action == "start":
             t.start()
@@ -1111,7 +1696,19 @@ class TourneyMixin:
             w = int(a["winner"])
             t.override(int(a["set"]), None if w < 0 else w)
         elif action == "noshow":
-            t.set_noshow(int(a.get("minutes", 10)))
+            t.set_noshow(int(a.get("minutes", 5)))
+            if a.get("first") is not None:                # (2026-12-05) the first set's time too
+                f = int(a["first"])
+                if not 0 <= f <= 120:
+                    raise tournament_mod.Error("0 to 120 minutes")
+                t.rules["noshow_first"] = f * 60
+                t.changed()
+        elif action == "schedule":                        # (2026-12-05) the start time (0: none)
+            t.set_start(int(a.get("start_at") or 0))
+        elif action == "decide":                  # 2.6: a set's current game: side 0 / 1 wins it, -1 played again
+            t.decide(int(a["set"]), int(a["side"]))
+        elif action == "hold":
+            t.hold(int(a["set"]))
         elif action == "feature":
             t.feature(int(a["set"]), str(a.get("code", "")))
         else:
@@ -1126,13 +1723,22 @@ class Lobby(TourneyMixin):
         self.tourneys = tournament_mod.Store(ladder.db) if ladder is not None and tournament_mod is not None else None
         self.icons_dir = ""           # (2026-11-03) the tournament pages' fighter icons (main: --icons-dir)
         self.tourney_admins = {x.lower() for x in tourney_admins} if tourney_admins else None   # (None: any account may organize)
+        self.tourney_admin_ids = set()                # (2026-12-05) their account ids: resolve_tadmins
+        self.ladder_admin_key = b""  # (2026-12-01) --ladder-admin-key: the key of the ladder's admin panel on /ladder (none: no panel)
+        self.ladder_admin_tokens = {}   # token -> until
         self.t_reports = {}       # match seed -> {"at", "tid", "sid", "by": {side: report}}
         self.t_counted = set()    # match seeds already counted (both games send their RESULT)
+        self.t_play_at = {}       # 2.6: (tournament, set, game) -> since when it is "playing" (no result at all: T_PLAY_FOR)
+        self.t_go_at = {}         # 2.9: (tournament, set, game) -> since when both players are ready (the watchers' wait)
+        self.t_go_open = set()    # 2.9: those whose wait is over (their players were told "go 1")
         self.lq = {}              # (2026-11-03) the ladder queue: client -> when it began waiting (monotonic)
+        self.open_arenas = {}     # (2026-12-01) gid -> {"code", "members", "most", "ip", "since", "seen"}: ARENA_INFO
         self.lq_last = {}         # account id hex -> its last ladder set's result (the game shows it a few minutes)
         self.lq_gone = {}         # (ladder match id, entrant) -> since when its game is gone (lq_guard)
         self.web_q = queue.Queue()   # (2026-11-02) the web page's organizer actions, done on the lobby's own thread
         self.web_tokens = {}      # token -> (account id hex, name, until): an organizer logged in on the web page
+        self.join_limit = Bucket(rate=1 / 3.0, burst=20)    # (2026-12-05, security) new games per address
+        self.live = None          # (2026-12-04) live.Watcher: who streams now (main starts it with the ladder)
         self.arenas = {}          # 1.6: part (build, code) -> Arena
         self.halls = {}           # 1.9: (part, code) -> Hall
         self.halls_on = True      # (--no-halls: HALL is not answered, as an older lobby)
@@ -1210,8 +1816,14 @@ class Lobby(TourneyMixin):
             r = self.rooms.get(c.claim)
             if r is not None and c.ip in r.nodes:   # tell its host at once
                 self.send(hdr(DATA) + struct.pack(">IIHH", c.ip, r.owner.ip, LDN_PORT, LDN_PORT) + bytes((ord("L"), M_LEAVE, 0, 0)) + r.session, r.owner.at)
+        if self.ladder is not None and c.ladder_id is not None:     # (2026-12-01) its unreported games are settled now
+            for seed, out in self.ladder.gone(c.ladder_id):
+                self.rate_told(seed, out)
         self.by_at.pop(c.at, None)
         self.by_ip.pop(c.ip, None)
+        if c.t_watch is not None:                   # 2.7: the set's fighters wait for one watcher less
+            w, c.t_watch = c.t_watch, None
+            self.t_tell_set(w, time.monotonic())
         self.say("%s (%s) left: %s" % (c.name, vip_text(c.ip), why))
 
     # ---- direct paths: each member of a room learns the others' addresses and a pair secret
@@ -1246,6 +1858,8 @@ class Lobby(TourneyMixin):
         kind = p[3]
         if kind == ROOM_LEFT and at[0] == "127.0.0.1" and len(p) >= 12:
             return self.score_room_left(struct.unpack_from(">I", p, 4)[0], socket.inet_ntoa(p[8:12]), now)
+        if kind == ARENA_INFO and at[0] == "127.0.0.1" and len(p) >= 22:
+            return self.on_arena_info(p, now)
         if kind == RELAY_HB:
             return self.on_relay_hb(p, at, now)
         c = self.by_at.get(at)
@@ -1254,12 +1868,16 @@ class Lobby(TourneyMixin):
         if c is None:
             return
         c.seen = now
+        if kind == PING and len(p) >= 21 and struct.unpack_from(">Q", p, 4)[0] == c.cookie and getattr(c, "ld_pending", None):
+            nonce, ld = c.ld_pending                  # (2026-12-05) its address answered: now the new account, and its WELCOME
+            c.ld_pending = None
+            self.send(hdr(WELCOME) + nonce + struct.pack(">IQ", c.ip, c.cookie) + self.ladder_join(c, nonce, ld), c.at)
         if kind == PING and len(p) >= 21 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             same = [x for x in self.by_at.values() if x.part == c.part]
             rooms = [r for r in self.rooms.values() if r.owner.part == c.part]
             searching = sum(1 for x in same if x.search_since is not None)
             code = sum(1 for x in self.by_at.values() if x.part[1] == c.part[1])
-            self.send(hdr(PONG) + p[12:20] + struct.pack(">HHHH", len(same), len(rooms), searching, code), at)   # (O2: the last two)
+            self.send(hdr(PONG) + p[12:20] + struct.pack(">HHHH", len(same), len(rooms), searching, code) + self.open_arenas_block(c, now), at)   # (O2: the last two; 2.0: OA)
             self.room_score_send(c, now)
         elif kind == LEAVE and len(p) >= 12 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             self.drop(c, "left")
@@ -1281,6 +1899,8 @@ class Lobby(TourneyMixin):
                 if room is None or dst not in [m.ip for m in self.members(room)]:
                     self.stats["dropped"] += 1
                     return
+            if dst and dst in self.by_ip:
+                c.rb_at, c.rb_to = now, dst      # (fighting: only messages that reach its opponent; a game keeps sending after a fight)
             out = hdr(RB) + struct.pack(">I", c.ip) + p[16:]
             for x in list(self.by_at.values()):
                 if x is not c and x.part == c.part and (dst == 0 or x.ip == dst):
@@ -1302,7 +1922,10 @@ class Lobby(TourneyMixin):
             key = struct.unpack_from(">Q", p, 12)[0]
             if (key or None) != c.rb_group:
                 self.say("arena group: %s %s" % (c.name, "joins the group of arena %u" % key if key else "leaves its arena group"))
+            joined = (key or None) != c.rb_group
             c.rb_group = key or None
+            if joined and getattr(c, "hall", None) is not None:   # 2.3: a line's spectator came (the hall screens show it)
+                self.hall_changed(c.hall, now)
             if key:
                 c.room_gid, c.room_seen = key, now
             if key and len(p) > 20:
@@ -1315,8 +1938,11 @@ class Lobby(TourneyMixin):
             # a casual rollback match (Smash, a Battle Arena) is never ranked. The ack ends the game's resending.
             # (2026-11-08) a ladder set's game: "waiting" until both games' RESULTs agree (t_settle then acks both with the outcome);
             # any other game stays "not ranked". The ack goes out before t_result, which may settle the set and ack too.
+            # (2026-12-01) every 1-on-1 rollback game between two accounts is rated by itself (rate_result); the sets of
+            # the ladder queue and of tournaments are kept as a record (t_rate)
             act = self.t_active(c)
-            self.ladder_ack(c, struct.unpack_from(">Q", p, 12)[0], OUT_WAIT if act is not None and act[0].is_ladder() else OUT_UNRANKED)
+            if not self.rate_result(c, p, now):
+                self.ladder_ack(c, struct.unpack_from(">Q", p, 12)[0], OUT_WAIT if act is not None and act[0].is_ladder() else OUT_UNRANKED)
             self.score_result(c, p, now)
             self.hall_result(c, p, now)
             self.arena_result(c, p, now)
@@ -1348,6 +1974,7 @@ class Lobby(TourneyMixin):
         if c is not None and c.nonce != nonce:
             self.drop(c, "restarted")
             c = None
+        fresh = c is None                               # (2026-12-05) this address has not answered a WELCOME yet
         if c is None:
             for other in list(self.by_at.values()):   # the same game from a new port (its router remapped it)?
                 if other.nonce == nonce and other.part == part:
@@ -1355,6 +1982,8 @@ class Lobby(TourneyMixin):
                     other.at = at
                     self.by_at[at] = c = other
                     break
+        if c is None and not at[0].startswith("127.") and not self.join_limit.allow(at[0]):     # (2026-12-05, security) new games per address: a flood of
+            return                                             # JOINs can't take every virtual address (or make accounts)
         if c is None:
             ip = self.new_ip()
             if ip is None:
@@ -1372,12 +2001,14 @@ class Lobby(TourneyMixin):
             o = JOIN_LEN + 2 + len(c.mods) if c.mods is not None else len(p)
             if p[o:o + 3] == b"LD\1":                                       # 1.5: the game's ladder id
                 ld = p[o + 3:]
-        tail = self.ladder_join(c, nonce, ld) if ld is not None else b""
+        tail = self.ladder_join(c, nonce, ld, fresh) if ld is not None else b""
         self.send(hdr(WELCOME) + nonce + struct.pack(">IQ", c.ip, c.cookie) + tail, at)
 
     # ---- 1.5 ladder
-    def ladder_join(self, c, nonce, ld):
-        """The 'L''D' block of a JOIN: who c is on the ladder. Returns WELCOME's 'L''D' tail."""
+    def ladder_join(self, c, nonce, ld, fresh=False):
+        """The 'L''D' block of a JOIN: who c is on the ladder. Returns WELCOME's 'L''D' tail. fresh: the game's first
+        JOIN from this address: a NEW account waits for its first PING with the cookie (the address is real: a forged
+        source never sees the WELCOME), then a second WELCOME says it (2026-12-05, security)"""
         status, why = LD_UNRANKED, "no ladder on this lobby"
         if self.ladder is not None and len(ld) >= 16 + 32 + 1:
             pid, proof, flags = bytes(ld[:16]), bytes(ld[16:48]), ld[48]
@@ -1389,10 +2020,15 @@ class Lobby(TourneyMixin):
                 end = 82 + n
             # (2026-11-09) 'M''C' + the game's PC id[16] (an older game sends none: not checked)
             machine = bytes(ld[end + 2:end + 18]) if ld[end:end + 2] == b"MC" and len(ld) >= end + 18 else None
-            got, why = self.ladder.identify(pid, c.name, nonce, proof, key, invite)
-            if got is not None and machine is not None and not self.ladder.machine_ok(got, machine):
-                self.say("ladder: %s uses the identity of %s from another PC (a copied game folder): told to make its own" % (c.name, why))
-                got, why, status = None, "identity of another PC", LD_COPIED
+            # (2026-12-01) the account is the PC: a reinstalled game (a new id) on a PC with an account is that account
+            if fresh and key is not None and self.ladder.resolve(pid) is None:
+                c.ld_pending = (nonce, ld)
+                c.ladder_why = "signing up"
+                return b"LD" + bytes((LD_UNRANKED,)) + self.ladder_numbers(c) + b"signing up".ljust(NAME_LEN, b"\0") + self.rank_block(c)
+            got, why = self.ladder.identify(pid, c.name, nonce, proof, key, invite, machine, c.at[0])
+            if got is None and why == "identity of another PC":
+                self.say("ladder: %s uses the identity of another PC (a copied game folder): told to make its own" % c.name)
+                status = LD_COPIED
             if status == LD_COPIED:
                 pass
             elif got is None and why == "unknown id":
@@ -1407,7 +2043,22 @@ class Lobby(TourneyMixin):
             if got is not None:
                 self.t_rejoin(c, time.monotonic())
         c.ladder_why = why
-        return b"LD" + bytes((status,)) + self.ladder_numbers(c) + why.encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0")
+        return b"LD" + bytes((status,)) + self.ladder_numbers(c) + why.encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0") + self.rank_block(c)
+
+    def rank_block(self, c):
+        """(2026-12-01) 'R''K' + rank u8 (ladder.py: 0 none, 1 placement, 2..19 Hierro III..Diamante I, 20 Maestro,
+        21 Gran Maestro, 22 Leyenda) + the rank the rating alone is worth u8 + counted games this season u8 + games placement needs u8 +
+        distinct opponents beaten u8 + distinct wins the next locked rank needs u8 (0 none). An older game stops reading
+        before it."""
+        st = self.ladder.standing(c.ladder_id) if self.ladder is not None and c.ladder_id is not None else None
+        if st is None:
+            return b"RK" + bytes(6)
+        return b"RK" + bytes((st["rank"], st["rating_rank"], min(st["placed"], 255), ladder_mod.PLACEMENT_GAMES,
+                              min(st["beaten"], 255), st["beaten_need"]))
+
+    def rank_of(self, c):
+        """c's rank code (0: no account, or no ladder)"""
+        return self.ladder.rank_code(c.ladder_id) if self.ladder is not None and c is not None and c.ladder_id is not None else 0
 
     def ladder_numbers(self, c):
         """rating u16, RD u16, wins u16, losses u16, place u16 of a ranked player (zeros otherwise)"""
@@ -1418,13 +2069,63 @@ class Lobby(TourneyMixin):
                            min(row[5], 65535), min(self.ladder.rank(c.ladder_id), 65535))
 
     def ladder_ack(self, c, seed, outcome, opp=None):
-        """RESULT_ACK: seed u64, outcome u8, rating u16, RD u16, wins u16, losses u16, place u16, set score (mine u8, the other's u8)"""
+        """RESULT_ACK: seed u64, outcome u8, rating u16, RD u16, wins u16, losses u16, place u16, set score (mine u8, the
+        other's u8), then (2026-12-01) the 'R''K' block (rank_block) and, once the game is settled, 'G''M' + rank before
+        u8 + rank after u8 + rating change i16 + weight u8 (percent) + why u8 (ladder.py WHY_*) + the opponent's name[32]"""
         mine = theirs = 0
         if self.ladder is not None and c.ladder_id is not None and opp is not None and opp.ladder_id is not None:
             st = self.ladder.open_set_of(c.ladder_id, opp.ladder_id)
             if st is not None:
                 mine, theirs = (st[3], st[4]) if st[1] == c.ladder_id else (st[4], st[3])
-        self.send(hdr(RESULT_ACK) + struct.pack(">QB", seed, outcome) + self.ladder_numbers(c) + bytes((mine, theirs)), c.at)
+        tail = b""
+        if self.ladder is not None:
+            tail = self.rank_block(c)
+            g = self.ladder.last.get(c.ladder_id) if c.ladder_id is not None else None
+            if g is not None and g["seed"] == seed:
+                tail += b"GM" + struct.pack(">BBhBB", g["rank_before"], g["rank"], max(-32768, min(32767, int(round(g["delta"])))),
+                                            max(0, min(100, int(round(g["weight"] * 100)))), g["why"]) \
+                    + g["opp"].encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0")
+        self.send(hdr(RESULT_ACK) + struct.pack(">QB", seed, outcome) + self.ladder_numbers(c) + bytes((mine, theirs)) + tail, c.at)
+
+    # ---- (2026-12-01) every 1-on-1 rollback game is rated (ladder.py: Battle Arenas, Smash versus, the queue, tournaments)
+    RATE_OUT = {"ok": OUT_OK, "left": OUT_OK, "draw": OUT_DRAW, "disputed": OUT_DISPUTED, "unrated": OUT_UNRANKED, "review": OUT_UNRANKED}
+
+    def ladder_client(self, acc):
+        return next((x for x in self.by_at.values() if x.ladder_id == acc), None) if acc is not None else None
+
+    def rate_result(self, c, p, now):
+        """RESULT of a rollback match: handed to the ladder (both games' reports agree: the game is rated). Returns True
+        when the ladder takes it (c and its opponent have accounts): c is told OUT_WAIT now and both the outcome later."""
+        if self.ladder is None or c.ladder_id is None:
+            return False
+        seed, peer, slot, rule_kind, stock, flags, stage = struct.unpack_from(">QIBBBBI", p, 12)
+        opp = self.by_ip.get(peer) or self.by_ip.get(c.rb_peer)
+        if opp is None or opp is c or opp.ladder_id is None or opp.ladder_id == c.ladder_id or slot > 1:
+            return False
+        ch = struct.unpack_from(">QQ", p, 32)
+        s0, s1, d0, d1, frames, desyncs = struct.unpack_from(">BBHHII", p, 48)
+        r = {"seed": seed, "slot": slot, "stage": stage, "chara": ch, "stocks": (s0, s1), "dmg": (d0, d1), "frames": frames,
+             "rule_kind": rule_kind, "stock": stock, "desyncs": desyncs, "flags": flags}
+        out = self.ladder.report(c.ladder_id, opp.ladder_id, r, c.at[0])
+        if out is None:
+            self.ladder_ack(c, seed, OUT_WAIT, opp)
+        else:
+            self.rate_told(seed, out)
+        return True
+
+    def rate_told(self, seed, out):
+        """both players of a settled game are told its outcome (RESULT_ACK with the 'G''M' block); the lobby log says it"""
+        names = []
+        for acc, o in out.items():
+            x = self.ladder_client(acc)
+            if x is not None:
+                self.ladder_ack(x, seed, self.RATE_OUT.get(o["state"], OUT_UNRANKED))
+            row = self.ladder.player(acc)
+            names.append("%s %+d (%s -> %s)" % (row[0] if row else "?", round(o["delta"]), ladder_mod.rank_name(o["rank_before"]) or "-",
+                                                ladder_mod.rank_name(o["rank"]) or "-"))
+        if out:
+            st = next(iter(out.values()))["state"]
+            self.say("ranked: game %016x %s: %s" % (seed, st, ", ".join(names)))
 
     # ---- 1.8 score
     @staticmethod
@@ -1443,6 +2144,56 @@ class Lobby(TourneyMixin):
     @staticmethod
     def score_name(c):
         return (c.ladder_why if c.ladder_id is not None and c.ladder_why else c.name).encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0")
+
+    # ---- (2026-12-01) the open Battle Arenas (ARENA_INFO from nex_server.py): who waits for a rival now
+    def on_arena_info(self, p, now):
+        gid, is_open, members, most = struct.unpack_from(">IBBB", p, 4)
+        code = p[11:16].rstrip(b"\0").decode("ascii", "replace")
+        ip, age = socket.inet_ntoa(p[16:20]), struct.unpack_from(">H", p, 20)[0]
+        if not is_open:
+            if self.open_arenas.pop(gid, None) is not None:
+                self.log("arena %d (%s) closed" % (gid, code or "no code yet"))
+            return
+        a = self.open_arenas.get(gid)
+        if a is None:
+            self.log("arena %d open (%s), %d of %d" % (gid, code or "no code yet", members, most))
+            a = self.open_arenas[gid] = {"since": now - age}
+        a.update(code=code, members=members, most=most, ip=ip, seen=now)
+
+    def arena_host(self, ip):
+        """(name, rank code) of the player at ip, from its lobby connection: its ladder name when it is ranked"""
+        for x in list(self.by_at.values()):
+            if x.at[0] == ip:
+                rank = self.ladder.rank_code(x.ladder_id) if self.ladder is not None and x.ladder_id is not None else 0
+                return (x.ladder_why if x.ladder_id is not None and x.ladder_why else x.name), rank
+        return "Someone", 0
+
+    def open_arena_rows(self, now):
+        """the open arenas heard of in the last OPEN_ARENA_FOR s: dicts with the host's name and rank; the ones where the
+        host waits alone first, the longest waiting first. Reads only (the HTTP thread calls it too)."""
+        rows = []
+        for gid, a in list(self.open_arenas.items()):
+            if now - a.get("seen", 0) > OPEN_ARENA_FOR:
+                continue
+            name, rank = self.arena_host(a["ip"])
+            rows.append({"gid": gid, "code": a["code"], "members": a["members"], "most": a["most"], "ip": a["ip"],
+                         "host": name, "rank": rank, "waited": int(now - a["since"])})
+        rows.sort(key=lambda r: (r["members"] != 1, -r["waited"]))
+        return rows
+
+    def open_arenas_block(self, c, now):
+        for gid in [g for g, a in self.open_arenas.items() if now - a.get("seen", 0) > OPEN_ARENA_FOR]:
+            del self.open_arenas[gid]
+        rows = self.open_arena_rows(now)
+        waiting = [r for r in rows if r["members"] == 1]
+        out = b"OA" + struct.pack(">BBB", 1 if c.room_gid else 0, min(len(waiting), 255), min(sum(1 for r in rows if r["members"] >= 2), 255))
+        mine = [r for r in waiting if r["ip"] != c.at[0]][:OPEN_ARENAS_SENT]
+        out += bytes((len(mine),))
+        for r in mine:
+            nm = r["host"].encode("utf-8", "replace")[:NAME_LEN]
+            out += struct.pack(">I", r["gid"] & 0xFFFFFFFF) + r["code"].encode("ascii", "replace")[:5].ljust(5, b"\0") + \
+                struct.pack(">BHB", min(r["rank"], 255), min(r["waited"], 65535), len(nm)) + nm
+        return out
 
     def score_room_left(self, gid, ip, now):
         for x in list(self.by_at.values()):
@@ -1475,8 +2226,20 @@ class Lobby(TourneyMixin):
                 if k not in rows or x is c:
                     rows[k] = (x, r[0] if ok else 0, r[1] if ok else 0)
         order = sorted(rows.values(), key=lambda t: (-t[1], t[2], t[0].name.lower()))[:16]
-        body = b"".join(self.score_name(x) + struct.pack(">HHB", min(w, 65535), min(l, 65535), 1 if x is c else 0) for x, w, l in order)
+        # (2026-12-01) flags: bit 0 = c itself, bits 1..5 = the player's rank (ladder.py codes; an older game reads bit 0 only)
+        body = b"".join(self.score_name(x) + struct.pack(">HHB", min(w, 65535), min(l, 65535), (1 if x is c else 0) | (self.rank_of(x) & 31) << 1)
+                        for x, w, l in order)
+        # (2026-12-01) then "RT" + a rating u16 per row (0: no rank yet: no account, or still in placement); an older game
+        # stops reading after the rows
+        body += b"RT" + b"".join(struct.pack(">H", self.rating_of(x)) for x, w, l in order)
         self.send(hdr(ROOM_SCORE) + struct.pack(">IB", gid & 0xFFFFFFFF, len(order)) + body, c.at)
+
+    def rating_of(self, c):
+        """(2026-12-01) c's rating for the arena's table, 0 while it has no rank (no account, placement)"""
+        if self.rank_of(c) < 2:
+            return 0
+        row = self.ladder.player(c.ladder_id)
+        return max(0, min(65535, int(round(row[1])))) if row else 0
 
     def score_send(self, a, b, now, touch=False):
         """SCORE to both fighters a and b (b may be None: a alone is told nothing)"""
@@ -1486,9 +2249,10 @@ class Lobby(TourneyMixin):
         rb = self.score_row(b, now, getattr(b, "match_key", 0) if touch else None)
         if touch:
             ra[2] = rb[2] = now
-        for x, o, rx, ro in ((a, b, ra, rb), (b, a, rb, ra)):
+        ka, kb = self.rank_of(a), self.rank_of(b)
+        for x, o, rx, ro, kx, ko in ((a, b, ra, rb, ka, kb), (b, a, rb, ra, kb, ka)):
             self.send(hdr(SCORE) + struct.pack(">IHHHH", o.ip, min(rx[0], 65535), min(rx[1], 65535), min(ro[0], 65535), min(ro[1], 65535))
-                      + self.score_name(x) + self.score_name(o), x.at)
+                      + self.score_name(x) + self.score_name(o) + bytes((kx, ko)), x.at)     # (2026-12-01) + the two ranks u8
 
     def score_result(self, c, p, now):
         """RESULT of a rollback match: the winner's win and the loser's loss, once per match"""
@@ -1731,6 +2495,8 @@ class Lobby(TourneyMixin):
         c.match_key = key                           # (2026-11-02) a Battle Arena's match: paired only with the same key
         c.room_gid, c.room_seen = key, now          # (2026-11-22) the room whose table it is sent (no key: none)
         self.say("match: %s searches an opponent%s (build %s)" % (c.name, " for a rollback match" if op == KIND_ROLLBACK else "", c.part[0].decode("ascii", "replace")))
+        if getattr(c, "hall", None) is not None:   # 2.3: the hall screens show it ("loading")
+            self.hall_changed(c.hall, now)
         waiting = [x for x in self.by_at.values() if x is not c and x.part == c.part and x.search_since is not None and x.match is None and x.kind == op
                    and getattr(x, "match_key", 0) == key]   # (a key: the game's own Online menu, one Battle Arena: its two players only)
         # (2026-11-05) a Battle Arena's search (a key) is paired by its key alone: the lobby's own room queue (F1, 1.6) must
@@ -1741,6 +2507,8 @@ class Lobby(TourneyMixin):
         tp = self.t_pairing(c) if op == KIND_ROLLBACK and not key else None      # (a Battle Arena's match: the arena pairs it; a featured set's result still counts)
         busy = self.t_busy(c.part)
         hst = c.hall.station_of(c) if c.hall is not None and op == KIND_ROLLBACK and not key else None
+        if hst is not None:
+            self.hall_arm(hst, now)
         if not key:                                 # (1.9) nobody is paired with a player seated at another one's station
             waiting = [x for x in waiting if x.hall is None or x.hall.state_of(x) == HP_FREE
                        or (hst is not None and x in hst.players)]
@@ -1748,9 +2516,11 @@ class Lobby(TourneyMixin):
             waiting = [x for x in waiting if x is tp[0]] if tp[0] is not None else []
             pair = [tp[0], c] if tp[1] == 1 else [c, tp[0]]
         elif hst is not None and hst.full():        # 1.9 hall: the two of a station meet only each other; its first one is player 1
-            waiting = [x for x in waiting if x in hst.players]
+            waiting = [x for x in waiting if x in hst.players] if self.hall_go(hst, now) else []      # 2.3: once everyone is back and both pressed + (hall_try_pair then)
             pair = list(hst.players)
         elif hst is not None:                       # (alone at a station: it waits for a rival to sit down, not for a search)
+            waiting = []
+        elif c.hall is not None and not key and c.hall.line_of(c) is not None:      # (2.2: in a station's line: it watches, never paired)
             waiting = []
         elif pair and c in pair:                      # 1.6 arena: a player taking its turn meets only its opponent of the turn
             waiting = [x for x in waiting if x is (pair[1] if c is pair[0] else pair[0])]
@@ -1810,6 +2580,9 @@ class Lobby(TourneyMixin):
         self.t_sweep(now)
         self.lq_sweep(now)
         self.hall_sweep(now)
+        if self.ladder is not None:                  # (2026-12-01) games whose second report never came: left, or disputed
+            for seed, out in self.ladder.sweep():
+                self.rate_told(seed, out)
         for a in list(self.arenas.values()):
             if a.pair and not a.playing and now - a.at > ARENA_TURN_FOR:
                 # (a turn not started in time: whoever did not even search is away and leaves the arena; the other keeps its place)
@@ -1848,8 +2621,7 @@ class Lobby(TourneyMixin):
         out += bytes((h.state_of(c), st.n if st is not None else 0)) + struct.pack(">I", opp.ip if opp else 0) + nm(opp)
         out += struct.pack(">H", max(0, min(int(now - st.at), 65535)) if st is not None else 0)
         out += struct.pack(">I", frm.ip if frm else 0) + nm(frm) + struct.pack(">I", c.hall_to.ip if c.hall_to is not None else 0)
-        out += bytes((len(h.members),)) + b"".join(struct.pack(">I", x.ip) + nm(x) + bytes((h.state_of(x), (h.station_of(x).n if h.station_of(x) else 0)))
-                                                  for x in h.members)
+        head, out = out, b""
         rows = sorted(h.stations.values(), key=lambda s_: s_.n)
         out += bytes((len(rows),))
         for s_ in rows:
@@ -1857,7 +2629,77 @@ class Lobby(TourneyMixin):
             p2 = s_.players[1] if len(s_.players) > 1 else None
             out += bytes((s_.n, 1 if s_.playing else 0)) + struct.pack(">IIHH", p1.ip if p1 else 0, p2.ip if p2 else 0,
                                                                        min(s_.wins.get(p1, 0), 65535), min(s_.wins.get(p2, 0), 65535))
-        self.send(out, c.at)
+        out += b"RD" + bytes((1 if c.hall_ready else 0, 1 if opp is not None and opp.hall_ready else 0))   # 2.1
+        ws = st if st is not None else h.line_of(c)                        # 2.2: its station (or the one it waits for) and the lines
+        if ws is None:
+            out += b"SP" + struct.pack(">IBBBBB", 0, 255, 0, 0, 0, 0)
+        else:
+            seat = ws.players.index(c) if c in ws.players else 2 + ws.queue.index(c)
+            both = 1 if self.hall_go(ws, now) else 0     # 2.5: only HALL_GO_AFTER s after both pressed +
+            out += b"SP" + struct.pack(">IBBBBB", ws.gid, seat, ws.n, 1 if ws.playing else 0, both, len(ws.queue))
+        lines = [s_ for s_ in rows if s_.queue]
+        out += b"QU" + bytes((len(lines),)) + b"".join(bytes((s_.n, len(s_.queue))) + b"".join(struct.pack(">I", x.ip) for x in s_.queue) for s_ in lines)
+        # 2.3 (2026-12-04, the hall screen's animations): every station: number u8, its players' flags u8 each (bit 0 ready,
+        # bit 1 its game is at its match's start: searching / in the match group, bit 2 not back from its last match), its line's
+        # flags u8 each (bit 1: at the start, bit 2: not back), then the seconds left to press + u8 (0: no countdown)
+        def fl(x, s_):
+            # (2026-12-04, owner: "LOADING stays on after they came back") a game waits for its match by itself after the
+            # results: that is not loading yet; loading = it pressed +, everyone is back, and its game is on the way (or paired)
+            going = x.match is not None or (s_.gid and x.rb_group == s_.gid) or (x.search_since is not None and x.hall_ready and self.hall_gate(s_)
+                                                                                and all(y.hall_ready for y in s_.players))
+            return (1 if x.hall_ready else 0) | (2 if going and x.hall_back else 0) | (0 if x.hall_back else 4)
+        out += b"ST" + bytes((len(rows),))
+        for s_ in rows:
+            pl = (s_.players + [None, None])[:2]
+            left = 0 if s_.ready_since is None else max(1, min(254, int(HALL_READY_FOR - (now - s_.ready_since) + 0.999)))
+            out += bytes((s_.n,) + tuple(fl(x, s_) if x is not None else 0 for x in pl) + (len(s_.queue),) + tuple((2 if (s_.gid and x.rb_group == s_.gid) else 0) | (0 if x.hall_back else 4) for x in s_.queue) + (left,))
+        out += b"NM" + bytes((min(len(h.members), 255),))   # 2.4: the whole count (the list below may hold fewer)
+        out += b"CH" + bytes((len(rows),)) + b"".join(bytes((s_.n,)) + struct.pack(">II", *[(x.hall_chara if x is not None else 0) & 0xffffffff
+                                                                                          for x in (s_.players + [None, None])[:2]])
+                                                       for s_ in rows)      # 2.8: every station's fighters
+        # 2.4: the members, the ones that matter to this player first: itself, its rival, its challenges, its station's line,
+        # the players at stations, the ones in lines, then the rest in the order they came; as many as fit in one packet
+        order, seen = [], set()
+        def add(x):
+            if x is not None and x in h.members and id(x) not in seen:
+                seen.add(id(x)); order.append(x)
+        for x in (c, opp, frm, c.hall_to):
+            add(x)
+        if ws is not None:
+            for x in ws.players + ws.queue:
+                add(x)
+        for s_ in rows:
+            for x in s_.players:
+                add(x)
+        for s_ in rows:
+            for x in s_.queue:
+                add(x)
+        for x in h.members:
+            add(x)
+        room = max(1, (HALL_STATE_BYTES - len(head) - len(out) - 1) // (4 + NAME_LEN + 2))
+        order = order[:min(room, 255)]
+        mem = bytes((len(order),)) + b"".join(struct.pack(">I", x.ip) + nm(x) + bytes((h.state_of(x), (h.station_of(x).n if h.station_of(x) else 0)))
+                                              for x in order)
+        self.send(head + mem + out, c.at)
+
+    def hall_roster_send(self, h, now):
+        """2.5: HALL_ROSTER to every member: the whole hall, HALL_ROSTER_PAGE members a packet: page u8, pages u8, members u8,
+        n u8, then n x {address u32, name[32], state u8, station u8, rank u8 (ladder.py code, 0 none), rating u16 (0 none)}"""
+        h.roster_dirty, h.roster_at = False, now
+        rows = []
+        for x in h.members:
+            rk = self.rank_of(x)
+            row = self.ladder.player(x.ladder_id) if self.ladder is not None and x.ladder_id is not None else None
+            rating = max(0, min(int(round(row[1])), 65535)) if row is not None else 0
+            st = h.station_of(x) or h.line_of(x)
+            name = x.name.encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0")
+            rows.append(struct.pack(">I", x.ip) + name + bytes((h.state_of(x), st.n if st is not None else 0, rk & 255)) + struct.pack(">H", rating))
+        pages = max(1, (len(rows) + HALL_ROSTER_PAGE - 1) // HALL_ROSTER_PAGE)
+        outs = [hdr(HALL_ROSTER) + bytes((k, pages, min(len(rows), 255), len(rows[k * HALL_ROSTER_PAGE:(k + 1) * HALL_ROSTER_PAGE])))
+                + b"".join(rows[k * HALL_ROSTER_PAGE:(k + 1) * HALL_ROSTER_PAGE]) for k in range(pages)]
+        for c in h.members:
+            for out in outs:
+                self.send(out, c.at)
 
     def hall_changed(self, h, now):
         h.version += 1
@@ -1870,11 +2712,32 @@ class Lobby(TourneyMixin):
         if st is None:
             return False
         st.players.remove(c)
+        c.hall_ready = False
         st.playing, st.at, st.wins, st.last_seed = False, time.monotonic(), {}, None
+        st.new_match()
+        self.say("hall %s: %s left station %d (%s)" % (h.code, c.name, st.n, why))
+        self.hall_line_in(h, st, time.monotonic())
         if not st.players:
             del h.stations[st.n]
-        self.say("hall %s: %s left station %d (%s)" % (h.code, c.name, st.n, why))
         return True
+
+    def hall_unqueue(self, h, c, why):
+        """2.2: c out of the line it is in (no message sent). True: it was in one."""
+        st = h.line_of(c)
+        if st is None:
+            return False
+        st.queue.remove(c)
+        self.say("hall %s: %s out of the line of station %d (%s)" % (h.code, c.name, st.n, why))
+        return True
+
+    def hall_line_in(self, h, st, now):
+        """2.2: the first ones in line take the free seats of st"""
+        while not st.full() and st.queue:
+            x = st.queue.pop(0)
+            st.players.append(x)
+            x.hall_ready, x.hall_to = False, None   # (2.3, owner: everyone presses + for the next match, within HALL_READY_FOR s)
+            st.playing, st.at, st.wins, st.last_seed = False, now, {}, None
+            self.say("hall %s: %s, first in line, sits at station %d" % (h.code, x.name, st.n))
 
     def hall_sit(self, h, c, n, now):
         """c at station n (0: the lowest one with a single player, else the lowest number free). False: no seat."""
@@ -1886,11 +2749,13 @@ class Lobby(TourneyMixin):
         st = h.stations.get(n)
         if st is not None and (c in st.players or st.full()):
             return c in st.players
+        self.hall_unqueue(h, c, "sat down")
         self.hall_stand(h, c, "to another station")
         st = h.stations.get(n)
         if st is None:
             st = h.stations[n] = Station(n, now)
         st.players.append(c)
+        c.hall_ready = False
         st.playing, st.at, st.wins, st.last_seed = False, now, {}, None
         self.say("hall %s: %s sits at station %d%s" % (h.code, c.name, n, (" against %s" % st.players[0].name) if st.full() else ""))
         return True
@@ -1900,6 +2765,7 @@ class Lobby(TourneyMixin):
         if h is None:
             return
         now = time.monotonic() if now is None else now
+        self.hall_unqueue(h, c, why)
         self.hall_stand(h, c, why)
         for x in h.members:
             if x.hall_to is c:
@@ -1913,11 +2779,38 @@ class Lobby(TourneyMixin):
         self.hall_changed(h, now)
         self.hall_send(c, now)
 
+    def hall_list_send(self, c):
+        """2.1: HALL_LIST to c: the open halls of its build and lobby code, the fullest first"""
+        if HALL_ONE:
+            self.hall_one(c.part, time.monotonic())
+        hs = sorted((h for k, h in self.halls.items() if k[0] == c.part and (0 < len(h.members) or h.code == HALL_ONE) and len(h.members) < HALL_MEMBERS),
+                    key=lambda h: (-len(h.members), h.made))[:HALL_LIST_MOST]
+        out = hdr(HALL_LIST) + bytes((len(hs),))
+        for h in hs:
+            name = h.owner.encode("utf-8", "replace")[:32]
+            playing = sum(1 for st in h.stations.values() if st.playing)
+            out += h.code.encode("ascii")[:5].ljust(5, b"\0") + bytes((len(h.members), playing, len(name))) + name
+        self.send(out, c.at)
+
+    def hall_one(self, part, now):
+        """2.4: THE hall of this build and lobby code (made the first time it is asked for)"""
+        h = self.halls.get((part, HALL_ONE))
+        if h is None:
+            h = self.halls[(part, HALL_ONE)] = Hall(HALL_ONE, part, now)
+            h.owner = "Everyone"
+            self.say("hall %s: the Custom Room of everyone opened" % HALL_ONE)
+        return h
+
     def on_hall(self, c, op, arg, code, now):
         """HALL from a game (see the top of this file)."""
         h = c.hall
+        if op == H_LOOK and h is None:
+            return self.hall_list_send(c)
         if op == H_LEAVE:
             return self.hall_leave(c, "left the hall", now) if h is not None else self.hall_send(c, now)
+        if HALL_ONE and h is None and (op == H_MAKE or (op == H_STAY and code)):
+            op, code = H_STAY, HALL_ONE                 # 2.4: every request -> the one hall
+            self.hall_one(c.part, now)
         if op == H_MAKE and h is None:
             if sum(1 for k in self.halls if k[0] == c.part) >= HALLS_MOST:
                 return self.hall_send(c, now, HS_FULL)
@@ -1926,6 +2819,7 @@ class Lobby(TourneyMixin):
                 if (c.part, code) not in self.halls:
                     break
             h = self.halls[(c.part, code)] = Hall(code, c.part, now)
+            h.owner = c.name
             self.say("hall %s made by %s" % (code, c.name))
         if op in (H_STAY, H_MAKE) and c.hall is None:
             if op == H_STAY:
@@ -1948,13 +2842,15 @@ class Lobby(TourneyMixin):
         if o is not None and (o is c or o.hall is not h):
             o = None
         changed = False
-        if op == H_CHALLENGE and o is not None and h.state_of(c) in (HP_FREE, HP_SEATED) and h.state_of(o) in (HP_FREE, HP_SEATED):
+        if op == H_STAY and (arg or 0) != c.hall_chara:  # 2.8: its fighter (shown on its station to everyone)
+            c.hall_chara, changed = arg or 0, True
+        if op == H_CHALLENGE and o is not None and h.state_of(c) in (HP_FREE, HP_SEATED, HP_QUEUED) and h.state_of(o) in (HP_FREE, HP_SEATED, HP_QUEUED):
             if o.hall_to is c:                      # (each challenged the other: that is a yes)
                 op = H_ACCEPT
             elif c.hall_to is not o:
                 c.hall_to, c.hall_to_at, changed = o, now, True
                 self.say("hall %s: %s challenges %s" % (h.code, c.name, o.name))
-        if op == H_ACCEPT and o is not None and o.hall_to is c and h.state_of(c) in (HP_FREE, HP_SEATED) and h.state_of(o) in (HP_FREE, HP_SEATED):
+        if op == H_ACCEPT and o is not None and o.hall_to is c and h.state_of(c) in (HP_FREE, HP_SEATED, HP_QUEUED) and h.state_of(o) in (HP_FREE, HP_SEATED, HP_QUEUED):
             n = next((i for i in range(1, HALL_STATIONS + 1) if i not in h.stations or
                       (len(h.stations[i].players) == 1 and h.stations[i].players[0] in (c, o))), 0)
             if n:
@@ -1982,15 +2878,62 @@ class Lobby(TourneyMixin):
                 changed = True
         elif op == H_STAND:
             changed = self.hall_stand(h, c, "stood up")
+        elif op == H_QUEUE:                         # 2.2: in line at a full station (a free seat: sits there)
+            st = h.stations.get(arg & 0xff)
+            if st is not None and c not in st.players and c not in st.queue:
+                if not st.full():
+                    changed = self.hall_sit(h, c, st.n, now)
+                elif len(st.queue) < HALL_LINE_MOST:
+                    self.hall_unqueue(h, c, "to another line")
+                    self.hall_stand(h, c, "in line at station %d" % st.n)
+                    c.hall_to = None
+                    st.queue.append(c)
+                    c.hall_back = True                  # (2.3: not in the match on)
+                    self.say("hall %s: %s in line at station %d (place %d)" % (h.code, c.name, st.n, len(st.queue)))
+                    changed = True
+        elif op == H_UNQUEUE:
+            changed = self.hall_unqueue(h, c, "left the line")
+        elif op == H_BACK:                          # 2.3: its game is back in the hall (its results are over)
+            if not c.hall_back:
+                c.hall_back, changed = True, True
+                st_ = h.station_of(c) or h.line_of(c)
+                left = [x.name for x in (list(st_.players) + list(st_.queue)) if not x.hall_back] if st_ is not None else []
+                self.say("hall %s: %s is back%s" % (h.code, c.name, (": waiting for " + ", ".join(left)) if left else (": everyone is back" if st_ is not None else "")))
+                if st_ is not None and not left:
+                    self.hall_try_pair(st_, now)
+        elif op == H_NOT_READY and arg == 1 and h.station_of(c) is not None and h.station_of(c).playing and c in h.station_of(c).players:
+            st_ = h.station_of(c)                   # 2.5 (2026-12-05, owner: "B cancels the start for both"): the games met but the fight was
+            st_.playing, st_.both_at, st_.go_told = False, None, False      # not agreed yet: no match; both press + again
+            st_.new_match()                         # (a new match id: the line watches the next one)
+            for x in st_.players:
+                x.hall_ready = False
+            for x in list(st_.players) + list(st_.queue):
+                x.hall_back = True
+            changed = True
+            self.say("hall %s: station %d: %s cancelled the start: both press + again" % (h.code, st_.n, c.name))
+        elif op in (H_READY, H_NOT_READY) and h.station_of(c) is not None and (op == H_READY) != c.hall_ready and not (op == H_READY and h.station_of(c).playing):
+            c.hall_ready, changed = op == H_READY, True     # (2.5: a + while the station's match is on is late: not taken)
+            self.say("hall %s: %s is %sready" % (h.code, c.name, "" if c.hall_ready else "not "))
+            self.hall_arm(h.station_of(c), now)             # (2.5: the match starts HALL_GO_AFTER s later, hall_sweep)
         if changed:
             return self.hall_changed(h, now)
         self.hall_send(c, now)
+
+    @staticmethod
+    def hall_gate(st):
+        """2.3 (2026-12-04, owner: "everyone waits for everyone, some PCs are much slower"): the station's next match starts
+        only when the games of its two players and of everyone in its line are back in the hall after the last one"""
+        return all(x.hall_back for x in list(st.players) + list(st.queue))
 
     def hall_playing(self, hc, g, now):
         h = hc.hall
         st = h.station_of(hc) if h is not None else None
         if st is not None and st.full() and g in st.players and not st.playing:
             st.playing, st.at = True, now
+            for x in st.players:                    # (2.1: the next match is asked for again, by + or the rematch word)
+                x.hall_ready = False
+            for x in list(st.players) + [q for q in st.queue if q.rb_group == st.gid]:      # 2.3: away (in the match) until their game says it is back
+                x.hall_back, x.hall_back_at = False, now
             self.say("hall %s: station %d: %s and %s are playing" % (h.code, st.n, st.players[0].name, st.players[1].name))
             self.hall_changed(h, now)
 
@@ -2006,13 +2949,57 @@ class Lobby(TourneyMixin):
         if seed == st.last_seed or peer != other.ip or slot > 1:
             return
         st.last_seed, st.playing, st.at = seed, False, now
+        st.new_match()
+        for x in list(st.players) + list(st.queue):  # 2.5 (2026-12-05: a match over 180 s long made everyone "back" at its result,
+            if not x.hall_back:                      # and the next one started with a game still on its results): HALL_BACK_FOR counts from the result
+                x.hall_back_at = now
+        for x in st.players:                        # 2.5: the next match only after both press + again
+            x.hall_ready = False
+        st.both_at, st.go_told = None, False
         win = 0 if s0 > s1 else 1 if s1 > s0 else 0 if d0 < d1 else 1 if d1 < d0 else None
         if not flags & 2 and win is not None:
             w = c if win == slot else other
             st.wins[w] = st.wins.get(w, 0) + 1
             self.say("hall %s: station %d: %s beat %s (%d-%d)" % (h.code, st.n, w.name, (other if w is c else c).name,
                                                                  st.wins.get(st.players[0], 0), st.wins.get(st.players[1], 0)))
+            if st.queue:                            # 2.2: the winner stays (player 1), the loser to the back of the line
+                loser = other if w is c else c
+                st.players.remove(loser)
+                loser.hall_ready = False
+                st.players.remove(w)
+                st.players.insert(0, w)
+                st.queue.append(loser)
+                self.say("hall %s: station %d: %s stays, %s to the back of the line" % (h.code, st.n, w.name, loser.name))
+                self.hall_line_in(h, st, now)
+                st.wins = {}
         self.hall_changed(h, now)
+
+    def hall_arm(self, st, now):
+        """2.5: both players ready (+) and everyone back: since when (None: not so)"""
+        armed = st is not None and st.full() and not st.playing and all(x.hall_ready for x in st.players) and self.hall_gate(st)
+        if st is None:
+            return
+        if not armed:
+            st.both_at, st.go_told = None, False
+        elif st.both_at is None:
+            st.both_at, st.go_told = now, False
+
+    def hall_go(self, st, now):
+        """2.5: the station's match may start now (both ready for HALL_GO_AFTER s)"""
+        self.hall_arm(st, now)
+        return st.both_at is not None and now - st.both_at >= HALL_GO_AFTER
+
+    def hall_try_pair(self, st, now):
+        """2.3: everyone of the station is back: its two players, both searching already, are paired now"""
+        if not st.full() or st.playing or not self.hall_go(st, now):
+            return
+        p = [x for x in st.players if x.search_since is not None and x.match is None]
+        if len(p) < 2:
+            return
+        c = max(p, key=lambda x: x.search_since)    # (the later one's search, made again)
+        sid, kind, key = c.search_id, c.kind, getattr(c, "match_key", 0)
+        c.search_id = None
+        self.on_match(c, kind, sid, now, key)
 
     def hall_sweep(self, now):
         for key, h in list(self.halls.items()):
@@ -2020,6 +3007,37 @@ class Lobby(TourneyMixin):
             for x in h.members:
                 if x.hall_to is not None and now - x.hall_to_at > HALL_CHALLENGE_FOR:
                     x.hall_to, changed = None, True
+            for x in h.members:                     # 2.3: a game that never says it is back (an older build) after HALL_BACK_FOR
+                if not x.hall_back and now - x.hall_back_at > HALL_BACK_FOR and not any(x in s_.players and s_.playing for s_ in h.stations.values()):
+                    x.hall_back, changed = True, True
+                    self.say("hall %s: %s taken as back (no word in %d s)" % (h.code, x.name, HALL_BACK_FOR))
+                    st_ = h.station_of(x) or h.line_of(x)
+                    if st_ is not None and self.hall_gate(st_):
+                        self.hall_try_pair(st_, now)
+            if h.members and (h.roster_dirty or now - h.roster_at > 10.0) and now - h.roster_at >= 1.0:
+                self.hall_roster_send(h, now)            # 2.5: the whole hall with ranks (changes at most once a second; every 10 s anyway)
+            for st in list(h.stations.values()):       # 2.5: both ready for HALL_GO_AFTER s: the games are told, the pair is made
+                if self.hall_go(st, now) and not st.go_told:
+                    st.go_told, changed = True, True
+                    self.say("hall %s: station %d: both ready for %.0f s: the match starts" % (h.code, st.n, HALL_GO_AFTER))
+                    self.hall_try_pair(st, now)
+            for st in list(h.stations.values()):       # 2.3: + within HALL_READY_FOR s once everyone is back (only with a line: someone waits)
+                waits = st.full() and not st.playing and bool(st.queue) and self.hall_gate(st) and not all(x.hall_ready for x in st.players)
+                if not waits:
+                    st.ready_since = None
+                elif st.ready_since is None:
+                    st.ready_since, changed = now, True
+                elif now - st.ready_since > HALL_READY_FOR:
+                    idle = [x for x in st.players if not x.hall_ready]
+                    for x in idle:
+                        st.players.remove(x)
+                        x.hall_ready = False
+                        st.queue.append(x)
+                        self.say("hall %s: station %d: %s did not press + in %d s: to the back of the line" % (h.code, st.n, x.name, HALL_READY_FOR))
+                    st.ready_since, st.wins = None, {}
+                    st.new_match()
+                    self.hall_line_in(h, st, now)
+                    changed = True
             for st in list(h.stations.values()):
                 if st.full() and st.playing and now - st.at > HALL_PLAY_FOR:
                     st.playing, st.at, changed = False, now, True      # (no result came: the pair may play again)
@@ -2029,7 +3047,7 @@ class Lobby(TourneyMixin):
                     changed = True
             if changed:
                 self.hall_changed(h, now)
-            if not h.members and h.empty_since is not None and now - h.empty_since > HALL_EMPTY_FOR:
+            if not h.members and h.empty_since is not None and now - h.empty_since > HALL_EMPTY_FOR and h.code != HALL_ONE:
                 del self.halls[key]
                 self.say("hall %s closed (empty for %d s)" % (h.code, HALL_EMPTY_FOR))
 
@@ -2159,52 +3177,361 @@ class Lobby(TourneyMixin):
         self.arena_end(a, c if win == slot else other, "result", now)
 
 
+FIGHT_SEEN = 5.0      # s: a player sent a rollback message this recently: it is fighting
+
+
+def shown_name(c):
+    """the name a player is shown by: its ladder name when it is ranked"""
+    return c.ladder_why if c.ladder_id is not None and c.ladder_why else c.name
+
+
+def online_json(lobby, now):
+    """(2026-12-01) /online.json: players online, the arenas where a host waits alone (code, host's name and rank, seconds
+    waited) and how many are being played. Names and codes only, never addresses (the code is what a player types).
+    (owner: the page shows who is online and every arena) also "who": each player online (name, rank, state "fight" /
+    "arena" / "online", the opponent's name while fighting), and "arenas": every open arena with its players' names."""
+    rows = lobby.open_arena_rows(now)
+    clients = list(lobby.by_at.values())
+    who = []
+    for c in clients:
+        fighting = c.rb_to and now - c.rb_at <= FIGHT_SEEN
+        opp = lobby.by_ip.get(c.rb_to) if fighting else None
+        in_arena = c.room_gid and now - c.room_seen <= ROOM_SCORE_FOR
+        who.append({"name": shown_name(c), "rank": lobby.rank_of(c), "state": "fight" if fighting else "arena" if in_arena else "online",
+                    "vs": shown_name(opp) if opp is not None else ""})
+    who.sort(key=lambda w: ({"fight": 0, "arena": 1}.get(w["state"], 2), -w["rank"], w["name"].lower()))
+    arenas = []
+    for r in rows:
+        names = [shown_name(x) for x in clients if x.room_gid == r["gid"] and now - x.room_seen <= ROOM_SCORE_FOR and x.at[0] != r["ip"]]
+        arenas.append({"code": r["code"], "host": r["host"], "rank": r["rank"], "members": r["members"], "most": r["most"],
+                       "waited": r["waited"], "players": [r["host"]] + names})
+    return json.dumps({"players": len(clients), "rival_code": "RIVAL",
+                       "waiting": [{"code": r["code"], "host": r["host"], "rank": r["rank"], "waited": r["waited"], "most": r["most"]}
+                                   for r in rows if r["members"] == 1],
+                       "playing": sum(1 for r in rows if r["members"] >= 2),
+                       "fighting": sum(1 for w in who if w["state"] == "fight"),
+                       "arenas": arenas, "who": who})
+
+
+def live_json(lobby, now):
+    """(2026-12-04) /live.json: the streams live now (this server's video or YouTube; the account's name, rank, rating,
+    whom it fights and the score), the fights being played now (pairs, ranks, ratings, the session's score), the
+    latest games and how many were played today. Names only, never addresses or keys."""
+    ld = lobby.ladder
+    clients = list(lobby.by_at.values())
+    own, yt, since = lobby.live.snapshot() if lobby.live is not None else ({}, {}, {})
+    watching = lobby.live.viewers() if lobby.live is not None and hasattr(lobby.live, "viewers") else {}
+    acc = live_mod.accounts_live(ld.path, own, yt) if live_mod is not None else {}
+
+    def score(c):
+        r = lobby.score.get(lobby.score_key(c))
+        return r[0] if r is not None and now - r[2] <= SCORE_IDLE else 0
+
+    by_acc = {bytes(c.ladder_id): c for c in clients if c.ladder_id is not None}
+    fights, seen = [], set()
+    for c in clients:
+        if not (c.rb_to and now - c.rb_at <= FIGHT_SEEN) or id(c) in seen:
+            continue
+        o = lobby.by_ip.get(c.rb_to)
+        if o is None or o is c:
+            continue
+        seen.update((id(c), id(o)))
+        side = [{"name": shown_name(x), "rank": lobby.rank_of(x), "rating": lobby.rating_of(x), "wins": score(x),
+                 "live": x.ladder_id is not None and bytes(x.ladder_id) in acc} for x in (c, o)]
+        fights.append({"a": side[0], "b": side[1]})
+    streams = []
+    for pid, a in acc.items():
+        c = by_acc.get(pid)
+        vs = None
+        if c is not None and c.rb_to and now - c.rb_at <= FIGHT_SEEN:
+            vs = lobby.by_ip.get(c.rb_to)
+        row = ld.player(pid)
+        rank = ld.rank_code(pid) if row else 0
+        base = {"name": a["name"], "rank": rank, "rating": int(round(row[1])) if row and rank >= 2 else 0, "online": c is not None,
+                "vs": shown_name(vs) if vs is not None else "", "score": [score(c), score(vs)] if vs is not None else None}
+        if a["stream_id"]:
+            streams.append(dict(base, key="own:" + a["stream_id"], kind="own", stream_id=a["stream_id"], proto=own[a["stream_id"]],
+                                since=since.get("own:" + a["stream_id"], now), viewers=watching.get("own:" + a["stream_id"])))
+        if a["yt"] and c is not None:          # (YouTube: only while the player is online in the game)
+            streams.append(dict(base, key="yt:" + yt[a["yt"]], kind="youtube", video=yt[a["yt"]], since=since.get("yt:" + a["yt"], now),
+                                viewers=watching.get("yt:" + yt[a["yt"]])))
+    streams.sort(key=lambda s: (not s["vs"], -s["rank"], s["since"]))
+    recent = ld.recent(12)
+    for g in recent:
+        g.pop("chara", None)
+    return json.dumps({"streams": streams, "fights": fights, "recent": recent,
+                       "games_today": live_mod.games_today(ld.path, time.time()) if live_mod is not None else 0})
+
+
+def overlay_json(lobby, name, now):
+    """(2026-12-04) /overlay/<name>.json, the OBS overlay: the account's rank, rating, today's record, its last 5
+    counted games and, while it fights, the opponent and the session's score. None: no such account."""
+    ld = lobby.ladder
+    h = ld.history(name)
+    if h is None:
+        return None
+    games = [g for g in h["games"] if g["state"] in ("ok", "left") and g["won"] is not None][:5]
+    vs = None
+    for c in list(lobby.by_at.values()):
+        if shown_name(c).lower() == h["name"].lower() and c.rb_to and now - c.rb_at <= FIGHT_SEEN:
+            o = lobby.by_ip.get(c.rb_to)
+            if o is not None and o is not c:
+                def sc(x):
+                    r = lobby.score.get(lobby.score_key(x))
+                    return r[0] if r is not None and now - r[2] <= SCORE_IDLE else 0
+                vs = {"name": shown_name(o), "rank": lobby.rank_of(o), "rating": lobby.rating_of(o), "score": [sc(c), sc(o)]}
+            break
+    return json.dumps({"name": h["name"], "rank": h["rank"], "rating": h["rating"], "vs": vs,
+                       "today": list(live_mod.today_record(ld.path, h["name"], time.time())),
+                       "recent": [{"won": g["won"], "opponent": g["opponent"], "delta": g["delta"]} for g in games]})
+
+
 def status_json(lobby, started, now):
     """The /status document: counts only. Never addresses, names, lobby codes or builds."""
     return json.dumps({"up": True, "players": len(lobby.by_at), "rooms": len(lobby.rooms),
-                       "searching": sum(1 for c in lobby.by_at.values() if c.search_since is not None),
+                       "searching": sum(1 for c in list(lobby.by_at.values()) if c.search_since is not None),
                        "version": "%s (protocol SU %d)" % (LOBBY_VERSION, PROTO), "uptime_s": int(now - started)})
 
 
 LADDER_PAGE = """<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SSBU ladder</title>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SSBU ranking</title>
 <style>
-:root { --bg: #f6f6f4; --fg: #1d1d1b; --muted: #6b6b66; --line: #ddddd6; --card: #ffffff; --accent: #c2410c; --win: #15803d; --loss: #b91c1c; }
-@media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ecece8; --muted: #9a9a93; --line: #2e2e2b; --card: #1f1f1d; --accent: #fb923c; --win: #4ade80; --loss: #f87171; } }
+:root { --bg: #f4f3ef; --fg: #1b1a17; --muted: #6d6a62; --line: #e2dfd6; --card: #ffffff; --card2: #faf9f6; --accent: #d9480f; --accent2: #f59f00;
+        --win: #2b8a3e; --loss: #c92a2a; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 6px 18px rgba(0,0,0,.06); }
+@media (prefers-color-scheme: dark) { :root { --bg: #111110; --fg: #efede7; --muted: #9b978d; --line: #2a2926; --card: #1b1a18; --card2: #22211e;
+        --accent: #ff7a3d; --accent2: #ffc53d; --win: #51cf66; --loss: #ff6b6b; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35); } }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
-main { max-width: 860px; margin: 0 auto; padding: 24px 16px; }
-h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 26px 0 8px; } p.sub { color: var(--muted); margin: 0 0 18px; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 0 16px 48px; }
 a { color: var(--accent); }
-.wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; } th, td { padding: 7px 6px; border-bottom: 1px solid var(--line); text-align: left; }
-th { color: var(--muted); font-weight: 600; font-size: 13px; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
-tr.p { cursor: pointer; } tr.p:hover td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.rd { color: var(--muted); font-size: 12px; } .w { color: var(--win); } .l { color: var(--loss); }
-.fi { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; color: #fff;
-      font-size: 9px; font-weight: 700; vertical-align: middle; }
+.hero { margin: 0 -16px 22px; padding: 34px 16px 26px; text-align: center; color: #fff;
+        background: radial-gradient(120% 140% at 50% 0%, #ff8a3d 0%, #d9480f 45%, #7a1f0a 100%); }
+.hero h1 { margin: 0; font-size: clamp(26px, 6vw, 40px); letter-spacing: .5px; font-weight: 800; text-shadow: 0 2px 10px rgba(0,0,0,.25); }
+.hero p { margin: 6px 0 0; opacity: .9; font-size: 14px; }
+.hero .stats { display: flex; justify-content: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+.hero .stat { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.22); border-radius: 999px; padding: 4px 14px; font-size: 13px; }
+.hero .stat b { font-size: 15px; }
+h2 { font-size: 18px; margin: 30px 0 10px; display: flex; align-items: center; gap: 8px; }
+h2::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: var(--accent); }
+.rd { color: var(--muted); font-size: 12.5px; } .w { color: var(--win); } .l { color: var(--loss); }
+.em { display: inline-block; vertical-align: middle; flex: none; object-fit: contain; filter: drop-shadow(0 1px 1.5px rgba(0,0,0,.25)); }
+.rk { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.fi { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; color: #fff;
+      font-size: 9.5px; font-weight: 700; vertical-align: middle; flex: none; }
 img.fi { background: transparent; border-radius: 0; object-fit: contain; }
-.fis { display: inline-flex; gap: 3px; margin-left: 7px; vertical-align: middle; }
-.how { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 8px; }
-.how ol { margin: 6px 0; padding-left: 20px; }
+.fis { display: inline-flex; gap: 3px; vertical-align: middle; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; box-shadow: var(--shadow); }
+details.card { padding: 0; margin: 0; } details.card > summary { padding: 12px 16px; cursor: pointer; font-weight: 650; list-style: none; display: flex; justify-content: space-between; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::after { content: "+"; color: var(--muted); font-weight: 400; } details.card[open] > summary::after { content: "\\2212"; }
+details.card > div { padding: 0 16px 12px; } details.card ul { margin: 0; padding-left: 20px; } details.card li { margin: 4px 0; }
+.info { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; } @media (max-width: 680px) { .info { grid-template-columns: 1fr; } }
+.podium { display: grid; grid-template-columns: 1fr 1.15fr 1fr; gap: 12px; align-items: end; margin: 6px 0 4px; }
+.pod { position: relative; text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px 10px 14px;
+       box-shadow: var(--shadow); cursor: pointer; transition: transform .15s; overflow: hidden; }
+.pod:hover { transform: translateY(-3px); }
+.pod::before { content: ""; position: absolute; inset: 0 0 auto; height: 5px; background: var(--rc); }
+.pod .place { position: absolute; top: 10px; left: 12px; font-weight: 800; font-size: 20px; color: var(--rc); }
+.pod .nm { font-weight: 750; font-size: 16px; margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pod .rn { color: var(--muted); font-size: 13px; } .pod .rt { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.pod .fis { margin-top: 6px; justify-content: center; }
+.pod.first { padding-top: 24px; background: linear-gradient(180deg, color-mix(in srgb, var(--rc) 16%, var(--card)), var(--card) 60%); }
+@media (max-width: 560px) { .podium { grid-template-columns: 1fr; } .pod.first { order: -1; } }
+.list { display: flex; flex-direction: column; gap: 6px; }
+.row { display: grid; grid-template-columns: 30px 44px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line);
+       border-left: 4px solid var(--rc, var(--line)); border-radius: 12px; padding: 8px 12px; cursor: pointer; transition: background .12s, transform .12s; }
+.row:hover { background: var(--card2); transform: translateX(2px); }
+.row .pl { font-weight: 800; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+.row .who { min-width: 0; } .row .who b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15.5px; }
+.row .who span { font-size: 12.5px; color: var(--muted); }
+.row .num { text-align: right; font-variant-numeric: tabular-nums; } .row .num b { font-size: 17px; display: block; line-height: 1.2; } .row .num span { font-size: 12px; color: var(--muted); }
+.bar { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--loss) 55%, transparent); overflow: hidden; width: 64px; margin: 4px 0 0 auto; }
+.bar i { display: block; height: 100%; background: var(--win); }
+.prog { height: 4px; border-radius: 2px; background: var(--line); width: 80px; overflow: hidden; margin-top: 3px; } .prog i { display: block; height: 100%; background: var(--accent2); }
+@media (max-width: 560px) { .row { grid-template-columns: 24px 36px minmax(0, 1fr) auto; gap: 8px; } .row .fisc { display: none; } }
+.tiers { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.tier { display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
+.tier b { display: block; font-size: 14px; } .tier span { color: var(--muted); font-size: 12px; }
+.prof { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; border-top: 5px solid var(--rc, var(--accent)); }
+.prof .big { font-size: 22px; font-weight: 800; } .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.chip { background: var(--card2); border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; font-size: 13px; }
+.games { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
+.game { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px 7px 0; overflow: hidden; }
+.game .s { align-self: stretch; } .game.gw .s { background: var(--win); } .game.gl .s { background: var(--loss); } .game.gn .s { background: var(--line); }
+.game .d { font-weight: 750; font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
+.sets { display: flex; flex-direction: column; gap: 5px; }
+.set { display: flex; justify-content: space-between; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; text-decoration: none; color: inherit; }
+.set:hover { background: var(--card2); }
+.empty { text-align: center; padding: 22px; color: var(--muted); background: var(--card); border: 1px dashed var(--line); border-radius: 12px; }
+input, button, select { font: inherit; } input, select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
+button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card2); color: var(--fg); cursor: pointer; }
+.wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; } th, td { padding: 7px 6px; border-bottom: 1px solid var(--line); text-align: left; }
+th { color: var(--muted); font-weight: 600; font-size: 13px; }
+#admin { margin-top: 30px; } #admin .card { margin-bottom: 10px; }
+.msg { font-size: 14px; } .msg.err { color: var(--loss); } .msg.ok { color: var(--win); }
+.hero { position: relative; }
+.live { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.wait { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--rc, var(--line));
+        border-radius: 12px; padding: 10px 12px; box-shadow: var(--shadow); }
+.wait b { display: block; font-size: 15.5px; } .wait span { font-size: 12.5px; color: var(--muted); }
+.wait .code { font-family: ui-monospace, Consolas, monospace; font-weight: 700; color: var(--fg); letter-spacing: 1px; }
+.how { margin-top: 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: color-mix(in srgb, var(--accent2) 14%, var(--card));
+       border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--line)); border-radius: 12px; padding: 10px 14px; font-size: 14px; }
+.how .rival { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 800; letter-spacing: 3px; color: var(--accent); }
+.wait.full { opacity: .92; } .wait .ppl { display: block; color: var(--fg); font-size: 13px; margin-top: 2px; }
+.who { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.who .p { display: flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px 3px 4px; font-size: 13.5px; }
+.who .p small { color: var(--muted); font-size: 12px; }
+.who .p.fight { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.who .p.fight small { color: var(--accent); font-weight: 700; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--win); margin-right: 6px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--win) 25%, transparent); }
+.lang { position: absolute; top: 12px; right: 16px; display: flex; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; overflow: hidden; }
+.lang button { border: 0; border-radius: 0; background: transparent; color: #fff; padding: 3px 11px; font-size: 13px; font-weight: 700; opacity: .75; }
+.lang button.on { background: rgba(255,255,255,.25); opacity: 1; }
+.nav { position: absolute; top: 12px; left: 16px; display: flex; gap: 6px; }
+.nav a { color: #fff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 3px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); opacity: .8; }
+.nav a.on, .nav a:hover { background: rgba(255,255,255,.25); opacity: 1; }
 </style></head><body><main>
-<h1>Ladder</h1><p class="sub">Rating Glicko-2. Cada set (mejor de 3, 3 stocks) suma puntos al ganador y le quita al perdedor.
-Ordenado por rating menos dos veces la desviación (quien jugó poco sube despacio).</p>
-<div class="how"><b>Cómo jugar</b><ol>
-<li>En el juego presiona <b>F3</b> (o mantén <b>&minus;</b> un segundo) y elige <b>Ladder: buscar rival</b>.</li>
-<li>Cuando alguien más busca, el servidor los junta (el rating más parecido primero). La pantalla se abre sola.</li>
-<li>Tachen escenarios, vayan a <b>Smash</b>, elijan personaje y presionen <b>start</b>: la pelea empieza sola.</li>
-<li>Al terminar el set cambia el rating de los dos.</li></ol></div>
-<p id="live" class="how" style="font-size:16px">&nbsp;</p>
-<h2>Tabla</h2>
-<div class="wrap"><table><thead><tr><th>#</th><th>Jugador</th><th class="n">Rating</th><th class="n">Sets G-P</th></tr></thead><tbody id="t"></tbody></table></div>
+<header class="hero"><nav class="nav"><a href="ladder" class="on" data-i="navLadder"></a><a href="live" data-i="navLive"></a></nav>
+<div class="lang" role="group" aria-label="Idioma / Language"><button data-lang="es">ES</button><button data-lang="en">EN</button></div>
+<h1>&#127942; <span data-i="title"></span></h1><p id="season">&nbsp;</p><div class="stats" id="hstats"></div></header>
+<h2 data-i="live"></h2>
+<p class="rd" id="livec"></p>
+<div class="live" id="live"></div>
+<div class="who" id="who"></div>
+<div class="how"><span data-i="rivalHow"></span><span class="rival">RIVAL</span></div>
+<div class="podium" id="podium"></div>
+<h2 data-i="table"></h2>
+<div class="list" id="t"></div>
 <section id="hist"></section>
-<h2>Últimos sets</h2>
-<div class="wrap"><table><thead><tr><th>Set</th><th class="n">Marcador</th><th class="n">Rating</th></tr></thead><tbody id="ms"></tbody></table></div>
+<h2 data-i="latest"></h2>
+<div class="sets" id="gs"></div>
+<h2 data-i="ranks"></h2><div class="tiers" id="tiers"></div>
+<h2 data-i="rules"></h2>
+<div class="info">
+<details class="card"><summary data-i="how"></summary><div><ul data-i="howList"></ul></div></details>
+<details class="card"><summary data-i="fair"></summary><div><ul data-i="fairList"></ul></div></details>
+</div>
+<div id="msw" hidden><h2 data-i="sets"></h2>
+<div class="sets" id="ms"></div></div>
+<section id="admin"></section>
 </main><script>
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// ---- (2026-12-01) the page's language: Spanish or English (the ES | EN switch; kept in the browser; else the browser's own)
+const TX = {
+  es: {
+    navLadder: "Ranking", navLive: "&#128308; En vivo", live: "Ahora en línea", rivalHow: "Para jugar con quien espera: en el juego <b>Online &gt; Battle Arenas &gt; buscar por Arena ID</b> y escribe",
+    liveCount: (p, w, g) => "<span class=dot></span>" + p + " en línea · " + w + " esperando rival · " + g + " arena" + (g === 1 ? "" : "s") + " jugando",
+    waiting: "esperando", noWait: "Nadie espera ahora. Crea una arena en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
+    noArena: "No hay arenas abiertas ahora. Crea una en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
+    inArena: "jugando", full: "llena", open: "abierta", fight: "peleando", vs: "vs", stArena: "en una arena", stOnline: "en línea",
+    liveCount2: (p, a, f) => "<span class=dot></span>" + p + " en línea · " + a + " arena" + (a === 1 ? "" : "s") + " abierta" + (a === 1 ? "" : "s") + " · " + f + " peleando ahora",
+    title: "Ranking SSBU", table: "Tabla", latest: "Últimos games", ranks: "Rangos", rules: "Reglas", sets: "Últimos sets de la cola",
+    how: "&#128214; Cómo funciona", fair: "&#129309; Juego limpio",
+    howList: "<li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>" +
+      "<li>Tu rango es <b>tu PC</b>. Si reinstalas el juego o cambias de nombre, conservas tu rango.</li>" +
+      "<li>Primero juegas <b>10 games de clasificación</b> (\\"Sin rango 4/10\\"); después aparece tu rango.</li>" +
+      "<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>" +
+      "<li>Bajas de división solo si caes un poco por debajo del corte: un mal game no te baja.</li>" +
+      "<li>Contra alguien <b>300 puntos o más por debajo</b> de ti: si ganas, ganas como máximo <b>5</b>; si pierdes, pierdes lo normal (como se esperaba que ganaras, suele ser bastante). Para subir hay que ganarle a gente de tu nivel.</li>" +
+      "<li><b>Platino o más:</b> si en <b>3 días</b> no juegas <b>10 games contra gente de tu nivel</b>, con <b>3 personas diferentes</b> como mínimo (de tu nivel: de <b>Oro o más</b> y a menos de <b>250 puntos</b> por debajo de ti, o más arriba), pierdes <b>25 puntos</b> al cumplirse los 3 días y <b>25 más cada día</b> que sigas así, hasta el inicio de Oro I.</li>",
+
+    fairList: "<li>Después de <b>10 games seguidos contra la misma persona</b> en un día, cada game vale un poco menos. Juega con varias personas para subir más rápido.</li>" +
+      "<li>Dos jugadores en <b>la misma casa / la misma red</b> no suman entre ellos.</li>" +
+      "<li>Un game ganado sin perder un stock y demasiado rápido queda en <b>revisión</b> (alguien se dejó ganar).</li>" +
+      "<li>Para pasar de <b>Oro</b> necesitas haberle ganado a <b>3 personas distintas</b> en la temporada; a 5 para Diamante; a 8 para Maestro; a 10 para Gran Maestro.</li>" +
+      "<li>Salir de un game a la mitad (cerrar el juego) cuenta como <b>derrota</b>.</li>",
+    placementGames: n => "clasificación: " + n + " games", players: "jugadores", ranked: "con rango", games: "games",
+    placement: "Clasificación", nobody: "Nadie todavía.", noGames: "Todavía no hay games esta temporada.", noSets: "Todavía no hay sets.",
+    before: "Antes", winPct: "% de victorias", W: "G", L: "P", won: "Ganó", lost: "Perdió", noRanked: "Todavía no jugó games de ranking.",
+    under: n => "menos de " + n, orMore: n => n + " o más", top: "el #1 de la temporada (Diamante o más)", locale: "es",
+    metals: ["Hierro", "Bronce", "Plata", "Oro", "Platino", "Diamante"], master: "Maestro", grand: "Gran Maestro", legend: "Leyenda", unranked: "Sin rango",
+    why: ["", "misma red: no suma", "límite del día contra este rival", "en revisión", "no contó (los dos juegos no coincidieron)", "empate",
+          "rival sin cuenta", "el rival se salió", "te saliste", "vale menos (muchos games seguidos contra este rival)", "anulado",
+          "vale la mitad (el rival aún está en clasificación)"],
+    st: {ok: "", left: "", draw: "empate", disputed: "no contó", unrated: "no suma", review: "en revisión", void: "anulado"},
+    done: "Hecho.", adminKey: "La clave de admin del servidor. No se envía: el navegador solo firma una prueba.", enter: "Entrar",
+    reviewT: "Games en revisión y que no sumaron", game: "Game", state: "Estado", count: "Contar", reject: "Rechazar", nothing: "Nada pendiente.",
+    mergeT: "Unir cuentas", mergeD: "(la segunda pasa a ser parte de la primera; se queda el rating de la primera)", merge: "Unir",
+    voidT: "Anular un game ya contado", gameNo: "# del game", voidB: "Anular", account: "Cuenta", ban: "Banear", unban: "Quitar ban", logout: "salir"
+  },
+  en: {
+    navLadder: "Ranking", navLive: "&#128308; Live", live: "Online now", rivalHow: "To play whoever is waiting: in the game <b>Online &gt; Battle Arenas &gt; search by Arena ID</b> and type",
+    liveCount: (p, w, g) => "<span class=dot></span>" + p + " online · " + w + " waiting for a rival · " + g + " arena" + (g === 1 ? "" : "s") + " being played",
+    waiting: "waiting", noWait: "Nobody is waiting now. Create an arena in the game: everyone online sees your name and rank.",
+    noArena: "No arenas open now. Create one in the game: everyone online sees your name and rank.",
+    inArena: "playing", full: "full", open: "open", fight: "fighting", vs: "vs", stArena: "in an arena", stOnline: "online",
+    liveCount2: (p, a, f) => "<span class=dot></span>" + p + " online · " + a + " open arena" + (a === 1 ? "" : "s") + " · " + f + " fighting now",
+    title: "SSBU Ranking", table: "Table", latest: "Latest games", ranks: "Ranks", rules: "Rules", sets: "Latest queue sets",
+    how: "&#128214; How it works", fair: "&#129309; Fair play",
+    howList: "<li><b>Every online 1-on-1 game counts</b>: Battle Arenas, Smash online, the ladder queue and tournaments. Nothing to turn on: just play.</li>" +
+      "<li>Your rank belongs to <b>your PC</b>. A reinstalled game or a new name keeps it.</li>" +
+      "<li>You first play <b>10 placement games</b> (\\"Unranked 4/10\\"); then your rank shows.</li>" +
+      "<li>Winning raises your rating and losing lowers it. Beating a stronger player gives more points.</li>" +
+      "<li>You drop a division only a little under its line: one bad game does not drop you.</li>" +
+      "<li>Against someone <b>300 points or more below</b> you: a win gives at most <b>5</b>; a loss costs the normal amount (you were expected to win, so usually a lot). You climb by beating people at your level.</li>" +
+      "<li><b>Platinum and above:</b> if in <b>3 days</b> you do not play <b>10 games against people at your level</b>, with <b>3 different people</b> at least (at your level: <b>Gold or above</b> and less than <b>250 points</b> below you, or above), you lose <b>25 points</b> as the 3 days are complete and <b>25 more each day</b> after that, down to the start of Gold I.</li>",
+
+    fairList: "<li>After <b>10 games in a row against the same person</b> in a day, each game is worth a little less. Play several people to climb faster.</li>" +
+      "<li>Two players in <b>the same house / the same network</b> earn nothing from each other.</li>" +
+      "<li>A game won without losing a stock and too fast waits for <b>review</b> (someone let the other win).</li>" +
+      "<li>To go above <b>Gold</b> you need wins against <b>3 different people</b> this season; 5 for Diamond; 8 for Master; 10 for Grandmaster.</li>" +
+      "<li>Leaving a game halfway (closing the game) counts as a <b>loss</b>.</li>",
+    placementGames: n => "placement: " + n + " games", players: "players", ranked: "ranked", games: "games",
+    placement: "Placement", nobody: "Nobody yet.", noGames: "No games this season yet.", noSets: "No sets yet.",
+    before: "Formerly", winPct: "% wins", W: "W", L: "L", won: "Won", lost: "Lost", noRanked: "No ranked games yet.",
+    under: n => "under " + n, orMore: n => n + " or more", top: "the season's #1 (Diamond or above)", locale: "en",
+    metals: ["Iron", "Bronze", "Silver", "Gold", "Platinum", "Diamond"], master: "Master", grand: "Grandmaster", legend: "Legend", unranked: "Unranked",
+    why: ["", "same network: no points", "the day's limit against this opponent", "under review", "not counted (the two games did not agree)", "draw",
+          "opponent has no account", "the opponent left", "you left", "worth less (many games in a row against this opponent)", "voided",
+          "worth half (the opponent is still in placement)"],
+    st: {ok: "", left: "", draw: "draw", disputed: "not counted", unrated: "no points", review: "under review", void: "voided"},
+    done: "Done.", adminKey: "The server's admin key. It is not sent: the browser only signs a proof.", enter: "Log in",
+    reviewT: "Games under review and games that did not count", game: "Game", state: "State", count: "Count", reject: "Reject", nothing: "Nothing pending.",
+    mergeT: "Merge accounts", mergeD: "(the second becomes part of the first; the first one's rating stays)", merge: "Merge",
+    voidT: "Void a counted game", gameNo: "game #", voidB: "Void", account: "Account", ban: "Ban", unban: "Unban", logout: "log out"
+  }
+};
+let LANG = "";
+try { LANG = localStorage.getItem("ssbu_lang") || ""; } catch (e) {}
+if (!TX[LANG]) LANG = /^es\\b/i.test(navigator.language || "") ? "es" : "en";
+const T = TX[LANG];
+document.documentElement.lang = LANG;
+document.title = T.title;
+document.querySelectorAll("[data-i]").forEach(x => { x.innerHTML = T[x.dataset.i]; });
+document.querySelectorAll(".lang button").forEach(b => {
+  b.classList.toggle("on", b.dataset.lang === LANG);
+  b.onclick = () => { if (b.dataset.lang === LANG) return; try { localStorage.setItem("ssbu_lang", b.dataset.lang); } catch (e) {} location.reload(); };
+});
+// ---- the emblems: the rank's picture (/ranks/<name>.png: media/ranks, the same pictures as the game's F1 menu); a dashed
+// outline with "?" during placement
+const METAL = [["#6b6f76", "iron"], ["#9a5a2c", "bronze"], ["#8d98a5", "silver"], ["#b8860b", "gold"], ["#2a9d8f", "platinum"], ["#3b6fd8", "diamond"]];
+function rankName(c) {
+  if (c === 22) return T.legend; if (c === 21) return T.grand; if (c === 20) return T.master; if (c === 1) return T.unranked;
+  if (c >= 2 && c <= 19) { const i = c - 2; return T.metals[Math.floor(i / 3)] + " " + ["III", "II", "I"][i % 3]; }
+  return "";
+}
+const RANKPICS = true;
+function rankFile(c) {
+  if (c === 1) return "unranked";
+  if (c === 22) return "legend"; if (c === 21) return "grandmaster"; if (c === 20) return "master";
+  if (c >= 2 && c <= 19) { const i = c - 2; return METAL[Math.floor(i / 3)][1] + "-" + ["iii", "ii", "i"][i % 3]; }
+  return "";
+}
+function emblem(c, s) {
+  s = s || 22;
+  if (c === 1 && !RANKPICS) {          // (2026-12-01) placement / no rank: unranked.png; the dashed outline only without pictures
+    return "<svg class=em width=" + s + " height=" + s + " viewBox='0 0 24 24'><path d='M3 2 H21 V12 Q21 19 12 23 Q3 19 3 12 Z' fill='none' stroke='#8a8a85' stroke-width='1.6' stroke-dasharray='2 1.6'/>" +
+      "<text x='12' y='15.5' text-anchor='middle' font-size='9' font-weight='700' fill='#8a8a85'>?</text></svg>";
+  }
+  const f = rankFile(c);
+  if (!f) return "";
+  return "<img class=em src='ranks/" + f + ".png' width=" + s + " height=" + s + " alt='" + esc(rankName(c)) + "' title='" + esc(rankName(c)) + "'>";
+}
+const rk = (c, s) => "<span class=rk>" + emblem(c, s) + "<span>" + esc(rankName(c)) + "</span></span>";
 let ICONS = new Set();
-function fi(c) {                                     // c: {key, name}
+function fi(c) {
   if (!c || !c.name) return "";
   if (c.key && ICONS.has(c.key)) return "<img class=fi src='icons/" + c.key + ".png' alt='" + esc(c.name) + "' title='" + esc(c.name) + "'>";
   const w = c.name.replace(/[^A-Za-z0-9 ]/g, " ").trim().split(/\\s+/).filter(Boolean);
@@ -2212,41 +3539,147 @@ function fi(c) {                                     // c: {key, name}
   let h = 0; for (const ch of c.name) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return "<span class=fi style='background:hsl(" + h + " 55% 42%)' title='" + esc(c.name) + "'>" + esc(ini) + "</span>";
 }
-const when = t => t ? new Date(t * 1000).toLocaleString("es", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
-const delta = r => { const d = r[1] - r[0]; return "<span class=" + (d >= 0 ? "w" : "l") + ">" + (d >= 0 ? "+" : "") + d + "</span>"; };
+const when = t => t ? new Date(t * 1000).toLocaleString(T.locale, {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
+const WHY = T.why, ST = T.st;
+function rankColor(c) {
+  if (c === 22) return "#d4a72c"; if (c === 21) return "#9c36b5"; if (c === 20) return "#7048e8";
+  if (c >= 2 && c <= 19) return METAL[Math.floor((c - 2) / 3)][0];
+  return "";
+}
 async function show(name) {
   const r = await fetch("player/" + encodeURIComponent(name) + ".json"); if (!r.ok) return;
   const h = await r.json(), el = document.getElementById("hist");
-  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class=wrap><table><thead><tr><th>Rival</th><th>Resultado</th><th class=n>Marcador</th><th class=n>Rating</th></tr></thead><tbody>" +
-    (h.sets.map(s => "<tr><td>" + (s.tid ? "<a href='tournament/" + s.tid + "'>" + esc(s.opponent) + "</a>" : esc(s.opponent)) + "</td><td class=" +
-      (s.won === true ? "w" : s.won === false ? "l" : "") + ">" + (s.state === "done" ? (s.won ? "ganó" : "perdió") : esc(s.state)) + "</td><td class=n>" +
-      s.score.join(" - ") + "</td><td class=n>" + (s.rating ? s.rating[0] + " &rarr; " + s.rating[1] + " (" + delta(s.rating) + ")" : "") + "</td></tr>").join("") ||
-     "<tr><td colspan=4 class=rd>Todavía no jugó sets de ladder.</td></tr>") + "</tbody></table></div>";
+  const n = h.wins + h.losses, pct = n ? Math.round(100 * h.wins / n) : 0;
+  const former = h.former_names && h.former_names.length ? "<span class=chip>" + T.before + ": " + h.former_names.map(esc).join(", ") + "</span>" : "";
+  const seasons = (h.seasons || []).map(s => "<span class=chip>" + esc(s.season) + " " + emblem(s.rank, 16) + " " + esc(rankName(s.rank)) + " (#" + s.place + ")</span>").join("");
+  const rc = rankColor(h.rank);
+  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class='card prof' style='--rc:" + (rc || "var(--accent)") + "'>" + emblem(h.rank, 76) + "<div><div class=big>" + esc(rankName(h.rank) || T.unranked) +
+    "</div><div class=chips><span class=chip>Rating <b>" + h.rating + "</b></span><span class=chip><b class=w>" + h.wins + "</b> " + T.W + " &middot; <b class=l>" + h.losses + "</b> " + T.L + "</span>" +
+    (n ? "<span class=chip>" + pct + T.winPct + "</span>" : "") + former + seasons + "</div></div></div>" +
+    "<div class=games>" + (h.games.map(g => {
+      const cls = g.won === true ? "gw" : g.won === false ? "gl" : "gn", rated = g.state === "ok" || g.state === "left";
+      const note = esc(ST[g.state] || "") + (g.why ? " " + esc(WHY[g.why] || "") : "");
+      return "<div class='game " + cls + "'><span class=s></span><div style='min-width:0'><b>" + (g.won === true ? T.won : g.won === false ? T.lost : "-") + "</b> vs " + esc(g.opponent) +
+        " <span class=rd>" + when(g.at) + (g.stocks && g.stocks.length ? " &middot; stocks " + g.stocks.join("-") : "") + (note.trim() ? " &middot; " + note : "") + "</span></div>" +
+        "<span>" + (g.chara ? fi({key: g.chara_key, name: g.chara_name}) : "") + "</span>" +
+        "<span class='d " + (rated ? (g.delta >= 0 ? "w" : "l") : "rd") + "'>" + (rated ? (g.delta >= 0 ? "+" : "") + g.delta : "") + "</span></div>";
+    }).join("") || "<div class=empty>" + T.noRanked + "</div>") + "</div>";
   el.scrollIntoView({behavior: "smooth"});
 }
-async function live() {                             // how many search for an opponent now (every 5 s)
-  try {
-    const q = await (await fetch("ladder_queue.json")).json();
-    document.getElementById("live").innerHTML = "<b>Buscando rival ahora: " + q.searching + "</b> &middot; sets de ladder en juego: " + q.playing +
-      (q.searching === 1 ? " &middot; <span class=w>alguien te espera: entra a buscar (F3 &gt; Ladder)</span>" : "");
-  } catch (e) {}
-  setTimeout(live, 5000);
+// ---- the admin panel (the lobby's admin key: the browser signs a nonce with it; the key is never sent)
+/*SHA_JS*/
+const hex = b => b.map(x => x.toString(16).padStart(2, "0")).join("");
+let tok = ""; try { tok = localStorage.getItem("ssbu_ladder_admin") || ""; } catch (e) {}
+async function api(path, args) {
+  const r = await fetch("api/" + path, {method: "POST", headers: {"Content-Type": "application/json", "Authorization": "Bearer " + tok}, body: JSON.stringify(args || {})});
+  return r.json();
 }
+async function adminLogin() {
+  const key = document.getElementById("akey").value.trim(), m = document.getElementById("amsg");
+  const n = await api("nonce", {}); if (n.error) { m.textContent = n.error; return; }
+  const r = await api("ladder_login", {nonce: n.nonce, proof: hex(hmac256(Array.from(new TextEncoder().encode(key)), Array.from(new TextEncoder().encode(n.nonce))))});
+  if (r.error) { m.textContent = r.error; return; }
+  tok = r.token; try { localStorage.setItem("ssbu_ladder_admin", tok); } catch (e) {}
+  admin();
+}
+async function adminAct(action, args) {
+  const r = await api("ladder/" + action, args);
+  const m = document.getElementById("amsg2"); if (m) { m.className = "msg " + (r.error ? "err" : "ok"); m.textContent = r.error || T.done; }
+  if (!r.error) setTimeout(admin, 400);
+}
+async function admin() {
+  const el = document.getElementById("admin");
+  if (!tok) {
+    el.innerHTML = "<details class=card><summary><b>Admin</b></summary><p class=rd>" + T.adminKey + "</p>" +
+      "<input id=akey type=password style='width:100%'> <p><button id=alb>" + T.enter + "</button></p><p class='msg err' id=amsg></p></details>";
+    document.getElementById("alb").onclick = adminLogin; return;
+  }
+  const r = await api("ladder/reviews", {});
+  if (r.error) { tok = ""; try { localStorage.removeItem("ssbu_ladder_admin"); } catch (e) {} return admin(); }
+  const opts = r.accounts.map(a => "<option>" + esc(a) + "</option>").join("");
+  el.innerHTML = "<h2>Admin</h2><p class='msg' id=amsg2></p><div class=card><b>" + T.reviewT + "</b><div class=wrap><table><thead><tr><th>#</th><th>" + T.game + "</th><th>" + T.state + "</th><th></th></tr></thead><tbody>" +
+    (r.games.map(g => "<tr><td>" + g.id + "</td><td>" + esc(g.players[0]) + " vs " + esc(g.players[1]) + " <span class=rd>" + when(g.at) + " &middot; stocks " + g.stocks.join("-") +
+      " &middot; " + g.seconds + " s</span></td><td>" + esc(g.state) + " <span class=rd>" + esc(g.why || "") + "</span></td><td>" +
+      (g.state === "review" ? "<button data-a=approve data-i=" + g.id + ">" + T.count + "</button> <button data-a=void data-i=" + g.id + ">" + T.reject + "</button>" : "") + "</td></tr>").join("") ||
+     "<tr><td colspan=4 class=rd>" + T.nothing + "</td></tr>") + "</tbody></table></div></div>" +
+    "<div class=card><b>" + T.mergeT + "</b> " + T.mergeD + "<p><select id=mk>" + opts + "</select> &larr; <select id=mo>" + opts +
+    "</select> <button id=mb>" + T.merge + "</button></p><b>" + T.voidT + "</b><p><input id=vg placeholder='" + T.gameNo + "' size=8> <button id=vb>" + T.voidB + "</button></p>" +
+    "<b>" + T.account + "</b><p><select id=bn>" + opts + "</select> <button id=bb>" + T.ban + "</button> <button id=ub>" + T.unban + "</button></p>" +
+    "<p><a href='#' id=alo>" + T.logout + "</a></p></div>";
+  el.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => adminAct(b.dataset.a, {id: +b.dataset.i}));
+  document.getElementById("mb").onclick = () => adminAct("merge", {keep: document.getElementById("mk").value, other: document.getElementById("mo").value});
+  document.getElementById("vb").onclick = () => adminAct("void", {id: +document.getElementById("vg").value});
+  document.getElementById("bb").onclick = () => adminAct("ban", {name: document.getElementById("bn").value});
+  document.getElementById("ub").onclick = () => adminAct("unban", {name: document.getElementById("bn").value});
+  document.getElementById("alo").onclick = e => { e.preventDefault(); tok = ""; try { localStorage.removeItem("ssbu_ladder_admin"); } catch (x) {} admin(); };
+}
+// (2026-12-01) who waits for a rival now (/online.json), refreshed every 15 s
+async function live() {
+  try {
+    const o = await (await fetch("online.json")).json();
+    // (a lobby before "arenas": the waiting ones only)
+    const all = o.arenas || (o.waiting || []).map(a => Object.assign({members: 1, players: [a.host]}, a));
+    const who = o.who || [];
+    document.getElementById("livec").innerHTML = T.liveCount2(o.players, all.length, o.fighting != null ? o.fighting : 2 * (o.playing || 0));
+    document.getElementById("live").innerHTML = all.map(a => {
+      const m = Math.floor(a.waited / 60), sec = String(a.waited % 60).padStart(2, "0");
+      const alone = a.members <= 1, st = alone ? T.waiting + " " + m + ":" + sec : a.members + "/" + a.most + " " + T.inArena;
+      const ppl = (a.players || []).length > 1 ? "<span class=ppl>" + a.players.map(esc).join(" · ") + "</span>" : "";
+      return "<div class='wait" + (alone ? "" : " full") + "' style='--rc:" + (rankColor(a.rank) || "var(--line)") + "'>" + emblem(a.rank >= 2 ? a.rank : 1, 40) + "<div><b>" + esc(a.host) +
+        "</b><span>" + esc(a.rank >= 2 ? rankName(a.rank) : T.unranked) + " · " + st + " · Arena ID <span class=code>" + esc(a.code || "-") + "</span></span>" + ppl + "</div></div>";
+    }).join("") || "<div class=empty>" + T.noArena + "</div>";
+    document.getElementById("who").innerHTML = who.map(p =>
+      "<span class='p " + p.state + "'>" + emblem(p.rank >= 2 ? p.rank : 1, 24) + "<b>" + esc(p.name) + "</b><small>" +
+      (p.state === "fight" ? T.fight + (p.vs ? " " + T.vs + " " + esc(p.vs) : "") : p.state === "arena" ? T.stArena : T.stOnline) + "</small></span>").join("");
+  } catch (e) {}
+}
+live(); setInterval(live, 15000);
 (async () => {
-  live();
   try { ICONS = new Set(await (await fetch("icons.json")).json()); } catch (e) {}
+  try {
+    const info = await (await fetch("ladder_info.json")).json();
+    document.getElementById("season").textContent = info.season + " · " + T.placementGames(info.placement);
+    document.getElementById("tiers").innerHTML = info.tiers.map(t => "<div class=tier>" + emblem(t.code, 34) + "<div><b>" + esc(rankName(t.code)) + "</b><span>" + esc(t.top ? T.top : t.lo == null ? T.under(t.hi + 1) : t.hi == null ? T.orMore(t.lo) : t.lo + " - " + t.hi) + "</span></div></div>").join("");
+  } catch (e) {}
   const rows = await (await fetch("ladder.json")).json();
-  document.getElementById("t").innerHTML = rows.map((p, i) => "<tr class=p data-n=\\"" + esc(p.name) + "\\"><td>" + (i + 1) + "</td><td>" + esc(p.name) +
-    "<span class=fis>" + (p.fighters || []).map(fi).join("") + "</span></td><td class=n>" + p.rating + " <span class=rd>&plusmn;" + p.rd + "</span></td><td class=n>" +
-    p.wins + " - " + p.losses + "</td></tr>").join("") || "<tr><td colspan=4 class=rd>Nadie todavía.</td></tr>";
-  document.querySelectorAll("tr.p").forEach(tr => tr.onclick = () => show(tr.dataset.n));
+  let place = 0;
+  rows.forEach(p => { p.ranked = p.rank >= 2; p.place = p.ranked ? ++place : 0; });
+  const games = rows.reduce((t, p) => t + p.wins + p.losses, 0) / 2;
+  document.getElementById("hstats").innerHTML = "<span class=stat><b>" + rows.length + "</b> " + T.players + "</span><span class=stat><b>" + place +
+    "</b> " + T.ranked + "</span><span class=stat><b>" + Math.round(games) + "</b> " + T.games + "</span>";
+  const rec = p => { const n = p.wins + p.losses; return n ? Math.round(100 * p.wins / n) : 0; };
+  const top = rows.filter(p => p.ranked).slice(0, 3);
+  const pod = (p, i) => !p ? "<div></div>" : "<div class='pod" + (i === 0 ? " first" : "") + "' data-n=\\"" + esc(p.name) + "\\" style='--rc:" + rankColor(p.rank) + "'><span class=place>" + (i + 1) +
+    "</span>" + emblem(p.rank, i === 0 ? 72 : 56) + "<div class=nm>" + esc(p.name) + "</div><div class=rn>" + esc(rankName(p.rank)) + "</div><div class=rt>" + p.rating +
+    "</div><div class=rd>" + p.wins + "-" + p.losses + " &middot; " + rec(p) + "%</div><div class=fis>" + (p.fighters || []).map(fi).join("") + "</div></div>";
+  document.getElementById("podium").innerHTML = top.length ? pod(top[1], 1) + pod(top[0], 0) + pod(top[2], 2) : "";
+  document.getElementById("t").innerHTML = rows.map(p => {
+    const sub = p.ranked ? esc(rankName(p.rank)) : T.placement + " " + Math.min(p.placed, p.placement) + "/" + p.placement +
+      "<div class=prog><i style='width:" + Math.round(100 * Math.min(p.placed, p.placement) / p.placement) + "%'></i></div>";
+    return "<div class=row data-n=\\"" + esc(p.name) + "\\" style='--rc:" + (rankColor(p.rank) || "var(--line)") + "'><span class=pl>" + (p.ranked ? p.place : "&ndash;") + "</span>" +
+      emblem(p.ranked ? p.rank : 1, 40) + "<div class=who><b>" + esc(p.name) + "</b><span>" + sub + "</span></div>" +
+      "<span class='fis fisc'>" + (p.fighters || []).map(fi).join("") + "</span>" +
+      "<div class=num><b>" + (p.ranked ? p.rating : "&ndash;") + "</b><span><span class=w>" + p.wins + "</span>-<span class=l>" + p.losses + "</span></span>" +
+      "<div class=bar><i style='width:" + rec(p) + "%'></i></div></div></div>";
+  }).join("") || "<div class=empty>" + T.nobody + "</div>";
+  document.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); show(x.dataset.n); });
+  try {
+    const gs = await (await fetch("ladder_games.json")).json();
+    const side = (g, i) => (g.fighters ? fi(g.fighters[i]) + " " : "") + "<b class=" + (g.winner === i ? "w" : "") + ">" + esc(g.players[i]) + "</b>" +
+      (g.delta ? " <span class=" + (g.delta[i] >= 0 ? "w" : "l") + ">" + (g.delta[i] >= 0 ? "+" : "") + g.delta[i] + "</span>" : "");
+    document.getElementById("gs").innerHTML = gs.map(g => "<div class=set><span>" + side(g, 0) + " <span class=rd>vs</span> " + side(g, 1) +
+      " <span class=rd>" + when(g.at) + (ST[g.state] ? " &middot; " + esc(ST[g.state]) : "") + "</span></span><b>" + (g.stocks || []).join(" - ") + "</b></div>").join("") ||
+      "<div class=empty>" + T.noGames + "</div>";
+  } catch (e) {}
   const ms = await (await fetch("ladder_matches.json")).json();
+  document.getElementById("msw").hidden = !ms.length;
   document.getElementById("ms").innerHTML = ms.map(m => {
     const w = m.winner === 1 ? 0 : 1;
-    return "<tr><td><a href='tournament/" + m.tid + "'><span class=" + (w === 0 ? "w" : "") + ">" + esc(m.players[0]) + "</span> vs <span class=" + (w === 1 ? "w" : "") + ">" +
-      esc(m.players[1]) + "</span></a> <span class=rd>" + when(m.closed) + "</span></td><td class=n>" + m.score.join(" - ") + "</td><td class=n>" +
-      (m.rating ? delta(m.rating[0]) + " / " + delta(m.rating[1]) : "") + "</td></tr>";
-  }).join("") || "<tr><td colspan=3 class=rd>Todavía no hay sets.</td></tr>";
+    return "<a class=set href='tournament/" + m.tid + "'><span><b class=" + (w === 0 ? "w" : "") + ">" + esc(m.players[0]) + "</b> vs <b class=" + (w === 1 ? "w" : "") + ">" +
+      esc(m.players[1]) + "</b> <span class=rd>" + when(m.closed) + "</span></span><b>" + m.score.join(" - ") + "</b></a>";
+  }).join("") || "<div class=empty>" + T.noSets + "</div>";
+  const q = location.hash.slice(1); if (q) show(decodeURIComponent(q));
+  admin();
 })();
 </script></body></html>
 """
@@ -2256,8 +3689,14 @@ def tourney_list_json(path):
     """/tournaments.json: the latest tournaments (names and states only; no ids of players)"""
     db = sqlite3.connect(path)
     try:
-        return [{"id": tid, "name": name, "state": state} for tid, name, state in
-                db.execute("SELECT id, name, state FROM tournaments WHERE data NOT LIKE '%\"kind\": \"ladder\"%' ORDER BY id DESC LIMIT 30")]
+        out = []
+        for tid, name, state, data in db.execute("SELECT id, name, state, data FROM tournaments WHERE data NOT LIKE '%\"kind\": \"ladder\"%' ORDER BY id DESC LIMIT 30"):
+            try:
+                at = int(((json.loads(data) or {}).get("rules") or {}).get("start_at") or 0)
+            except (ValueError, TypeError, AttributeError):
+                at = 0
+            out.append({"id": tid, "name": name, "state": state, "start_at": at})   # (2026-12-05) its start time
+        return out
     except sqlite3.Error:
         return []
     finally:
@@ -2283,6 +3722,47 @@ def icon_list(folder):
         return []
 
 
+def round_title(t, br, r):
+    """(2026-12-05) the round's usual name, as the web page and the game say it"""
+    if t.rules.get("kind") == "ladder":
+        return "Ladder set"
+    if br == "G":
+        return "Grand Final" if r == 1 else "Grand Final Reset"
+    last = max([x["round"] for x in t.sets if x["br"] == br] or [r])
+    side = "Winners " if br == "W" else "Losers "
+    return side + ("Final" if r == last else "Semifinal" if r == last - 1 else "Quarterfinal" if r == last - 2 else "Round %d" % r)
+
+
+def set_live(t, i, names):
+    """(2026-12-05, for stream overlays) a set being played right now: game number, phase, stage, whose turn, the fighters.
+    The fighters only once both have chosen (game 1 is a blind pick: an opponent could read them here otherwise)."""
+    v = t.view[i]
+    if v["state"] not in ("ready", "playing"):
+        return None
+    p = t.procs.get(str(i))
+    left = t.noshow_left(i)
+    out = {"game": len(((t.results.get(str(i)) or {}).get("games")) or []) + 1, "phase": "waiting", "stage": "", "stage_key": "",
+           "turn": None, "struck": [], "ready": [False, False], "chars": ["", ""], "char_keys": ["", ""],
+           "noshow_secs": None if left is None else left[0]}
+    if p is None:
+        return out
+    out["game"] = p.get("game", out["game"])
+    out["phase"] = p.get("phase", "")
+    st = p.get("stage") or ""
+    out["stage"], out["stage_key"] = tournament_mod.STAGE_NAMES.get(st, st), st
+    if out["phase"] in ("strike", "ban", "pick") and p.get("turn") in (0, 1) and v["p"][p["turn"]] not in (None, tournament_mod.BYE):
+        out["turn"] = names[v["p"][p["turn"]]]
+    out["struck"] = [tournament_mod.STAGE_NAMES.get(x, x) for x in p.get("struck") or []]
+    rd = p.get("ready") or [None, None]
+    out["ready"] = [x is not None for x in rd]
+    if all(x is not None for x in rd) or out["phase"] in ("go", "playing"):
+        for k in (0, 1):
+            c = (rd[k] or {}).get("chara")
+            if isinstance(c, int):
+                out["chars"][k], out["char_keys"][k] = tournament_mod.chara_name(c), tournament_mod.chara_key(c)
+    return out
+
+
 def tourney_json(path, tid):
     """/tournament/<id>.json: the bracket for the web page (names, never account ids)"""
     db = sqlite3.connect(path)
@@ -2300,8 +3780,25 @@ def tourney_json(path, tid):
     for i, st in enumerate(t.sets):
         v = t.view[i]
         r = t.results.get(str(i)) or {}
-        sets.append({"id": i, "bracket": st["br"], "round": st["round"], "state": v["state"], "bo": v["bo"], "score": t.score(i),
+        seeds = [None if x in (None, tournament_mod.BYE) else x + 1 for x in v["p"]]
+        # (2026-12-05, for JABS) where each side comes from: the set whose winner / loser goes there (null: seeded
+        # straight in, or a bye); kept after the side fills, so the bracket's lines can be drawn before the players are known
+        srcs = [{"set_id": x[1], "outcome": "winner" if x[0] == "W" else "loser"} if x[0] in ("W", "L") else None for x in st["src"]]
+        byes = [x == tournament_mod.BYE for x in v["p"]]
+        wslot = v["p"].index(v["winner"]) if v["winner"] not in (None, tournament_mod.BYE) and v["winner"] in v["p"] else None
+        sc = t.score(i)
+        sets.append({"id": i, "bracket": st["br"], "round": st["round"], "round_name": round_title(t, st["br"], st["round"]), "seeds": seeds,
+                     "live": set_live(t, i, names),
+                     "state": v["state"], "bo": v["bo"],
+                     "score": [None if v["p"][k] in (None, tournament_mod.BYE) else sc[k] for k in (0, 1)],
+                     "slot_sources": srcs, "byes": byes, "winner_slot": wslot,
                      "by": r.get("by", ""), "featured": t.featured(i),
+                     # 2.6: waits for the organizer (a dispute, a problem, held); the set's history
+                     "flag": bool(r.get("flag")) or (t.procs.get(str(i)) or {}).get("phase") == "review",
+                     "review": ((t.procs.get(str(i)) or {}).get("review") or {}).get("why", "") if (t.procs.get(str(i)) or {}).get("phase") == "review" else
+                               ("game cut (%s): the players choose, %d s left" % ((t.procs.get(str(i)) or {}).get("cut", {}).get("why", ""), t.cut_left(i) or 0))
+                               if (t.procs.get(str(i)) or {}).get("phase") == "cut" else "",
+                     "log": [x[1] for x in (r.get("log") or [])[-6:]],
                      "players": [None if x is None else "(bye)" if x == tournament_mod.BYE else names[x] for x in v["p"]],
                      "winner": None if v["winner"] in (None, tournament_mod.BYE) else names[v["winner"]],
                      # (2026-11-03) game by game: the stage and the two fighters (by side), for the set's window on the page
@@ -2311,13 +3808,89 @@ def tourney_json(path, tid):
                                 "keys": [tournament_mod.chara_key(x) if isinstance(x, int) else "" for x in game_charas(g)]}
                                for g in r.get("games", [])]})
     return {"id": t.id, "name": t.name, "state": t.state, "organizer": t.rules.get("organizer_name", ""), "kind": t.rules.get("kind", ""),
-            "seed_mode": t.seed_mode,
-            "rules": {k: t.rules.get(k) for k in ("bo", "bo_top8", "bo_finals", "bans", "stocks", "checkin", "rated", "noshow", "turn_for")},
+            "seed_mode": t.seed_mode, "start_at": t.rules.get("start_at") or 0,
+            "mods": [t.rules.get("mod_names", {}).get(m, "?") for m in t.rules.get("mods", [])],      # 2.9
+            "rules": {k: t.rules.get(k) for k in ("bo", "bo_top8", "bo_finals", "bans", "stocks", "checkin", "rated", "noshow", "noshow_first", "turn_for")},
             "stages": {"starters": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["starters"]],
                        "counterpicks": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["counterpicks"]]},
             "entrants": [{"seed": i + 1, "name": e["name"], "dq": e["dq"], "in": bool(e.get("in")),
                           "rating": None if e["rating"] is None else int(e["rating"])} for i, e in enumerate(t.entrants)],
-            "sets": sets, "standings": [{"place": pl, "name": names[e]} for pl, e in t.standings()] if t.sets else []}
+            "sets": sets, "standings": [{"place": pl, "name": names[e]} for pl, e in t.standings()] if t.sets else [],
+            "version": t.version, "now": int(time.time())}
+
+
+def tourney_current_id(path):
+    """(2026-12-05) the tournament an overlay follows: the one running (the newest), else the next one to start, else the last one"""
+    db = sqlite3.connect(path)
+    try:
+        rows = db.execute("SELECT id, state, data FROM tournaments WHERE data NOT LIKE '%\"kind\": \"ladder\"%' ORDER BY id DESC LIMIT 50").fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        db.close()
+    for want in (("running",), ("checkin", "signup")):
+        for tid, state, _ in rows:
+            if state in want:
+                return tid
+    for tid, state, _ in rows:
+        if state == "done":
+            return tid
+    return None
+
+
+def tourney_scoreboard(doc):
+    """(2026-12-05) /tournament/<id>/scoreboard.json: the one set for a stream's scoreboard: the one the organizer
+    put on stream (featured), else a set being played (the latest round first)"""
+    pick = [s for s in doc["sets"] if s["live"] and s["featured"]] or \
+           sorted([s for s in doc["sets"] if s["live"]], key=lambda s: (s["bracket"] == "G", s["live"]["phase"] == "playing", s["round"]), reverse=True)
+    out = {"tournament": doc["name"], "tournament_id": doc["id"], "state": doc["state"], "version": doc["version"], "now": doc["now"], "set": None}
+    if pick:
+        s = pick[0]
+        rating = {e["name"]: e["rating"] for e in doc["entrants"]}
+        out["set"] = {"id": s["id"], "round_name": s["round_name"], "bo": s["bo"], "game": s["live"]["game"], "phase": s["live"]["phase"],
+                      "stage": s["live"]["stage"], "stage_key": s["live"]["stage_key"], "featured": s["featured"],
+                      "players": [{"name": s["players"][k], "seed": s["seeds"][k], "rating": rating.get(s["players"][k]), "score": s["score"][k],
+                                   "char": s["live"]["chars"][k], "char_key": s["live"]["char_keys"][k]} for k in (0, 1)]}
+    return out
+
+
+API_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SSBU tournaments: data for overlays</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px 16px;color:#1d1d1b}
+code,pre{background:#f1f1ee;border-radius:5px;padding:1px 5px}pre{padding:10px;overflow-x:auto}h2{margin-top:26px}</style></head><body>
+<h1>Tournament data (JSON) for stream overlays</h1>
+<p>Every address below is public, read-only, answers JSON and allows any web page (CORS <code>*</code>). Ask once a second at most:
+the field <code>version</code> grows every time the tournament changes, so an overlay redraws only when it changed.
+Times are Unix seconds (UTC). Players are given by their name only.</p>
+<h2>GET /tournaments.json</h2><p>The latest 30 tournaments: <code>[{id, name, state, start_at}]</code>.
+<code>state</code>: <code>signup</code>, <code>checkin</code>, <code>running</code>, <code>done</code>, <code>cancelled</code>.</p>
+<h2>GET /tournaments/current.json</h2><p>The whole tournament (same as below) of the one running now; with none running, the next one to start; else the last one.</p>
+<h2>GET /tournament/&lt;id&gt;.json</h2><p>Everything about one tournament:</p>
+<pre>{id, name, state, organizer, start_at, version, now,
+ rules: {bo, bo_top8, bo_finals, bans, stocks, checkin, rated, noshow, noshow_first, turn_for},
+ stages: {starters: [..], counterpicks: [..]},
+ entrants: [{seed, name, rating, dq, in}],
+ sets: [{id, bracket ("W" winners, "L" losers, "G" grand final), round, round_name ("Winners Semifinal"...),
+         state ("waiting", "ready", "playing", "done", "forfeit", "bye", "skipped"), bo, score: [a, b] (null for a side not known yet),
+         players: [a, b], seeds: [a, b] (a player's seed never changes once the bracket is made), winner, winner_slot (0, 1 or null),
+         slot_sources: [a, b], each null (seeded straight in) or {set_id, outcome ("winner" or "loser")}: the set that sends
+           its winner / loser to that side; it stays after the side fills,
+         byes: [a, b] (true: that side is a bye, not a player still to come),
+         by ("noshow", "organizer", "left"... when not played), featured (on stream), flag (waits for the organizer), log: [..],
+         games: [{winner (0 or 1), stage, chars: [a, b], keys: [a, b]}],
+         live: null, or while it is being played {game, phase ("strike", "ban", "pick", "chars", "go", "playing", "review"),
+               stage, stage_key, turn (the player to strike/ban/pick), struck: [..], ready: [a, b],
+               chars: [a, b], char_keys: [a, b] (once both chose), noshow_secs (time left to show up, or null)}}],
+ standings: [{place, name}]}</pre>
+<h2>GET /tournament/&lt;id&gt;/scoreboard.json and /tournaments/current/scoreboard.json</h2>
+<p>Only the set for a scoreboard: the one the organizer put on stream (the "featured" button on the tournament's page), else one being played:</p>
+<pre>{tournament, tournament_id, state, version, now,
+ set: null or {id, round_name, bo, game, phase, stage, stage_key, featured,
+               players: [{name, seed, rating, score, char, char_key}, {...}]}}</pre>
+<h2>Fighter icons</h2><p><code>/icons/&lt;char_key&gt;.png</code>, when the server has them.</p>
+</body></html>
+"""
 
 
 TOURNEY_PAGE = """<!doctype html>
@@ -2493,6 +4066,13 @@ function card(s, t, org) {
             " data-w=1>Ganó " + esc(s.players[1]) + "</button>" + (s.state === "done" ? "<button class=small data-set=" + s.id + " data-w=-1>Jugar de nuevo</button>" : "") +
             (s.state !== "done" && s.state !== "forfeit" ? "<button class=small data-feat=" + s.id + ">" + (s.featured ? "Quitar del stream" : "En stream") + "</button>" : "") + "</div>";
   }
+  const staff = org || !!(window.ME && (t.mods || []).some(m => m.toLowerCase() === window.ME.toLowerCase()));      // 2.9: the mods too
+  if (staff && t.state === "running" && (s.flag || /^game cut/.test(s.review || ""))) {      // 2.6: a dispute / a problem / held / (2.9) a cut game: the staff decides the game
+    tools += "<div class=org style='background:#4a3410'><b>Necesita tu decisión</b>" + (s.review ? ": " + esc(s.review) : "") +
+             "<br>" + (s.log || []).slice(-3).map(esc).join("<br>") +
+             "<br><button class=small data-dec=" + s.id + " data-side=0>Game para " + esc(s.players[0]) + "</button><button class=small data-dec=" + s.id +
+             " data-side=1>Game para " + esc(s.players[1]) + "</button><button class=small data-dec=" + s.id + " data-side=-1>Repetir el game</button></div>";
+  } else if (staff && t.state === "running" && (s.state === "ready" || s.state === "playing")) tools += "<div class=org><button class=small data-hold=" + s.id + ">Pausar el set</button></div>";
   const by = (s.by === "noshow" ? " (no se presentó)" : s.by === "organizer" ? " (organizador)" : "") + (s.featured ? " - en stream, arena " + s.featured : "");
   const n = (s.games || []).length;
   const more = n ? "<div class=more>" + n + (n === 1 ? " game" : " games") + " &middot; ver escenarios y personajes</div>" : "";
@@ -2506,16 +4086,22 @@ function bracket(t, br, title, org) {
   return "<h2>" + title + "</h2><div class=row>" + rounds.map(r => "<div class=col><h3>" + roundTitle(t, br, r) +
     "</h3>" + sets.filter(s => s.round === r).map(s => card(s, t, org)).join("") + "</div>").join("") + "</div>";
 }
+function whenTxt(t) {           // (2026-12-05) a start time, in the reader's own time
+  if (!t.start_at || (t.state !== "signup" && t.state !== "checkin")) return "";
+  return " &middot; empieza " + esc(new Date(t.start_at * 1000).toLocaleString("es", {weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit"}));
+}
 function createForm() {
   if (!me) return "";
   const bo = (n, v) => "<label>" + n + "<select id=" + v[0] + ">" + [1, 3, 5, 7].map(x => "<option" + (x === v[1] ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>";
   return "<details class=panel><summary><b>Crear un torneo</b></summary><p class=sub>Ten el juego abierto y conectado a este servidor: el torneo se crea para tu versión del juego.</p><div class=grid>" +
-    "<label>Nombre<input id=f_name maxlength=40></label>" + bo("Sets (mejor de)", ["f_bo", 3]) + bo("Top 8 (mejor de)", ["f_b8", 3]) + bo("Finales (mejor de)", ["f_bf", 5]) +
-    "<label>Bans desde el game 2<select id=f_bans>" + [0, 1, 2, 3, 4].map(x => "<option" + (x === 2 ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>" +
+    "<label>Nombre<input id=f_name maxlength=40></label>" + bo("Sets (mejor de)", ["f_bo", 3]) + bo("Top 8 (mejor de)", ["f_b8", 5]) + bo("Finales (mejor de)", ["f_bf", 5]) +
+    "<label>Bans desde el game 2<select id=f_bans>" + [0, 1, 2, 3, 4].map(x => "<option" + (x === 3 ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>" +
     "<label>Stocks<select id=f_stocks>" + [1, 2, 3, 4, 5].map(x => "<option" + (x === 3 ? " selected" : "") + ">" + x + "</option>").join("") + "</select></label>" +
     "<label>Check-in<select id=f_ci><option value=1 selected>Sí</option><option value=0>No</option></select></label>" +
-    "<label>Cuenta para el ladder<select id=f_rated><option value=0 selected>No</option><option value=1>Sí</option></select></label>" +
-    "<label>No se presentó (minutos)<input id=f_ns type=number min=0 value=10></label>" +
+    "<label>Cuenta para el ladder<select id=f_rated><option value=1 selected>Sí</option><option value=0>No</option></select></label>" +
+    "<label>Empieza (día y hora; vacío: lo empiezas tú)<input id=f_start type=datetime-local></label>" +
+    "<label>Primer set: tiempo para presentarse (minutos)<input id=f_nf type=number min=0 value=15></label>" +
+    "<label>Sets siguientes: tiempo para presentarse (minutos)<input id=f_ns type=number min=0 value=5></label>" +
     "<label>Tiempo para tachar (segundos)<input id=f_tf type=number min=0 value=60></label>" +
     "</div><p><button class=main id=f_go>Crear</button></p></details>";
 }
@@ -2524,7 +4110,9 @@ function wireCreate() {
   const v = x => document.getElementById(x).value;
   b.onclick = async () => {
     const r = await act("create", {name: v("f_name"), bo: +v("f_bo"), bo_top8: +v("f_b8"), bo_finals: +v("f_bf"), bans: +v("f_bans"), stocks: +v("f_stocks"),
-                                   checkin: v("f_ci") === "1", rated: v("f_rated") === "1", noshow: Math.round(+v("f_ns") * 60), turn_for: +v("f_tf")});
+                                   checkin: v("f_ci") === "1", rated: v("f_rated") === "1", noshow: Math.round(+v("f_ns") * 60),
+                                   noshow_first: Math.round(+v("f_nf") * 60), turn_for: +v("f_tf"),
+                                   start_at: v("f_start") ? Math.floor(new Date(v("f_start")).getTime() / 1000) : 0});
     if (r.id) location.href = base + "tournament/" + r.id;
   };
 }
@@ -2548,8 +4136,18 @@ function orgPanel(t) {
          "<option value=" + x[0] + (t.seed_mode === x[0] ? " selected" : "") + ">" + x[1] + "</option>").join("") + "</select> ";
   }
   if (t.state !== "done" && t.state !== "cancelled") {
-    h += "<p class=sub style='margin-top:10px'>Si tu rival no llega a Smash en <input id=ns type=number min=0 max=120 style='width:70px' value=" +
-         Math.round((t.rules.noshow || 0) / 60) + "> minutos, gana el que llegó (0: nunca, lo decides tú). <button class=small id=nsb>Guardar</button></p>";
+    if (t.state === "signup" || t.state === "checkin") {
+      const pad = x => String(x).padStart(2, "0"), d = t.start_at ? new Date(t.start_at * 1000) : null;
+      const loc = d ? d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) : "";
+      h += "<p class=sub style='margin-top:10px'>Empieza solo el <input id=st type=datetime-local value='" + loc + "'> <button class=small id=stb>Guardar hora</button> " +
+           "<button class=small id=stc>Sin hora (lo empiezo yo)</button>. Si a esa hora hay menos de 2 inscritos, se cancela.</p>";
+    }
+    h += "<p class=sub style='margin-top:10px'>Si tu rival no llega a Smash en <input id=nf type=number min=0 max=120 style='width:70px' value=" +
+         Math.round((t.rules.noshow_first || t.rules.noshow || 0) / 60) + "> minutos en su primer set y <input id=ns type=number min=0 max=120 style='width:70px' value=" +
+         Math.round((t.rules.noshow || 0) / 60) + "> en los siguientes, gana el que llegó (0: nunca, lo decides tú). <button class=small id=nsb>Guardar</button></p>";
+    h += "<p class=sub style='margin-top:10px'>Mods (deciden disputas y pausan sets, como tú; nombres de cuenta separados por coma): <input id=mods style='width:260px' value='" +
+         esc((t.mods || []).join(", ")) + "'> <button class=small id=modsb>Guardar mods</button><br>Si un game se corta y lo disputan, tú o un mod deciden. " +
+         "Si nadie decide en 5 minutos (o no hay nadie conectado), el servidor decide solo: antes de perder un stock se repite; después pierde quien causó el corte si iba empatado o perdiendo; sin culpable, gana quien tenía más stocks.</p>";
     h += btn("cancel", "Cancelar el torneo");
   }
   return h + msgHtml() + "</div>";
@@ -2609,7 +4207,10 @@ function wire(t) {
     act(b.dataset.a, {});
   });
   const sm = document.getElementById("sm"); if (sm) sm.onchange = () => act("seed_mode", {mode: sm.value});
-  const nsb = document.getElementById("nsb"); if (nsb) nsb.onclick = () => act("noshow", {minutes: +document.getElementById("ns").value});
+  const modsb = document.getElementById("modsb"); if (modsb) modsb.onclick = () => act("mods", {names: document.getElementById("mods").value});
+  const nsb = document.getElementById("nsb"); if (nsb) nsb.onclick = () => act("noshow", {minutes: +document.getElementById("ns").value, first: +document.getElementById("nf").value});
+  const stb = document.getElementById("stb"); if (stb) stb.onclick = () => { const x = document.getElementById("st").value; if (x) act("schedule", {start_at: Math.floor(new Date(x).getTime() / 1000)}); };
+  const stc = document.getElementById("stc"); if (stc) stc.onclick = () => act("schedule", {start_at: 0});
   document.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => act("move", {i: +b.dataset.mv, j: +b.dataset.to}));
   document.querySelectorAll("[data-ci]").forEach(b => b.onclick = () => act("check_in", {i: +b.dataset.ci}));
   document.querySelectorAll("[data-dq]").forEach(b => b.onclick = () => {
@@ -2617,6 +4218,8 @@ function wire(t) {
     act("dq", {i: +b.dataset.dq});
   });
   document.querySelectorAll("[data-set]").forEach(b => b.onclick = () => act("result", {set: +b.dataset.set, winner: +b.dataset.w}));
+  document.querySelectorAll("[data-dec]").forEach(b => b.onclick = () => act("decide", {set: +b.dataset.dec, side: +b.dataset.side}));
+  document.querySelectorAll("[data-hold]").forEach(b => b.onclick = () => act("hold", {set: +b.dataset.hold}));
   document.querySelectorAll("[data-feat]").forEach(b => b.onclick = () => {
     const s = t.sets.find(x => x.id === +b.dataset.feat);
     if (s.featured) { act("feature", {set: s.id, code: ""}); return; }
@@ -2629,7 +4232,7 @@ async function load() {
   if (!id) {
     const l = await (await fetch(base + "tournaments.json")).json();
     m.innerHTML = "<h1>Torneos</h1><p class=sub>Se juegan dentro del juego: inscríbete desde el aviso que sale al abrirlo.</p>" + createForm() + msgHtml() + "<ul>" +
-      l.map(t => "<li><a href='tournament/" + t.id + "'>" + esc(t.name) + "</a> - " + esc(ST[t.state] || t.state) + "</li>").join("") + "</ul>";
+      l.map(t => "<li><a href='tournament/" + t.id + "'>" + esc(t.name) + "</a> - " + esc(ST[t.state] || t.state) + whenTxt(t) + "</li>").join("") + "</ul>";
     wireCreate();
     return;
   }
@@ -2637,6 +4240,7 @@ async function load() {
   const t = await r.json();
   t.sets.forEach(s => (s.games || []).forEach(g => [0, 1].forEach(i => { if (g.chars && g.chars[i] && g.keys && g.keys[i]) NKEY[g.chars[i]] = g.keys[i]; })));
   const org = !!(me && me.name.toLowerCase() === String(t.organizer).toLowerCase());
+  window.ME = me ? me.name : "";
   const mn = mains(t);
   if (t.kind === "ladder") {                         // (2026-11-03) a ladder match: no organizer, no bracket
     m.innerHTML = "<p><a href='../ladder'>&larr; Ladder</a></p><h1>" + esc(t.name) + "</h1><p class=sub>" + esc(ST[t.state] || t.state) +
@@ -2647,7 +4251,7 @@ async function load() {
     if (t.state === "running") timer = setTimeout(autoLoad, 5000);
     return;
   }
-  m.innerHTML = "<p><a href='../tournaments'>&larr; Torneos</a></p><h1>" + esc(t.name) + "</h1><p class=sub>" + esc(ST[t.state] || t.state) + " &middot; organiza " + esc(t.organizer) +
+  m.innerHTML = "<p><a href='../tournaments'>&larr; Torneos</a></p><h1>" + esc(t.name) + "</h1><p class=sub>" + esc(ST[t.state] || t.state) + whenTxt(t) + " &middot; organiza " + esc(t.organizer) +
     " &middot; mejor de " + t.rules.bo + " (top 8: " + t.rules.bo_top8 + ", finales: " + t.rules.bo_finals + ") &middot; " + t.rules.stocks + " stocks &middot; " + t.rules.bans + " bans &middot; " +
     (t.rules.noshow ? "no se presentó: " + Math.round(t.rules.noshow / 60) + " min" : "no se presentó: lo decide el organizador") + "</p>" +
     (org ? orgPanel(t) : "") +
@@ -2671,12 +4275,164 @@ function autoLoad() {                                 // (not while the organize
 """
 
 
+# (2026-12-01) the ladder page signs the admin login with the tournament page's SHA-256 / HMAC-SHA256 (one copy of them)
+LADDER_PAGE = LADDER_PAGE.replace("/*SHA_JS*/", TOURNEY_PAGE[TOURNEY_PAGE.index("function sha256"):TOURNEY_PAGE.index("const hex = b =>")])
+# (2026-12-04) /live: the ladder page's style and rank pictures, the tournament page's account-code login (one copy of each)
+LIVE_PAGE = "" if live_mod is None else live_mod.LIVE_PAGE.replace(
+    "/*CSS*/", LADDER_PAGE[LADDER_PAGE.index("<style>") + len("<style>"):LADDER_PAGE.index("</style>")]).replace(
+    "/*RANK_JS*/", LADDER_PAGE[LADDER_PAGE.index("const METAL"):LADDER_PAGE.index("let ICONS")] +
+    LADDER_PAGE[LADDER_PAGE.index("function rankColor"):LADDER_PAGE.index("async function show")]).replace(
+    "/*LOGIN_JS*/", TOURNEY_PAGE[TOURNEY_PAGE.index("const B32"):TOURNEY_PAGE.index("const hex = b =>")])
+
+
+# (2026-12-01) the rank emblems of /ladder: media/ranks/<name>.png of the repository (deploy_lobby.sh installs them in
+# /opt/ssbu-lobby/ranks), the same pictures the game's F1 menu draws (tools/make_rank_badges.py). Read once, kept.
+RANK_PICTURES = frozenset(["%s-%s" % (m, d) for m in ("iron", "bronze", "silver", "gold", "platinum", "diamond") for d in ("iii", "ii", "i")] +
+                          ["master", "grandmaster", "legend", "unranked"])
+_rank_png = {}
+
+
+def rank_picture(name):
+    """the PNG of rank picture `name` (RANK_PICTURES), or None"""
+    if name not in RANK_PICTURES:
+        return None
+    if name not in _rank_png:
+        here = os.path.dirname(os.path.abspath(__file__))
+        data = None
+        for d in (os.path.join(here, "ranks"), os.path.join(here, "..", "..", "media", "ranks")):
+            try:
+                with open(os.path.join(d, name + ".png"), "rb") as f:
+                    data = f.read(1024 * 1024 + 1)
+                if len(data) <= 1024 * 1024 and data[:8] == b"\x89PNG\r\n\x1a\n":
+                    break
+                data = None
+            except OSError:
+                data = None
+        _rank_png[name] = data
+    return _rank_png[name]
+
+
+def replay_chara_name(c):
+    """(2026-12-05) a fighter's name for the replays' list"""
+    return tournament_mod.chara_name(c) if tournament_mod is not None else ""
+
+
+_STAGE_BY_HASH = None
+
+
+def replay_stage_name(st):
+    """(2026-12-05) a stage's name from its ui_stage id (the replay's stage choice entry), "" when not known"""
+    global _STAGE_BY_HASH
+    if tournament_mod is None:
+        return ""
+    if _STAGE_BY_HASH is None:
+        _STAGE_BY_HASH = {tournament_mod.hash40("ui_stage_" + k) & 0xffffffffff: v for k, v in tournament_mod.STAGE_NAMES.items()}
+    return _STAGE_BY_HASH.get(st & 0xffffffffff, "")
+
+
 def start_status_server(lobby, bind, port, started):
     """Serve GET /status (and, with a ladder, /ladder, /ladder.json, /player/<name>.json) on a daemon thread. Returns the
     server (its .server_address has the real port)."""
+    login_limit = Bucket(rate=1 / 4.0, burst=20)       # (2026-12-05, security) per address: logins and nonces
+    post_limit = Bucket(rate=2.0, burst=60)            # every POST
+    get_limit = Bucket(rate=20.0, burst=200)           # every GET (an overlay polls once a second)
+    yt_limit = Bucket(rate=1 / 30.0, burst=4)          # the YouTube look-up fetches from YouTube
+    replay_limit = Bucket(rate=1 / 10.0, burst=20)     # (2026-12-05) replay uploads: a fight's worth each, a few at a start
+    cache, cache_lock = {}, threading.Lock()           # GET JSON documents, kept 1 s (many overlays ask the same thing)
+    busy = threading.BoundedSemaphore(64)              # requests at once
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "ssbu-lobby-status"
         sys_version = ""
+        timeout = 10                                   # (2026-12-05, security) a slow client is dropped after 10 s
+
+        def caller(self):
+            """(2026-12-05) the caller's address: behind this server's own proxy (Caddy on loopback) the one it forwards;
+            None for this machine itself (the tests, MediaMTX): never limited, never cached"""
+            ip = self.client_address[0]
+            if ip in ("127.0.0.1", "::1"):
+                fwd = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+                return fwd or None
+            return ip
+
+        def limited(self, bucket):
+            """429 when the caller's address asks too fast (sent here); True then"""
+            ip = self.caller()
+            if ip is None or bucket.allow(ip):
+                return False
+            body = b'{"error":"too many requests: wait a moment"}'
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Retry-After", "5")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
+        def replay_upload(self, bucket):
+            """(2026-12-05) POST /api/replay: only from the address of a game in the lobby now (its fighters upload right
+            after the fight); 200 {"id", "new"}, 400 {"error"} (refused: not kept), 403 not a lobby member, 429"""
+            rs = getattr(lobby, "replays", None)
+            ip = self.caller()
+            code, out = 400, {"error": "replays are off on this server"}
+            if rs is not None and not self.limited(bucket):
+                try:
+                    n = int(self.headers.get("Content-Length") or -1)
+                    if n < 0 or n > replays_mod.MAX_GZ:
+                        raise replays_mod.ReplayError("too big")
+                    body = self.rfile.read(n)
+                    members = {at[0] for at in list(lobby.by_at)}
+                    if ip is not None and ip not in members:
+                        code, out = 403, {"error": "not a game in the lobby"}
+                    else:
+                        rid, new = rs.add(body, ip or "local")
+                        code, out = 200, {"id": rid, "new": new}
+                        if new:
+                            lobby.say("replay %d kept (%d bytes from %s)" % (rid, len(body), ip or "this machine"))
+                except replays_mod.ReplayError as e:
+                    code, out = 400, {"error": str(e)}
+                except (ValueError, OSError):
+                    code, out = 400, {"error": "a malformed request"}
+            elif rs is not None:
+                return                                 # (429 sent)
+            body = json.dumps(out).encode()
+            self.head(code, body, "application/json")
+            self.wfile.write(body)
+
+        def replay_suspect(self, bucket, rid):
+            """(2026-12-06) POST /api/replay/<id>/suspect: a game (in the lobby) played this replay and its checksums differed
+            from the fight's: marked POSSIBLY CORRUPTED in the list. 200 {"ok"}, 404 no such replay, 403 not a lobby member"""
+            rs = getattr(lobby, "replays", None)
+            if rs is None or self.limited(bucket):
+                if rs is None:
+                    body = b'{"error":"replays are off on this server"}'
+                    self.head(400, body, "application/json")
+                    self.wfile.write(body)
+                return
+            ip = self.caller()
+            members = {at[0] for at in list(lobby.by_at)}
+            if ip is not None and ip not in members:
+                code, out = 403, {"error": "not a game in the lobby"}
+            elif not rid.isdigit():
+                code, out = 404, {"error": "no such replay"}
+            elif rs.flag(int(rid)):
+                code, out = 200, {"ok": True}
+                lobby.say("replay %s marked possibly corrupted (a game that played it saw it differ from the fight; %s)" % (rid, ip or "this machine"))
+            else:
+                code, out = 404, {"error": "no such replay"}
+            body = json.dumps(out).encode()
+            self.head(code, body, "application/json")
+            self.wfile.write(body)
+
+        def handle_one_request(self):
+            if not busy.acquire(timeout=5):            # (2026-12-05) at most 64 at once; the rest wait a little, then go
+                self.close_connection = True
+                return
+            try:
+                super().handle_one_request()
+            finally:
+                busy.release()
 
         def head(self, code, body, ctype):
             self.send_response(code)
@@ -2685,7 +4441,7 @@ def start_status_server(lobby, bind, port, started):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "public, max-age=86400" if ctype == "image/png" else "no-store")   # (pictures: a day)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
 
@@ -2695,6 +4451,8 @@ def start_status_server(lobby, bind, port, started):
             ld = lobby.ladder
             if path == "/status":
                 return 200, status_json(lobby, started, time.monotonic()).encode(), "application/json"
+            if path == "/online.json":                                    # (2026-12-01) who waits for a rival now
+                return 200, online_json(lobby, time.monotonic()).encode(), "application/json"
             if ld is not None and path == "/ladder":
                 return 200, LADDER_PAGE.encode(), "text/html; charset=utf-8"
             if ld is not None and path == "/ladder.json":
@@ -2710,8 +4468,38 @@ def start_status_server(lobby, bind, port, started):
                 except RuntimeError:                # (the lobby's thread changed them meanwhile: the next poll)
                     playing = searching = 0
                 return 200, json.dumps({"searching": searching, "playing": playing}).encode(), "application/json"
+            if ld is not None and path == "/ladder_info.json":         # (2026-12-01) the season and the ranks' lines
+                tiers = [{"code": c, "name": ladder_mod.rank_name(c),
+                          "lo": None if c == ladder_mod.T_FIRST else round(ladder_mod.rank_floor(c)),
+                          "hi": None if c == ladder_mod.T_GRAN_MAESTRO else round(ladder_mod.rank_floor(c + 1)) - 1,
+                          "range": ("%d o más" % ladder_mod.rank_floor(c)) if c == ladder_mod.T_GRAN_MAESTRO else
+                                   ("menos de %d" % ladder_mod.rank_floor(c + 1)) if c == ladder_mod.T_FIRST else
+                                   "%d - %d" % (ladder_mod.rank_floor(c), ladder_mod.rank_floor(c + 1) - 1)}
+                         for c in range(ladder_mod.T_FIRST, ladder_mod.T_GRAN_MAESTRO + 1)]
+                tiers.append({"code": ladder_mod.T_LEYENDA, "name": "Leyenda", "range": "el #1 de la temporada, ya en Gran Maestro", "top": True})
+                season = ""
+                try:
+                    db = sqlite3.connect(ld.path)
+                    try:
+                        season = db.execute("SELECT name FROM seasons WHERE ended IS NULL ORDER BY id DESC").fetchone()[0]
+                    finally:
+                        db.close()
+                except sqlite3.Error:
+                    pass
+                return 200, json.dumps({"season": season, "placement": ladder_mod.PLACEMENT_GAMES, "tiers": tiers}).encode(), "application/json"
+            if ld is not None and path == "/ladder_games.json":        # (2026-12-01) the season's latest games, for /ladder
+                rows = ld.recent()
+                for g in rows:
+                    c = g.pop("chara")
+                    g["fighters"] = [{"key": tournament_mod.chara_key(x), "name": tournament_mod.chara_name(x)} for x in c] \
+                        if c and tournament_mod is not None else None
+                return 200, json.dumps(rows).encode(), "application/json"
             if ld is not None and path == "/ladder_matches.json":
                 return 200, json.dumps(ld.matches()).encode(), "application/json"
+            if ld is not None and path.startswith("/ranks/") and path.endswith(".png"):     # (2026-12-01) the emblems
+                data = rank_picture(path[len("/ranks/"):-len(".png")])
+                if data is not None:
+                    return 200, data, "image/png"
             if lobby.tourneys is not None and path == "/tournaments":
                 return 200, TOURNEY_PAGE.encode(), "text/html; charset=utf-8"
             if lobby.tourneys is not None and path == "/icons.json":
@@ -2728,6 +4516,19 @@ def start_status_server(lobby, bind, port, started):
                         pass
             if lobby.tourneys is not None and path == "/tournaments.json":
                 return 200, json.dumps(tourney_list_json(ld.path)).encode(), "application/json"
+            if lobby.tourneys is not None and path in ("/api", "/api/", "/tournaments/api"):      # (2026-12-05) the overlay data, explained
+                return 200, API_PAGE.encode(), "text/html; charset=utf-8"
+            if lobby.tourneys is not None and path in ("/tournaments/current.json", "/tournaments/current/scoreboard.json"):
+                cur = tourney_current_id(ld.path)
+                doc = tourney_json(ld.path, cur) if cur is not None else None
+                if doc is None:
+                    return 200, b"null" if path.endswith("current.json") else json.dumps({"set": None}).encode(), "application/json"
+                return 200, json.dumps(tourney_scoreboard(doc) if path.endswith("scoreboard.json") else doc).encode(), "application/json"
+            if lobby.tourneys is not None and path.startswith("/tournament/") and path.endswith("/scoreboard.json"):
+                tid = path[len("/tournament/"):-len("/scoreboard.json")]
+                doc = tourney_json(ld.path, int(tid)) if tid.isdigit() else None
+                if doc is not None:
+                    return 200, json.dumps(tourney_scoreboard(doc)).encode(), "application/json"
             if lobby.tourneys is not None and path.startswith("/tournament/"):
                 rest = path[len("/tournament/"):]
                 tid = rest[:-len(".json")] if rest.endswith(".json") else rest
@@ -2736,14 +4537,67 @@ def start_status_server(lobby, bind, port, started):
                 doc = tourney_json(ld.path, int(tid)) if tid.isdigit() else None
                 if doc is not None:
                     return 200, json.dumps(doc).encode(), "application/json"
+            if ld is not None and live_mod is not None and path == "/live":        # (2026-12-04) the players' streams
+                return 200, LIVE_PAGE.encode(), "text/html; charset=utf-8"
+            if ld is not None and live_mod is not None and path == "/live.json":
+                return 200, live_json(lobby, time.monotonic()).encode(), "application/json"
+            if ld is not None and live_mod is not None and path.startswith("/overlay/"):
+                rest = urllib.parse.unquote(path[len("/overlay/"):])
+                if rest.endswith(".json"):
+                    doc = overlay_json(lobby, rest[:-len(".json")], time.monotonic())
+                    if doc is not None:
+                        return 200, doc.encode(), "application/json"
+                elif rest:
+                    return 200, live_mod.OVERLAY_PAGE.encode(), "text/html; charset=utf-8"
+            rs = getattr(lobby, "replays", None)
+            if rs is not None and path == "/api/replays":      # (2026-12-05) the replays, newest first (the game's list: TSV)
+                qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                try:
+                    before, n = int((qs.get("before") or ["0"])[0]), int((qs.get("n") or ["50"])[0])
+                except ValueError:
+                    before, n = 0, 50
+                def qv(k, m=64):             # (2026-12-07) the filters of the Replays screen (replays.py ReplayStore.list)
+                    return (qs.get(k) or [""])[0][:m]
+                rows = rs.list(before, qv("q"), n, vs=qv("vs"), fighter=qv("fighter", 24), ofighter=qv("ofighter", 24),
+                               stage=qv("stage", 24), days=qv("days", 6), result=qv("result", 8))
+                if (qs.get("fmt") or [""])[0] == "json":
+                    return 200, json.dumps(rows).encode(), "application/json"
+                return 200, rs.tsv(rows, replay_chara_name, replay_stage_name).encode(), "text/tab-separated-values; charset=utf-8"
+            if rs is not None and path.startswith("/api/replay/") and path.endswith(".ssbr"):
+                rid = path[len("/api/replay/"):-len(".ssbr")]
+                p = rs.path(int(rid)) if rid.isdigit() else None
+                if p is not None:
+                    with open(p, "rb") as f:
+                        return 200, f.read(replays_mod.MAX_GZ + 1), "application/gzip"
             if ld is not None and path.startswith("/player/") and path.endswith(".json"):
                 h = ld.history(urllib.parse.unquote(path[len("/player/"):-len(".json")]))
                 if h is not None:
+                    for g in h.get("games", []):     # (2026-12-01) the fighter of each game, for its icon on the page
+                        c = g.get("chara")
+                        if isinstance(c, int) and tournament_mod is not None:
+                            g["chara_key"], g["chara_name"] = tournament_mod.chara_key(c), tournament_mod.chara_name(c)
+                        g["chara"] = bool(g.get("chara_name"))
                     return 200, json.dumps(h).encode(), "application/json"
             return 404, b'{"error":"not found"}', "application/json"
 
         def do_GET(self):
-            code, body, ctype = self.route()
+            if self.limited(get_limit):
+                return
+            key = self.path.split("?", 1)[0].rstrip("/")
+            if key.endswith(".json") and self.caller() is not None:    # (2026-12-05) the JSON documents: built at most once a second
+                t = time.monotonic()
+                with cache_lock:
+                    hit = cache.get(key)
+                if hit is not None and t - hit[0] < 1.0:
+                    code, body, ctype = hit[1]
+                else:
+                    code, body, ctype = self.route()
+                    with cache_lock:
+                        if len(cache) > 500:
+                            cache.clear()
+                        cache[key] = (t, (code, body, ctype))
+            else:
+                code, body, ctype = self.route()
             self.head(code, body, ctype)
             self.wfile.write(body)
 
@@ -2752,9 +4606,18 @@ def start_status_server(lobby, bind, port, started):
             "proof": HMAC-SHA256(account key, nonce)} -> {"token", "name", "admin"};
             POST /api/tournament/<id|new>/<action> {args} with "Authorization: Bearer <token>" -> {"ok"} or {"error"}"""
             path = self.path.split("?", 1)[0].rstrip("/")
+            if self.limited(post_limit) or (path in ("/api/nonce", "/api/login", "/api/ladder_login") and self.limited(login_limit)) \
+                    or (path == "/api/stream/youtube" and self.limited(yt_limit)):
+                return
+            if path == "/api/replay":                          # (2026-12-05) a game's replay (run.py): gzip of the .ssbr file
+                self.replay_upload(replay_limit)
+                return
+            if path.startswith("/api/replay/") and path.endswith("/suspect"):      # (2026-12-06) it did not play as the fight did
+                self.replay_suspect(replay_limit, path[len("/api/replay/"):-len("/suspect")])
+                return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
-                if n > 8192:
+                if n > 8192 or n < 0:                  # (2026-12-05: a negative length read until the client closed)
                     raise ValueError("too big")
                 a = json.loads(self.rfile.read(n) or b"{}") if n else {}
                 if not isinstance(a, dict):
@@ -2766,6 +4629,18 @@ def start_status_server(lobby, bind, port, started):
                 return
             tok = (self.headers.get("Authorization") or "").replace("Bearer", "").strip()
             code, out = 404, {"error": "not found"}
+            if path == "/api/stream_auth":                  # (2026-12-04) MediaMTX on this machine: may it publish / read?
+                ok = False
+                if self.caller() is None and lobby.ladder is not None and live_mod is not None:     # (not via the proxy)
+                    try:
+                        ok, who = live_mod.stream_auth(lobby.ladder.path, a)
+                    except sqlite3.Error:
+                        ok, who = False, ""
+                    if a.get("action") == "publish":
+                        lobby.say("live: %s on the video server (%s)" % ("%s publishes" % who if ok else "a wrong key / path was refused", a.get("protocol", "?")))
+                self.head(200 if ok else 401, b"{}", "application/json")
+                self.wfile.write(b"{}")
+                return
             if lobby.tourneys is not None and tournament_mod is not None:
                 try:
                     if path == "/api/nonce":
@@ -2776,6 +4651,29 @@ def start_status_server(lobby, bind, port, started):
                         code = 200
                     elif path == "/api/me":
                         out = lobby.web_call(lambda now: lobby.web_action(tok, 0, "me", a, now))
+                        code = 200
+                    elif path == "/api/logout":                 # (2026-12-05) the login ends now
+                        out = lobby.web_call(lambda now: lobby.web_logout(tok))
+                        code = 200
+                    elif path == "/api/ladder_login":           # (2026-12-01) the ladder's admin panel
+                        out = lobby.web_call(lambda now: lobby.web_ladder_login(a, now))
+                        code = 200
+                    elif path in ("/api/stream/me", "/api/stream/key") and live_mod is not None:     # (2026-12-04) /live
+                        act = path[len("/api/stream/"):]
+                        out = lobby.web_call(lambda now: lobby.web_stream(tok, act, {}, now))
+                        code = 200
+                    elif path == "/api/stream/youtube" and live_mod is not None:
+                        lobby.web_call(lambda now: lobby.web_who(tok, now))      # (logged in first: the check below fetches YouTube)
+                        ch = " ".join(str(a.get("channel", "")).split())[:300]
+                        try:
+                            cid, title = live_mod.yt_resolve(ch) if ch else ("", "")
+                            out = lobby.web_call(lambda now: lobby.web_stream(tok, "youtube", {"channel": cid, "title": title}, now))
+                        except live_mod.LiveError as e:
+                            out = {"error": str(e)}
+                        code = 200
+                    elif path.startswith("/api/ladder/"):
+                        act = path[len("/api/ladder/"):]
+                        out = lobby.web_call(lambda now: lobby.web_ladder(tok, act, a, now))
                         code = 200
                     elif path.startswith("/api/tournament/"):
                         parts = path[len("/api/tournament/"):].split("/")
@@ -2826,11 +4724,21 @@ def main():
     ap.add_argument("--account-ban", metavar="NAME", help="accounts: ban one (it plays on, unranked), and exit")
     ap.add_argument("--account-unban", metavar="NAME", help="accounts: lift a ban, and exit")
     ap.add_argument("--account-delete", metavar="NAME", help="accounts: delete one (its game signs up again as a new account), and exit")
+    ap.add_argument("--account-merge", nargs=2, metavar=("KEEP", "OTHER"), help="accounts: OTHER joins KEEP (KEEP's rating stays), and exit")
+    ap.add_argument("--merge-machines", action="store_true", help="accounts: one account per PC (merge those of the same PC), and exit (the lobby does it at its start too)")
+    ap.add_argument("--season-new", metavar="NAME", help="ranks: end the season (final ranks kept), start NAME (ratings halfway back to 1500, placement again), and exit")
+    ap.add_argument("--review-list", action="store_true", help="ranks: list the games waiting for review (and the latest not counted), and exit")
+    ap.add_argument("--game-approve", type=int, metavar="ID", help="ranks: count a game waiting for review, and exit")
+    ap.add_argument("--game-void", type=int, metavar="ID", help="ranks: take a counted game back (its rating changes undone), and exit")
+    ap.add_argument("--ladder-admin-key", default="", help="ranks: a file with the secret of the admin panel of /ladder (empty: no panel)")
     ap.add_argument("--tournament-admins", default="", help="tournaments: the account names that may make them, comma-separated (empty: any account)")
     ap.add_argument("--icons-dir", default="", help="tournament pages: folder of fighter icons <name>.png (default: icons beside --ladder-db)")
     ap.add_argument("--relay-secret", default="", help="a file with the key of the relay near the players (ssbu_relay.py); empty: no relay")
     ap.add_argument("--arena-streak", type=int, default=3, help="arena: wins in a row after which the winner goes to the back of the queue too (default 3, 0: no limit)")
     ap.add_argument("--ladder-stages", default="", help="ladder: the legal stages, comma-separated stage ids (match block + 0x420, hex or decimal; empty: any)")
+    ap.add_argument("--live-api", default=live_mod.MTX_API if live_mod is not None else "off",
+                    help="live streams (/live): MediaMTX's control API (deploy_live.sh); off: no /live watcher")
+    ap.add_argument("--replays-dir", default="", help="replays: the folder of the games' uploaded replays (replays.py; empty: no replays)")
     ap.add_argument("--no-halls", action="store_true", help="halls (1.9: several pairs playing at once) off: HALL is not answered, as an older lobby")
     o = ap.parse_args()
     ladder = None
@@ -2847,12 +4755,28 @@ def main():
             for name, rating, wins, losses, banned, _ in ladder.accounts():
                 print("%-24s %6.0f  sets %d-%d%s" % (name, rating, wins, losses, "  BANNED" if banned else ""))
             return 0
+        if o.merge_machines:
+            for kept, merged in ladder.merge_machines():
+                print("%s  <-  %s" % (kept, ", ".join(merged)))
+            return 0
+        if o.season_new:
+            ladder.new_season(o.season_new)
+            print("season %s started" % o.season_new)
+            return 0
+        if o.review_list:
+            for g in ladder.reviews():
+                print("%6d  %-7s %-24s %s vs %s  stocks %s  %d s  (%s)" % (g["id"], g["state"], time.strftime("%Y-%m-%d %H:%M", time.localtime(g["at"])),
+                                                                         g["players"][0], g["players"][1], "-".join(map(str, g["stocks"])), g["seconds"], g["why"]))
+            return 0
         act = (ladder.rename(*o.account_rename) if o.account_rename else ladder.ban(o.account_ban) if o.account_ban else
-               ladder.ban(o.account_unban, False) if o.account_unban else ladder.delete(o.account_delete) if o.account_delete else 0)
+               ladder.ban(o.account_unban, False) if o.account_unban else ladder.delete(o.account_delete) if o.account_delete else
+               ladder.merge_names(*o.account_merge) if o.account_merge else ladder.approve(o.game_approve) if o.game_approve else
+               ladder.void(o.game_void) if o.game_void else 0)
         if act != 0:
             print(act or "done")
             return 1 if act else 0
-    elif o.ladder_invite or o.account_list or o.account_rename or o.account_ban or o.account_unban or o.account_delete:
+    elif (o.ladder_invite or o.account_list or o.account_rename or o.account_ban or o.account_unban or o.account_delete or o.account_merge
+          or o.merge_machines or o.season_new or o.review_list or o.game_approve or o.game_void):
         print("--ladder-invite and --account-* need --ladder-db", file=sys.stderr)
         return 2
     started = time.monotonic()
@@ -2865,21 +4789,37 @@ def main():
     sock.bind((o.bind, o.port))
     admins = [x.strip() for x in o.tournament_admins.split(",") if x.strip()] or None
     lobby = Lobby(sock, o.verbose, o.search_secs, o.match_secs, ladder, o.arena_streak, admins)
+    lobby.resolve_tadmins()                       # (2026-12-05) organizers by account id
     lobby.halls_on = not o.no_halls
     if o.relay_secret:
         with open(o.relay_secret, "rb") as f:
             lobby.relay_secret = f.read().strip()
         lobby.say("relay near the players: RELAY_HB accepted (key from %s)" % o.relay_secret)
     lobby.icons_dir = o.icons_dir or (os.path.join(os.path.dirname(os.path.abspath(o.ladder_db)), "icons") if o.ladder_db else "")
+    lobby.replays = None
+    if o.replays_dir and replays_mod is not None:      # (2026-12-05) every online fight's replay
+        lobby.replays = replays_mod.ReplayStore(o.replays_dir, ladder_db=o.ladder_db or None)
+        lobby.say("replays: %s (%d kept)" % (o.replays_dir, lobby.replays.count()))
     lobby.say("lobby on UDP %s:%d (protocol SU %d)" % (o.bind, o.port, PROTO))
     if ladder is not None:
         lobby.say("ladder: %s (%s)" % (o.ladder_db, "open sign-up" if o.ladder_open else "by invitation"))
+        for kept, merged in ladder.merge_machines():     # (2026-12-01) one account per PC
+            lobby.say("ladder: accounts of one PC merged: %s <- %s" % (kept, ", ".join(merged)))
+        if o.ladder_admin_key:
+            with open(o.ladder_admin_key, "rb") as f:
+                lobby.ladder_admin_key = f.read().strip()
+            lobby.say("ladder: admin panel on /ladder (key from %s)" % o.ladder_admin_key)
         lobby.say("tournaments: %s" % ("off (tournament.py is not next to ssbu_lobby.py)" if lobby.tourneys is None else
                                        "made by %s" % (", ".join(admins) if admins else "any account")))
+        if live_mod is not None and o.status_port and o.live_api != "off":       # (2026-12-04) the players' streams on /live
+            lobby.live = live_mod.Watcher(o.ladder_db, lambda: [x.ladder_id for x in list(lobby.by_at.values()) if x.ladder_id is not None],
+                                          api=o.live_api, log=lobby.say).start()
+            lobby.say("live: /live (YouTube; this server's video through MediaMTX at %s)" % o.live_api)
     if o.status_port:
         srv = start_status_server(lobby, o.status_bind, o.status_port, started)
         lobby.say("status endpoint on http://%s:%d/status%s" % (srv.server_address[:2] + (" (ladder: /ladder)" if ladder is not None else "",)))
     last_sweep = last_stats = time.monotonic()
+    last_decay = last_sweep - 3600.0            # (2026-12-03) ladder.py decay (rule 1): at the start, then every hour
     while True:
         r, _, _ = select.select([sock], [], [], 0.2)
         now = time.monotonic()
@@ -2896,6 +4836,13 @@ def main():
         if now - last_sweep >= 1.0:
             last_sweep = now
             lobby.sweep(now)
+        if lobby.ladder is not None and now - last_decay >= 3600.0:
+            last_decay = now
+            try:
+                for name, lost, was, code in lobby.ladder.decay():
+                    lobby.say("ranked: %s lost %d points for inactivity (%s -> %s)" % (name, round(lost), ladder_mod.rank_name(was), ladder_mod.rank_name(code)))
+            except Exception as e:  # never stops the lobby
+                lobby.say("ranked: decay failed: %r" % (e,))
         if o.stats and now - last_stats >= o.stats:
             last_stats = now
             if lobby.by_at:

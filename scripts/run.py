@@ -76,6 +76,39 @@ def ini_rollback_back_on(path):
         return False
 
 
+DELAY_ONLY_RESTORE = {'a2f1f902', '2414b402', '1575d74c'}    # share_id.txt of OBEDDD, Hitboy, Laslowoomy (their log names)
+
+
+def delay_only_restore(gini, config_dir):
+    """(2026-11-29, owner: "a obedd, hitboy y laslowoomy enciendeles devuelta esa opcion ... solo 1 vez obvio ya luego si ellos
+    la apagan es cuestion de ellos") runtime 9649ae0 (delay only for one start) turned their F1 > Online > Rollback: delay only
+    off; on these three copies (config/share_id.txt) it is set on again ONCE: delay_only_restored = 1 marks it done, and
+    whatever they choose afterwards is never touched."""
+    try:
+        sid = open(os.path.join(config_dir, 'share_id.txt')).read().strip()
+    except OSError:
+        return
+    if sid not in DELAY_ONLY_RESTORE or ini_get(gini, 'delay_only_restored'):
+        return
+    try:
+        with open(gini, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return
+    nl = b'\r\n' if b'\r\n' in data else b'\n'
+    lines = [l for l in data.split(nl) if l.split(b'=')[0].strip().lower().lstrip(b'\xef\xbb\xbf') not in (b'rollback_delay_only', b'delay_only_restored')]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    lines += [b'rollback_delay_only = on', b'delay_only_restored = 1', b'']
+    try:
+        with open(gini + '.tmp', 'wb') as f:
+            f.write(nl.join(lines))
+        os.replace(gini + '.tmp', gini)
+        print('F1 > Online > Rollback mode is Low memory again (it was turned off by an update; once only, your later choice stays)')
+    except OSError:
+        pass
+
+
 def ini_get(path, key):
     """The value of `key` in a graphics.ini (lower case, comments cut), or None when the file or the key is missing."""
     try:
@@ -506,10 +539,12 @@ def runtime_only_update(work):
             os.replace(dst + '.part', dst)
         man = setup.read_manifest(dst)
         why = setup.runtime_mismatch(man) if man else 'not a runtime package'
-        if why and man and 'game-data interface' not in why and not os.path.exists(os.path.join(REPO, '.git')):
+        if why and man and 'game-data interface' not in why:
             # (2026-11-03) a player's copy with some files unlike the release's (kept edits, an old leftover): the program
             # is installed anyway; what it must fit is the game built here, checked below (game_data.h). Friends stayed on
             # the old program for good while their code was the newest.
+            # (2026-12-07, owner: "it says my version is old, it happens often") a git checkout too: main often has runtime
+            # commits not released yet, the release was refused for them and the game blocked Online as an OLD program.
             print('Note: %s. The game program is installed anyway (it only has to fit the game built here).' % why)
             why = None
         if why:
@@ -784,6 +819,8 @@ def main():
     # started WITHOUT rollback, and every Battle Arena fight with him fell back to the game's own netcode ("no opponent
     # found in 10 s"). Before, only main_exe got it.
     old_rb_exe = os.path.splitext(a.exe)[0].endswith('_rb')
+    if a.play:
+        delay_only_restore(gini, os.path.join(os.path.dirname(gini)))
     # (2026-11-27) macOS: rollback as on Windows and Linux (the owner's first test started from SSBU.app, which cannot pass a
     # variable, so nothing asked for rollback and no handshake came); SSBU_MAC_ROLLBACK=0 in the environment: without it
     if a.play and not old_rb_exe and (not a.mac or os.environ.get('SSBU_MAC_ROLLBACK') != '0') and (not rb_moved or ini_get(gini, 'rollback') not in ('off', '0', 'no', 'false')):   # (fork: on unless graphics.ini says off; Windows and Linux)
@@ -936,7 +973,12 @@ def main():
         if fw:
             env['SSBU_FIREWALL'] = fw                 # 'blocked' / 'missing': the game tells the player on screen
     os.makedirs(a.userdata, exist_ok=True)
-    os.makedirs(os.path.join(a.build, 'cache'), exist_ok=True)      # the runtime creates ..\cache\vk below it but not the folder itself (found 2026-10-13: with SSBU_VK_PREP=0 on a clean build nothing was saved)
+    os.makedirs(os.path.join(a.build, 'cache'), exist_ok=True)
+    # (2026-12-05) replays: the game writes each online fight's replay into <build>/replays/outbox; replay_agent uploads it
+    # and answers the game's Replays screen (the list, a file) through small files there (plan/replays.md)
+    rdir = env.get('SSBU_REPLAYS_DIR') or os.path.join(os.path.abspath(a.build), 'replays')
+    env['SSBU_REPLAYS_DIR'] = rdir
+    rurl = replay_url(gini, env)      # the runtime creates ..\cache\vk below it but not the folder itself (found 2026-10-13: with SSBU_VK_PREP=0 on a clean build nothing was saved)
     cmd = [exe, os.path.join(a.build, 'binaries', state.get('game_version', '13.0.4'), 'main.elf'), str(a.seconds)]
     t0 = time.time()
     # (2026-11-06) logs are shared from the players' copies: the Windows ZIP install (no .git: a developer's checkout keeps
@@ -949,14 +991,172 @@ def main():
     out = open(a.log, 'wb') if a.log else None
     if share:                                         # (after each online match, while the game runs)
         threading.Thread(target=share_log_watch, args=(a.log, gini, a.build, stop), daemon=True).start()
+    if a.play and rurl:
+        threading.Thread(target=replay_agent, args=(rdir, rurl, stop), daemon=True).start()
     p = subprocess.run(cmd, cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT if out else None)
     stop.set()
     print('game exited with code %d after %.0f s' % (p.returncode, time.time() - t0))
+    if a.play and rurl:
+        replay_upload_all(rdir, rurl, quiet=False)    # (a fight that ended just before the game closed)
     if out:
         out.close()
     if share:
         share_logs_pending(gini, a.build)
     return p.returncode
+
+
+def replay_url(gini, env):
+    """(2026-12-05) the group's replays: the lobby's web API (SSBU_REPLAYS_URL, a test's own lobby; the project's server: its
+    https address). '' = no replays (another server, or online off)."""
+    if env.get('SSBU_REPLAYS_URL'):
+        return env['SSBU_REPLAYS_URL'].rstrip('/')
+    if env.get('SSBU_ONLINE', '') in ('off', '0', 'no', 'false'):
+        return ''
+    # (2026-12-06, owner: "no me salen las replays") run.py --play sets SSBU_ONLINE=lan (PLAY_LOBBY), and the game then
+    # plays on the group's lobby anyway: 'lan' was taken for "another server", so no replay agent ever ran (the server had
+    # 0 replays). Only an explicit other host:port turns replays off now; 'lan', 'on', 'lobby' and nothing = the group's.
+    host = (env.get('SSBU_ONLINE') or '').split(':')[0].strip().lower()
+    if host in ('', 'lan', 'on', '1', 'yes', 'true', 'lobby', 'public'):
+        host = '160.34.219.118'
+    return 'https://160-34-219-118.sslip.io:8443' if host in ('160.34.219.118', '160-34-219-118.sslip.io') else ''
+
+
+def replay_http(url, body=None, timeout=20):
+    """(status, bytes); (0, b'') when the server could not be reached"""
+    import urllib.error
+    import urllib.request
+    r = urllib.request.Request(url, data=body, method='POST' if body is not None else 'GET',
+                               headers={'Content-Type': 'application/gzip'} if body is not None else {})
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as f:
+            return f.status, f.read(8 * 1024 * 1024)
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, e.read(4096)
+        finally:
+            e.close()
+    except Exception:
+        return 0, b''
+
+
+def replay_put(path, data):
+    tmp = path + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def replay_upload_all(rdir, url, quiet=True, most=0):
+    """(2026-12-05) every replay in <rdir>/outbox to the server: kept (or kept already from the other fighter) -> moved to
+    <rdir>/<server id>.ssbr (this PC's copy); refused -> <rdir>/refused; no answer / not in the lobby yet -> tried later.
+    Returns how many are still waiting."""
+    import gzip
+    out = os.path.join(rdir, 'outbox')
+    try:
+        names = sorted(n for n in os.listdir(out) if n.endswith('.ssbr'))
+    except OSError:
+        return 0
+    left = 0
+    for i, n in enumerate(names):
+        if most and i >= most:                        # (2026-12-06) the agent sends one a pass; the rest count as waiting
+            left += len(names) - i
+            break
+        p = os.path.join(out, n)
+        try:
+            with open(p, 'rb') as f:
+                raw = f.read(8 * 1024 * 1024)
+        except OSError:
+            continue
+        code, body = replay_http(url + '/api/replay', gzip.compress(raw, 6))
+        if code == 200:
+            try:
+                rid = int(json.loads(body)['id'])
+                os.replace(p, os.path.join(rdir, '%d.ssbr' % rid))
+            except (ValueError, KeyError, OSError):
+                left += 1
+                continue
+            if not quiet:
+                print('Replay %s sent to the server (replay %d).' % (n, rid))
+        elif code == 400:
+            os.makedirs(os.path.join(rdir, 'refused'), exist_ok=True)
+            try:
+                os.replace(p, os.path.join(rdir, 'refused', n))
+            except OSError:
+                pass
+            print('Replay %s not taken by the server: %s' % (n, body[:200].decode('utf-8', 'replace')))
+        else:
+            left += 1
+    return left
+
+
+def replay_agent(rdir, url, stop):
+    """(2026-12-05) while the game runs: uploads its replays, and answers its Replays screen:
+    want_list.txt ("<before id>\t<search>") -> list.tsv (the server's list) or list_err.txt;
+    want_get.txt ("<id>") -> <id>.ssbr (from the server unless this PC has it) or get_err.txt."""
+    import gzip
+    os.makedirs(os.path.join(rdir, 'outbox'), exist_ok=True)
+    next_up = 0.0
+    while not stop.wait(0.3):
+        now = time.time()
+        try:
+            wl = os.path.join(rdir, 'want_list.txt')
+            if os.path.exists(wl):
+                try:
+                    with open(wl, encoding='utf-8', errors='replace') as f:
+                        before, _, q = f.read().strip('\r\n').partition('\t')
+                    os.remove(wl)
+                except OSError:
+                    before, q = '0', ''
+                import urllib.parse
+                # (2026-12-07) "<before>\t<search>\t<filters>": the Replays screen's filters, key=value pairs joined by
+                # \x1f (vs fighter ofighter stage days result), passed on as the lobby's query (unknown keys dropped)
+                q, _, flt = q.partition('\t')
+                extra = ''
+                for kv in flt.split('\x1f'):
+                    k, _, v = kv.partition('=')
+                    if k in ('vs', 'fighter', 'ofighter', 'stage', 'days', 'result') and v.strip():
+                        extra += '&%s=%s' % (k, urllib.parse.quote(v.strip()[:64]))
+                code, body = replay_http('%s/api/replays?n=50&before=%d&q=%s%s' % (url, int(before) if before.strip().isdigit() else 0,
+                                                                                    urllib.parse.quote(q.strip()[:64]), extra))
+                if code == 200:
+                    replay_put(os.path.join(rdir, 'list.tsv'), body)
+                else:
+                    replay_put(os.path.join(rdir, 'list_err.txt'), (b'the server did not answer' if not code else b'the server answered %d' % code))
+            wg = os.path.join(rdir, 'want_get.txt')
+            if os.path.exists(wg):
+                try:
+                    with open(wg, encoding='utf-8', errors='replace') as f:
+                        rid = f.read().strip()
+                    os.remove(wg)
+                except OSError:
+                    rid = ''
+                if rid.isdigit() and not os.path.exists(os.path.join(rdir, rid + '.ssbr')):
+                    code, body = replay_http('%s/api/replay/%s.ssbr' % (url, rid), timeout=30)
+                    try:
+                        replay_put(os.path.join(rdir, rid + '.ssbr'), gzip.decompress(body)) if code == 200 else \
+                            replay_put(os.path.join(rdir, 'get_err.txt'), b'the server did not answer' if not code else b'the server answered %d' % code)
+                    except (OSError, EOFError, ValueError):
+                        replay_put(os.path.join(rdir, 'get_err.txt'), b'the file came damaged')
+            for nm_ in [x for x in os.listdir(rdir) if x.startswith('suspect_') and x.endswith('.txt')][:4]:
+                # (2026-12-06) the game played replay <id> and it did not play as the fight did: the server marks it
+                # POSSIBLY CORRUPTED for everyone (kept for later when the server does not answer)
+                rid_ = nm_[len('suspect_'):-len('.txt')]
+                code_, _ = replay_http('%s/api/replay/%s/suspect' % (url, rid_), b'') if rid_.isdigit() else (404, b'')
+                if code_ in (200, 404, 400):
+                    try:
+                        os.remove(os.path.join(rdir, nm_))
+                    except OSError:
+                        pass
+                    if code_ == 200:
+                        print('Replay %s marked possibly corrupted on the server.' % rid_)
+            if now >= next_up:                        # (2026-12-06) after the screen's asks: one fight a pass, so a list waits 20 s at most
+                out_ = os.path.join(rdir, 'outbox')
+                n0 = len([x for x in os.listdir(out_) if x.endswith('.ssbr')]) if os.path.isdir(out_) else 0
+                left_ = replay_upload_all(rdir, url, most=1)
+                # one went (fewer waiting): the next one at once; none could go: again in 30 s; nothing waiting: look in 5 s
+                next_up = now + (0 if left_ and left_ < n0 else 30 if left_ else 5)
+        except Exception as e:                        # (never ends the launcher)
+            print('replays: %s' % e)
 
 
 def share_logs_pending(gini, build, only=None):
@@ -1069,12 +1269,23 @@ def share_log(path, gini, build, offset=0, quiet=False):
             if not quiet:
                 print('Sending the game log %s (%.1f MB) to the group\'s server so problems can be looked at '
                       '(graphics.ini share_logs = off turns this off)...' % (os.path.basename(path), len(body) / 1e6), flush=True)
-            req = urllib.request.Request('http://%s:443/ssbu-logs' % server, data=body, method='POST', headers={
-                'Content-Type': 'application/gzip', 'X-SSBU-Key': 'ssbu-logs-1', 'X-SSBU-Name': name.encode('ascii', 'replace').decode(),
-                'X-SSBU-Version': version, 'X-SSBU-Id': sid, 'X-SSBU-Session': sess, 'X-SSBU-Offset': str(start),
-                'X-SSBU-End': str(len(data))})
+            hdrs = {'Content-Type': 'application/gzip', 'X-SSBU-Key': 'ssbu-logs-1', 'X-SSBU-Name': name.encode('ascii', 'replace').decode(),
+                    'X-SSBU-Version': version, 'X-SSBU-Id': sid, 'X-SSBU-Session': sess, 'X-SSBU-Offset': str(start),
+                    'X-SSBU-End': str(len(data))}
+            # (2026-12-05, security) the project's server: over https (its proxy on 8443); others, or https failing: plain
+            urls = (['https://%s.sslip.io:8443/ssbu-logs' % server.replace('.', '-')] if server == '160.34.219.118' else []) \
+                + ['http://%s:443/ssbu-logs' % server]
             try:
-                with urllib.request.urlopen(req, timeout=30) as r:
+                for i, url in enumerate(urls):
+                    try:
+                        r = urllib.request.urlopen(urllib.request.Request(url, data=body, method='POST', headers=hdrs), timeout=30)
+                        break
+                    except urllib.error.HTTPError:
+                        raise
+                    except Exception:
+                        if i == len(urls) - 1:
+                            raise
+                with r:
                     if not quiet:
                         print('Log sent.' if r.status == 200 else 'The log was not taken (%d).' % r.status)
                     return len(data) if r.status == 200 else 0

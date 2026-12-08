@@ -25,8 +25,10 @@ import random
 import time
 import zlib
 
-STARTERS = ["battle_field", "battle_field_s", "end", "poke_stadium2", "animal_village"]
-COUNTERPICKS = ["animal_city", "poke_kalos", "yoshi_story", "fox_lylatcruise", "trail_castle", "ff_cave"]
+# (2026-12-05, owner: "the legal stages we already have") only the 8 stages the game's hall knows (runtime/net_relay.c
+# k_legal_stages: their real ids and music): 5 starters, 3 counterpicks
+STARTERS = ["battle_field", "end", "animal_village", "poke_stadium2", "animal_city"]
+COUNTERPICKS = ["battle_field_s", "poke_kalos", "trail_castle"]
 STAGE_NAMES = {"battle_field": "Battlefield", "battle_field_s": "Small Battlefield", "end": "Final Destination",
                "poke_stadium2": "Pokemon Stadium 2", "animal_village": "Smashville", "animal_city": "Town and City",
                "poke_kalos": "Kalos Pokemon League", "yoshi_story": "Yoshi's Story", "fox_lylatcruise": "Lylat Cruise",
@@ -40,7 +42,7 @@ FIGHTERS = {
     "lucina": "Lucina", "younglink": "Young Link", "ganon": "Ganondorf", "mewtwo": "Mewtwo", "roy": "Roy", "chrom": "Chrom",
     "gamewatch": "Mr. Game & Watch", "metaknight": "Meta Knight", "pit": "Pit", "pitb": "Dark Pit",
     "szerosuit": "Zero Suit Samus", "wario": "Wario", "snake": "Snake", "ike": "Ike", "ptrainer": "Pokemon Trainer",
-    "pzenigame": "Squirtle", "pfushigisou": "Ivysaur", "plizardon": "Charizard", "diddy": "Diddy Kong", "lucas": "Lucas",
+    "pzenigame": "Pokemon Trainer", "pfushigisou": "Ivysaur", "plizardon": "Charizard", "diddy": "Diddy Kong", "lucas": "Lucas",
     "sonic": "Sonic", "dedede": "King Dedede", "pikmin": "Olimar", "lucario": "Lucario", "robot": "R.O.B.",
     "toonlink": "Toon Link", "wolf": "Wolf", "murabito": "Villager", "rockman": "Mega Man", "wiifit": "Wii Fit Trainer",
     "rosetta": "Rosalina & Luma", "littlemac": "Little Mac", "gekkouga": "Greninja", "palutena": "Palutena",
@@ -49,7 +51,7 @@ FIGHTERS = {
     "ridley": "Ridley", "simon": "Simon", "richter": "Richter", "krool": "King K. Rool", "shizue": "Isabelle",
     "gaogaen": "Incineroar", "miifighter": "Mii Brawler", "miiswordsman": "Mii Swordfighter", "miigunner": "Mii Gunner",
     "packun": "Piranha Plant", "jack": "Joker", "brave": "Hero", "buddy": "Banjo & Kazooie", "dolly": "Terry",
-    "master": "Byleth", "tantan": "Min Min", "pickel": "Steve", "edge": "Sephiroth", "element": "Pyra / Mythra",
+    "master": "Byleth", "tantan": "Min Min", "pickel": "Steve", "edge": "Sephiroth", "element": "Pyra / Mythra", "eflame_first": "Pyra", "elight_first": "Mythra",
     "demon": "Kazuya", "trail": "Sora", "random": "Random"}
 
 
@@ -74,12 +76,20 @@ def chara_name(chara):
     return _CHARA_BY_HASH.get(chara & 0xffffffffff, "")
 
 
-RULES = {"bo": 3, "bo_top8": 3, "bo_finals": 5, "bans": 2, "stocks": 3,
+RULES = {"bo": 3, "bo_top8": 5, "bo_finals": 5,      # (2026-12-05, owner: best of 3; top 8 and the finals best of 5)
+         "bans": 3, "stocks": 3,      # (2026-12-07, owner: 3 bans after the first game)
          "starters": STARTERS, "counterpicks": COUNTERPICKS,
          "checkin": True,       # (2026-11-02) the organizer opens a check-in; who does not check in is left out at the start
-         "rated": False,        # the games also count for the ladder (rating)
-         "noshow": 600,         # s: a set ready this long with one player at the set-up and the other never seen: the first wins it (0: never)
-         "turn_for": 60}        # s: a stage strike / ban / pick not made by then is made by the lobby (the first stage left)
+         "rated": True,         # the games also count for the ladder (rating) (2026-12-05, owner: they count)
+         "noshow": 300,         # s: a set ready this long with one player at the set-up and the other never seen: the first wins it (0: never)
+         "noshow_first": 900,   # s: (2026-12-05, owner: 15 min for the first match, then 5) the same for a player's first set
+         "start_at": 0,         # (2026-12-05) epoch s: the lobby starts it by itself then (0: the organizer starts it)
+         "turn_for": 60,        # s: a stage strike / ban / pick not made by then is made by the lobby (the first stage left)
+         "dc_back": 300,        # s: (2026-12-05) a player whose game lost the connection mid-game and is not back by then: that game is the other's
+         "cut_for": 300,        # s: (2026-12-06, owner: 5 min) a game cut (disconnection, desync, a player left): the players choose
+                                #    Play again / Dispute, the organizer or a mod decides a dispute; nobody by then: the lobby (cut_rule)
+         "watch_wait": 60,      # s: (2026-12-06, owner: 1 min) both players ready: the game waits this long at most for the set's spectators
+         "mods": []}            # (2026-12-06) account ids that may decide disputes and hold sets, as the organizer
 MAX_ENTRANTS = 256
 BYE = -1                          # a side with no player
 
@@ -115,7 +125,11 @@ class Tournament:
         self.id, self.name, self.organizer, self.now = tid, name, organizer, now
         self.rules = dict(RULES)
         self.rules.update(rules or {})
-        self.state = "signup"         # signup -> (checkin ->) running -> done (or cancelled)
+        self.rules["mods"] = list(self.rules.get("mods") or [])      # (its own list: RULES' is shared)
+        # (2026-12-07, owner: Lylat Cruise, Yoshi's Story and Northern Cave are not legal) the stage lists are always the
+        # game's legal ones: tournaments saved with the old lists (Primer Torneo, ladder sets) showed and offered them
+        self.rules["starters"], self.rules["counterpicks"] = list(STARTERS), list(COUNTERPICKS)
+        self.state = "signup"        # signup -> (checkin ->) running -> done (or cancelled)
         self.entrants = []            # [{"pid", "name", "rating" (None: unrated), "dq", "in" (checked in)}] in seed order
         self.seed_mode = "rating"
         self.salt = salt if salt is not None else random.getrandbits(32)
@@ -517,28 +531,83 @@ class Tournament:
                 continue
             key = str(i)
             p = self.procs.get(key)
+            dl = self.dc_left(i)
+            if dl is not None and dl[1] == 0:           # (2026-12-05) not back in time: that game is the other player's
+                side = dl[0]
+                p.pop("dc_wait", None)
+                self.set_log(i, "%s did not come back in time: the game is %s's" % (self.side_name(i, side), self.side_name(i, 1 - side)))
+                self.game_result(i, 1 - side, note="%s did not come back after a disconnection" % self.side_name(i, side))
+                out.append((i, "%s did not come back: the game is the other's" % self.side_name(i, side)))
+                continue
+            if self.cut_left(i) == 0:                    # (2026-12-06) a cut game nobody decided: the lobby's rule
+                what, _ = self.auto_cut(i)
+                if what:
+                    out.append((i, what))
+                continue
             if self.turn_left(i) == 0:
                 rest = [x for x in p["pool"] if x not in p["struck"]]
                 if rest:
                     self.stage_step(i, v["p"][p["turn"]], rest[0])
                     out.append((i, "a stage step timed out: %s" % rest[0]))
-            ns = self.rules.get("noshow") or 0
-            r = self.results.get(key)
-            if not ns or v["state"] != "ready" or (r and r["games"]) or p is None:
+            left = self.noshow_left(i)
+            if left is None:
                 continue
-            seen = p.setdefault("seen", [False, False])
-            for k in (0, 1):
-                if p["ready"][k] is not None:
-                    seen[k] = True
-            if self.now() - self.ready_at.get(key, self.now()) > ns and seen.count(True) == 1:
-                w = seen.index(True)
+            if left[0] == 0:
+                w = left[1]
+                rnd = w is None                          # (2026-12-05, owner: neither came: one goes on, at random)
+                if rnd and self.is_ladder():             # (a ladder match counts for the rating: no winner by chance there)
+                    continue
+                if rnd:
+                    w = random.SystemRandom().randrange(2)
                 r = self.results.setdefault(key, {"players": v["p"], "games": [], "winner": None})
                 r["winner"], r["by"], r["players"] = w, "noshow", v["p"]
                 self.procs.pop(key, None)
                 self.resolve()
                 self.changed()
-                out.append((i, "no-show: %s wins the set" % self.entrants[v["p"][w]]["name"]))
+                if rnd:
+                    self.set_log(i, "neither player showed up in time: %s goes on, drawn at random" % self.entrants[v["p"][w]]["name"])
+                out.append((i, ("no-show of both: %s goes on, drawn at random" if rnd else "no-show: %s wins the set") % self.entrants[v["p"][w]]["name"]))
         return out
+
+    def noshow_for(self, sid):
+        """the no-show time of set sid: rules["noshow_first"] when one of its players has played no set yet (its first
+        match), else rules["noshow"]; 0: never"""
+        ns = self.rules.get("noshow") or 0
+        if not ns:
+            return 0
+        for e in self.view[sid]["p"]:
+            if e is None or e == BYE:
+                continue
+            if not any(j != sid and e in w["p"] and w["state"] in ("done", "forfeit") and BYE not in w["p"] for j, w in enumerate(self.view)):
+                return self.rules.get("noshow_first", ns) or ns
+        return ns
+
+    def noshow_left(self, sid):
+        """(seconds left, the side that came; None: neither came yet) while set sid waits for its players (no game
+        played yet, not both seen at the set-up), else None"""
+        v = self.view[sid]
+        r = self.results.get(str(sid))
+        ns = self.noshow_for(sid)
+        p = self.proc(sid) if ns and v["state"] == "ready" and not (r and r["games"]) else None      # (made now when nobody looked yet)
+        if not ns or v["state"] != "ready" or (r and r["games"]) or p is None:
+            return None
+        seen = p.setdefault("seen", [False, False])
+        for k in (0, 1):
+            if p["ready"][k] is not None:
+                seen[k] = True
+        if seen.count(True) == 2:
+            return None
+        return max(0, int(ns - (self.now() - self.ready_at.get(str(sid), self.now())))), seen.index(True) if True in seen else None
+
+    def set_start(self, at):
+        """(2026-12-05) the organizer's start time (epoch s; 0: none, it starts it by hand); the lobby starts it then"""
+        if self.state not in ("signup", "checkin"):
+            raise Error("already started")
+        at = int(at or 0)
+        if at and not self.now() - 60 < at < self.now() + 90 * 86400:
+            raise Error("the start time must be in the next 90 days")
+        self.rules["start_at"] = at
+        self.changed()
 
     def seen_at_setup(self, sid, entrant):
         """entrant came to the set-up of set sid (its game asked to play): it is not a no-show"""
@@ -553,6 +622,10 @@ class Tournament:
         p = self.proc(sid)
         if p is not None and p["phase"] == "playing":
             raise Error("this game is being played")
+        if p is not None and p["phase"] == "review":
+            raise Error("this game is in review by the organizer")
+        if p is not None and p["phase"] == "cut":
+            raise Error("the last game was cut: choose Play again or Dispute first")
         if p is None or p["phase"] not in ("chars", "go"):
             raise Error("the stage is not chosen yet")
         old = p["ready"][side]
@@ -571,6 +644,261 @@ class Tournament:
             p["ready"][side] = None
             p["phase"] = "chars"
             self.changed()
+
+    # ---- (2026-12-05, owner: "a game is cut, the internet drops, or it cannot be reported: think what to do") the set
+    # never gets stuck: a replay, a game given to one player, or the organizer's decision; every step goes in the set's log
+    def set_log(self, sid, text):
+        """a line in set sid's history (the players and the organizer see it); returns the set's result record"""
+        r = self.results.setdefault(str(sid), {"players": self.view[sid]["p"], "games": [], "winner": None, "by": "games"})
+        r.setdefault("log", []).append([int(self.now()), text[:160]])
+        del r["log"][:-20]
+        return r
+
+    def side_name(self, sid, side):
+        e = self.view[sid]["p"][side]
+        return self.entrants[e]["name"] if e is not None and 0 <= e < len(self.entrants) else "?"
+
+    def replay(self, sid, why):
+        """the game being set up or played is played again (same stage; the fighters chosen again)"""
+        p = self.proc(sid)
+        if p is None:
+            return
+        if p["phase"] not in ("strike", "ban", "pick"):
+            p["phase"] = "chars" if p.get("stage") else p["phase"]
+        p["ready"] = [None, None]
+        p.pop("review", None)
+        self.set_log(sid, "game %d played again: %s" % (p["game"], why))
+        self.changed()
+
+    def disconnect(self, sid, side, now=None):
+        """side's game lost the connection during a game of set sid. The first time in the set: the game is played again
+        once that player is back (rules dc_back s at most, then it is the other's: sweep); the second time: that game is
+        the other's at once. Returns ("replay", None) or ("lost", game_result's answer)."""
+        r = self.set_log(sid, "%s lost the connection" % self.side_name(sid, side))
+        dc = r.setdefault("dc", [0, 0])
+        dc[side] += 1
+        if dc[side] >= 2:
+            self.set_log(sid, "%s lost the connection a second time in this set: the game is %s's" % (self.side_name(sid, side), self.side_name(sid, 1 - side)))
+            return "lost", self.game_result(sid, 1 - side, note="a second disconnection of %s" % self.side_name(sid, side))
+        self.replay(sid, "%s lost the connection" % self.side_name(sid, side))
+        p = self.proc(sid)
+        if p is not None and self.rules.get("dc_back"):
+            p["dc_wait"] = [side, self.now() if now is None else now]
+            self.changed()
+        return "replay", None
+
+    def back(self, sid, side):
+        """the player who lost the connection is back on the lobby: no clock any more (the game is played again)"""
+        p = self.procs.get(str(sid))
+        if p is not None and p.get("dc_wait") and p["dc_wait"][0] == side:
+            p.pop("dc_wait")
+            self.set_log(sid, "%s is back%s" % (self.side_name(sid, side), "" if p.get("phase") in ("cut", "review") else ": the game is played again"))
+            self.changed()
+            return True
+        return False
+
+    def dc_left(self, sid):
+        """(side, seconds left) of a disconnected player's clock in set sid, or None"""
+        p = self.procs.get(str(sid))
+        if p is None or not p.get("dc_wait"):
+            return None
+        side, since = p["dc_wait"]
+        return side, max(0, int(self.rules.get("dc_back", 300) - (self.now() - since)))
+
+    def dispute(self, sid, info):
+        """the two games' results of a game disagree (each says another winner): the game waits for the organizer"""
+        p = self.proc(sid)
+        if p is None:
+            return
+        p["phase"], p["ready"], p["review"] = "review", [None, None], info
+        r = self.set_log(sid, "game %d: the two games disagree on the winner: in review by the organizer" % p["game"])
+        r["flag"] = True
+        self.changed()
+
+    def hold(self, sid, why="paused by the organizer"):
+        """the organizer stops set sid (until decide)"""
+        p = self.proc(sid)
+        if p is None:
+            raise Error("that set is not being played")
+        p["phase"], p["ready"], p["review"] = "review", [None, None], {"why": why}
+        self.set_log(sid, "game %d: %s" % (p["game"], why))
+        self.changed()
+
+    def decide(self, sid, how):
+        """the organizer on set sid's current game: how 0 / 1 = that side wins it, -1 = it is played again. Clears the flag."""
+        p = self.proc(sid)
+        if p is None:
+            raise Error("that set is not being played")
+        r = self.results.get(str(sid)) or {}
+        r.pop("flag", None)
+        if p.get("cut"):                                 # (2026-12-06) a cut game: its choice is over
+            self.end_cut(sid)
+        if how in (0, 1):
+            p.pop("review", None)
+            p.pop("dc_wait", None)
+            self.set_log(sid, "the organizer gave game %d to %s" % (p["game"], self.side_name(sid, how)))
+            return self.game_result(sid, how, note="the organizer's decision")
+        if p["phase"] == "review":
+            p["phase"] = "chars"
+        p.pop("dc_wait", None)
+        self.replay(sid, "the organizer's decision")
+        return "game"
+
+    PROBLEMS = ("lag", "wrong stage or rules", "cheating", "other")
+
+    def problem(self, sid, side, reason):
+        """a player of set sid reports a problem (PROBLEMS[reason]): flagged for the organizer; the set goes on"""
+        why = self.PROBLEMS[reason] if 0 <= reason < len(self.PROBLEMS) else self.PROBLEMS[-1]
+        r = self.set_log(sid, "%s reported a problem: %s" % (self.side_name(sid, side) if side in (0, 1) else "the lobby", why))
+        r["flag"] = True
+        self.changed()
+
+    # ---- (2026-12-06, owner, after tournament 1) a game cut before its end (a disconnection, a desync, a player who left,
+    # one result missing): the two players choose Play again or Dispute. Both Play again: it is played again. A dispute
+    # goes to the organizer and the mods (decide). Nobody decided after rules["cut_for"] s (or nobody of them is online:
+    # the lobby says so with auto_cut): the lobby decides by cut_rule. Whoever caused it is known when only one game lost
+    # the lobby, said the other went silent or stopped sending moves, or lost its controller (ssbu_lobby.py t_culprit).
+    CHOICES = (None, "play again", "dispute")
+
+    def is_staff(self, pid):
+        """the organizer or one of its mods: they decide disputes and hold sets"""
+        return pid is not None and (pid == self.organizer or pid in self.rules.get("mods", []))
+
+    def set_mod(self, pid, name, on):
+        """the organizer adds (on) or takes away a mod (an account id; name for the log)"""
+        mods = self.rules.setdefault("mods", [])
+        if pid == self.organizer:
+            raise Error("the organizer can already decide")
+        if on and pid not in mods:
+            if len(mods) >= 8:
+                raise Error("8 mods at most")
+            mods.append(pid)
+        elif not on and pid in mods:
+            mods.remove(pid)
+        names = self.rules.setdefault("mod_names", {})
+        if on:
+            names[pid] = name[:32]
+        else:
+            names.pop(pid, None)
+        self.changed()
+
+    def cut(self, sid, why, stocks=None, culprit=None, gone=False):
+        """game of set sid cut before its end. stocks: [side 0, side 1] left at the cut (None: unknown); culprit: the side
+        that caused it (None: nobody known); gone: the culprit's game left the lobby (its clock, rules dc_back). A culprit
+        who already cut a game of this set loses this one at once. Returns ("cut", None) or ("lost", game_result's answer)."""
+        p = self.proc(sid)
+        if p is None:
+            raise Error("that set is not being played")
+        old = p.get("cut")
+        if old and old.get("game") == p["game"] and p["phase"] in ("cut", "review"):
+            # (the same game reported again: the game that stayed sends its result after the lobby saw the other one leave)
+            if not old.get("stocks") and stocks:
+                old["stocks"] = list(stocks)
+            if old.get("culprit") is None and culprit in (0, 1):
+                old["culprit"] = culprit
+            self.changed()
+            return "cut", None
+        r = self.set_log(sid, "game %d cut: %s" % (p["game"], why))
+        if culprit in (0, 1):
+            dc = r.setdefault("dc", [0, 0])
+            dc[culprit] += 1
+            if dc[culprit] >= 2:
+                self.set_log(sid, "%s caused a second cut in this set: the game is %s's" % (self.side_name(sid, culprit), self.side_name(sid, 1 - culprit)))
+                return "lost", self.game_result(sid, 1 - culprit, note="a second cut caused by %s" % self.side_name(sid, culprit))
+        p["phase"], p["ready"] = "cut", [None, None]
+        p.pop("review", None)
+        p["cut"] = {"why": why[:80], "stocks": list(stocks) if stocks else None, "culprit": culprit, "at": self.now(),
+                    "choice": [None, None], "game": p["game"]}
+        if gone and culprit in (0, 1) and self.rules.get("dc_back"):
+            p["dc_wait"] = [culprit, self.now()]
+        self.changed()
+        return "cut", None
+
+    def cut_left(self, sid):
+        """seconds left before the lobby decides set sid's cut game (or None: no cut game)"""
+        p = self.procs.get(str(sid))
+        c = p and p.get("cut")
+        if not c or p["phase"] not in ("cut", "review"):
+            return None
+        return max(0, int(self.rules.get("cut_for", 300) - (self.now() - c["at"])))
+
+    def cut_choice(self, sid, side, choice):
+        """side of set sid chooses for its cut game: 1 Play again, 2 Dispute. Returns "replay", "review" or None (waits)."""
+        p = self.proc(sid)
+        if p is None or p["phase"] not in ("cut", "review") or not p.get("cut"):
+            raise Error("no game of your set waits for your choice")
+        if choice not in (1, 2):
+            raise Error("unknown choice")
+        c = p["cut"]
+        if c["choice"][side] == choice:
+            return None
+        if p["phase"] == "review" and choice == 1:
+            raise Error("it is in review: the organizer or a mod decides")
+        c["choice"][side] = choice
+        self.set_log(sid, "%s chose: %s" % (self.side_name(sid, side), self.CHOICES[choice]))
+        if choice == 2:
+            p["phase"], p["review"] = "review", {"why": "%s disputed the cut game (%s)" % (self.side_name(sid, side), c["why"])}
+            r = self.results.get(str(sid))
+            r["flag"] = True
+            self.changed()
+            return "review"
+        if c["choice"] == [1, 1]:
+            self.end_cut(sid)
+            self.replay(sid, "both players chose to play it again")
+            return "replay"
+        self.changed()
+        return None
+
+    def end_cut(self, sid):
+        p = self.procs.get(str(sid)) or {}
+        p.pop("cut", None)
+        p.pop("review", None)
+        if p.get("phase") in ("cut", "review"):
+            p["phase"] = "chars" if p.get("stage") else "strike"
+        (self.results.get(str(sid)) or {}).pop("flag", None)
+
+    def cut_rule(self, sid):
+        """(owner's rule) the lobby's decision on set sid's cut game: (winning side or None for a replay, why)"""
+        p = self.procs.get(str(sid)) or {}
+        c = p.get("cut") or {}
+        st, cul, full = c.get("stocks"), c.get("culprit"), self.rules.get("stocks", 3)
+        if not st or st[0] is None or st[1] is None:
+            return None, "the stocks at the cut are unknown"
+        if st[0] >= full and st[1] >= full:
+            return None, "no stock had been lost yet"
+        if cul in (0, 1):
+            if st[cul] <= st[1 - cul]:
+                return 1 - cul, "%s caused the cut while %s (%d - %d stocks)" % (self.side_name(sid, cul), "tied" if st[0] == st[1] else "behind", st[cul], st[1 - cul])
+            return None, "%s caused the cut while ahead (%d - %d stocks)" % (self.side_name(sid, cul), st[cul], st[1 - cul])
+        if st[0] != st[1]:
+            w = 0 if st[0] > st[1] else 1
+            return w, "nobody caused it: %s had more stocks (%d - %d)" % (self.side_name(sid, w), st[w], st[1 - w])
+        return None, "nobody caused it and the stocks were even (%d - %d)" % (st[0], st[1])
+
+    def auto_cut(self, sid, why="nobody decided in time"):
+        """the lobby decides set sid's cut game by cut_rule. Returns (what happened for the log, game_result's answer or None)."""
+        w, rule = self.cut_rule(sid)
+        p = self.procs.get(str(sid)) or {}
+        if not p.get("cut"):
+            return None, None
+        self.end_cut(sid)
+        if w is None:
+            self.replay(sid, "%s; the lobby's rule: played again (%s)" % (why, rule))
+            return "played again by the lobby's rule (%s)" % rule, None
+        p.pop("dc_wait", None)
+        self.set_log(sid, "%s; the lobby's rule: the game is %s's (%s)" % (why, self.side_name(sid, w), rule))
+        return "the game is %s's by the lobby's rule (%s)" % (self.side_name(sid, w), rule), self.game_result(sid, w, note="the lobby's rule: %s" % rule)
+
+    def flags(self):
+        """[(sid, in review 0/1, last log line)] of the sets waiting for the organizer (2026-12-06: and the cut games
+        waiting for their players' choice: the staff may decide them at once)"""
+        out = []
+        for i, v in enumerate(self.view):
+            r = self.results.get(str(i)) or {}
+            p = self.procs.get(str(i)) or {}
+            if v["state"] in ("ready", "playing") and (r.get("flag") or p.get("phase") in ("review", "cut")):
+                out.append((i, 1 if p.get("phase") == "review" else 0, (r.get("log") or [[0, ""]])[-1][1]))
+        return out
 
     def playing(self, sid):
         """the two games of set sid started the match (the lobby saw them exchange rollback messages): until its result,
@@ -598,8 +926,9 @@ class Tournament:
         p = self.proc(sid)
         return None if p is None or p["game"] == 1 else p["last_winner"]
 
-    def game_result(self, sid, winner, stage=None, chara=None):
-        """a game of set sid won by side winner (0 / 1). Returns 'game' (the set goes on) or 'set' (it is over)."""
+    def game_result(self, sid, winner, stage=None, chara=None, note=None):
+        """a game of set sid won by side winner (0 / 1). Returns 'game' (the set goes on) or 'set' (it is over). note:
+        (2026-12-05) why it was given without being played to the end (a 2nd disconnection, the organizer...)"""
         v = self.view[sid]
         if v["state"] not in ("ready", "playing"):
             raise Error("that set is not being played")
@@ -607,6 +936,8 @@ class Tournament:
         r = self.results.setdefault(key, {"players": v["p"], "games": [], "winner": None, "by": "games"})
         p = self.procs.get(key) or {}
         r["games"].append({"winner": winner, "stage": stage or p.get("stage"), "chara": chara, "at": self.now()})
+        if note:
+            r["games"][-1]["note"] = note
         self.procs.pop(key, None)
         sc = self.score(sid)
         out = "game"

@@ -44,6 +44,7 @@ extern volatile int g_rgp_seg;                            /* (R2 round 3, profil
 int g_rg_nomem;
 
 static RgSlot *g_rg; int g_rg_cap, g_rg_head, g_rg_count, g_rg_ready, g_rg_depth = 7;
+static int g_rg_nslot, g_rg_depth0 = -1;               /* (2026-12-05) slots made so far (of RG_MAXSLOT); the depth of a fight that is not a replay */
 uint32_t *g_rg_idx; static uint8_t *g_rg_touch; static uint32_t *g_rg_tl; static size_t g_rg_ntl, g_rg_tlcap;
 size_t g_rg_n1, g_rg_n2, g_rg_nx;               /* page counts: window 1, window 2, extras */
 uint8_t **g_rg_xa; static uint8_t **g_rg_xb;                   /* extras page e: its address, its flat (first save) bytes */
@@ -417,7 +418,7 @@ static void rg_free_all(void) {                         /* (hs13) a ring that co
     if (g_rg_pool) VirtualFree(g_rg_pool, 0, MEM_RELEASE);
     if (g_rg_free) VirtualFree(g_rg_free, 0, MEM_RELEASE);
     free(g_rg_xa); free(g_rg_xb);
-    for (int i = 0; g_rg && i < g_rg_cap; i++) {
+    for (int i = 0; g_rg && i < g_rg_nslot; i++) {
         RgSlot *s = &g_rg[i];
         if (s->ent) VirtualFree(s->ent, 0, MEM_RELEASE);
         if (s->fpool) VirtualFree(s->fpool, 0, MEM_RELEASE);
@@ -428,13 +429,36 @@ static void rg_free_all(void) {                         /* (hs13) a ring that co
     }
     free(g_rg);
     g_rg_idx = g_rg_tl = g_rg_free = NULL; g_rg_touch = g_rg_pool = NULL; g_rg_xa = g_rg_xb = NULL; g_rg = NULL;
-    g_rg_pcom = 0; g_rg_bump = 0; g_rg_nfree = 0;
+    g_rg_pcom = 0; g_rg_bump = 0; g_rg_nfree = 0; g_rg_nslot = 0;
+}
+static int rg_slot_make(RgSlot *s) {                    /* a slot's reservations (address space only until used) */
+    s->frame = -1;
+    s->ent = (uint32_t *)rg_vres(RG_ENT_RES); s->fpool = rg_vres(RG_FP_RES); s->cbd = rg_vres(RG_CB_RES); s->gstk = rg_vres(RG_GS_RES); s->gstk_used = s->gstk_com = 0; s->opg = rg_vres(RG_OP_RES); s->opg_used = s->opg_com = 0;
+    s->fib = malloc(1024 * sizeof *s->fib); s->cbs = malloc(512 * RG_CBS_SIZE);
+    return s->ent && s->fpool && s->cbd && s->fib && s->cbs;
+}
+/* (2026-12-05, replays) the number of states kept, between fights (the ring empty): a replay keeps the most (its rewind's
+ * points, replay.c), every other fight the usual depth (SSBU_RB_DEPTH, 7). 1 = set. Slots are made when first needed. */
+static int g_rg_want;                                   /* a depth asked for before the ring was made (0: the usual one) */
+int r1_ring_set_depth(int depth) {
+    if (!g_rg) { g_rg_want = depth > 0 ? depth : 0; return 1; }      /* (the ring is made at the first base: with this depth) */
+    if (depth <= 0) depth = g_rg_depth0;
+    if (depth > RG_MAXSLOT - 1) depth = RG_MAXSLOT - 1;
+    if (g_rg_count) return depth == g_rg_depth;
+    while (g_rg_nslot < depth + 1) { if (!rg_slot_make(&g_rg[g_rg_nslot])) { LOG("r1: RING: slot allocation FAILED (depth %d)\n", depth); return 0; } g_rg_nslot++; }
+    if (depth != g_rg_depth) LOG("r1: RING: depth %d frames (%d states) for this fight\n", depth, depth + 1);
+    g_rg_depth = depth; g_rg_cap = depth + 1; g_rg_head = 0;
+    return 1;
 }
 static int rg_init(void) {
     g_rg_n1 = g_win1 ? (size_t)(g_wn1 >> 12) : 0; g_rg_n2 = (size_t)(WN2 >> 12);
     g_rg_nx = 0; for (int i = 0; i < g_nx; i++) g_rg_nx += g_x[i].n / PG;
     size_t tot = g_rg_n1 + g_rg_n2 + g_rg_nx;
-    { const char *e = getenv("SSBU_RB_DEPTH"); if (e) g_rg_depth = atoi(e); if (g_rg_depth < 1) g_rg_depth = 1; if (g_rg_depth > RG_MAXSLOT - 1) g_rg_depth = RG_MAXSLOT - 1; }
+    {   const char *e = getenv("SSBU_RB_DEPTH"); int def = e ? atoi(e) : g_rg_depth;
+        if (def < 1) def = 1;
+        if (def > RG_MAXSLOT - 1) def = RG_MAXSLOT - 1;
+        g_rg_depth0 = def;                              /* (2026-12-05) the usual depth; a replay's first fight: its own (r1_ring_set_depth) */
+        g_rg_depth = g_rg_want > 0 ? (g_rg_want > RG_MAXSLOT - 1 ? RG_MAXSLOT - 1 : g_rg_want) : def; }
     g_rg_cap = g_rg_depth + 1;
     g_rg_idx = VirtualAlloc(NULL, tot * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     g_rg_touch = VirtualAlloc(NULL, tot, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -442,15 +466,13 @@ static int rg_init(void) {
     g_rg_pool = rg_vres((size_t)RG_POOL_MAX * PG);
     g_rg_free = VirtualAlloc(NULL, (size_t)RG_POOL_MAX * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     g_rg_xa = malloc((g_rg_nx + 1) * sizeof *g_rg_xa); g_rg_xb = malloc((g_rg_nx + 1) * sizeof *g_rg_xb);
-    g_rg = calloc((size_t)g_rg_cap, sizeof *g_rg);
+    g_rg = calloc((size_t)RG_MAXSLOT, sizeof *g_rg);
     if (rb_test_nomem() == 3 || !g_rg_idx || !g_rg_touch || !g_rg_tl || !g_rg_pool || !g_rg_free || !g_rg_xa || !g_rg_xb || !g_rg) { LOG("r1: RING: allocation FAILED%s\n", rb_test_nomem() == 3 ? " (TEST: SSBU_RB_NET_TEST_NOMEM=3)" : ""); rg_free_all(); return 0; }
     size_t e = 0;
     for (int i = 0; i < g_nx; i++) for (size_t o = 0; o < g_x[i].n; o += PG) { g_rg_xa[e] = g_x[i].a + o; g_rg_xb[e] = g_x[i].b + o; e++; }
     for (int i = 0; i < g_rg_cap; i++) {
-        RgSlot *s = &g_rg[i]; s->frame = -1;
-        s->ent = (uint32_t *)rg_vres(RG_ENT_RES); s->fpool = rg_vres(RG_FP_RES); s->cbd = rg_vres(RG_CB_RES); s->gstk = rg_vres(RG_GS_RES); s->gstk_used = s->gstk_com = 0; s->opg = rg_vres(RG_OP_RES); s->opg_used = s->opg_com = 0;
-        s->fib = malloc(1024 * sizeof *s->fib); s->cbs = malloc(512 * RG_CBS_SIZE);
-        if (!s->ent || !s->fpool || !s->cbd || !s->fib || !s->cbs) { LOG("r1: RING: slot allocation FAILED\n"); rg_free_all(); return 0; }
+        if (!rg_slot_make(&g_rg[i])) { g_rg_nslot = i + 1; LOG("r1: RING: slot allocation FAILED\n"); rg_free_all(); return 0; }
+        g_rg_nslot = i + 1;
     }
     for (int k = 0; k < 5; k++) if (!g_rgc[k]) g_rgc[k] = calloc(RG_NST, sizeof(double));
     if (!g_rgc_pg) g_rgc_pg = calloc(RG_NST, sizeof(size_t));
