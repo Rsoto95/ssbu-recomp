@@ -218,10 +218,16 @@ for s in (0, 1):
             if a != 'kept shielding' or nm(R[k][1]) not in ('GUARD', 'GUARD_ON'):
                 ans = a; break
             k += 1
+        # the attacker's frame advantage, measured: the frame his attack (and its landing) ends minus the frame the shield
+        # stun ends (negative: the defender acts first). Rough: a move cancelled early, or left late, moves it a little.
+        a = i
+        while a < T - 1 and (frames[a][at]['st'] == frames[i][at]['st'] or nm(frames[a][at]['st']).startswith('LANDING')):      # (a new attack = he could act)
+            a += 1
+        adv = e - a
         d0 = frames[e][at]['dmg']
         pun = any(frames[t][at]['dmg'] > d0 + 0.05 and frames[t][at]['st'] not in DEAD for t in range(e, min(T, e + 45)))
         shield[s].append(dict(t=i, move=mn(frames[i][at]['mot']), air=nm(frames[i][at]['st']).startswith('ATTACK_AIR') or 'air' in mn(frames[i][at]['mot']),
-                              dx=dx0, dx_end=dx1, b=dist_bucket(dx1), ans=ans, pun=pun))
+                              dx=dx0, dx_end=dx1, b=dist_bucket(dx1), ans=ans, pun=pun, adv=adv))
 
 # frame advantage on shield, from the game's log
 fa = [[], []]
