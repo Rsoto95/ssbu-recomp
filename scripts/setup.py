@@ -1050,7 +1050,7 @@ def copy_logo(cx):
     """media/opensmash.ico beside the exe: display.c loads it as the window's and taskbar's icon; and the loading
     animation's pictures (media/loading_kong.png, loading_kong_back.png, loading_arm.png: runtime/loading_anim.c paints
     them in the window until the game's first frame)."""
-    for name in ('opensmash.ico', 'loading_kong.png', 'loading_kong_back.png', 'loading_arm.png', 'sotosmash_logo.rgba'):
+    for name in ('opensmash.ico', 'loading_kong.png', 'loading_kong_back.png', 'loading_arm.png'):
         src = os.path.join(REPO, 'media', name)
         if os.path.isfile(src):
             shutil.copy2(src, os.path.join(cx.work, name))

@@ -1813,6 +1813,7 @@ class Lobby(TourneyMixin):
         self.tourneys = tournament_mod.Store(ladder.db) if ladder is not None and tournament_mod is not None else None
         # (2026-12-08, owner) the main menu's banners (tournament.py Announcements; "an" lines of TOURNEY_STATE)
         self.ads = tournament_mod.Announcements(ladder.db) if self.tourneys is not None else None
+        self.media_dir = ""           # (2026-12-08) pictures the game fetches at launch (main: --media-dir)
         self.icons_dir = ""           # (2026-11-03) the tournament pages' fighter icons (main: --icons-dir)
         self.tourney_admins = {x.lower() for x in tourney_admins} if tourney_admins else None   # (None: any account may organize)
         self.tourney_admin_ids = set()                # (2026-12-05) their account ids: resolve_tadmins
@@ -3827,6 +3828,31 @@ def game_charas(g):
 ICON_NAME_RE = re.compile(r"^[a-z0-9_]{1,24}$")
 
 
+MEDIA_NAME_RE = re.compile(r"^[a-z0-9_]{1,40}\.(rgba|png)$")
+MEDIA_MOST = 4 * 1024 * 1024
+
+
+def media_list(folder):
+    """(2026-12-08) {name: {"sha1", "size"}} of the pictures in the media folder: run.py fetches the ones it lacks or
+    that changed and puts them beside the game's exe (the owner's logo lives on the server, not in the repository)"""
+    out = {}
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    for name in names:
+        if not MEDIA_NAME_RE.match(name):
+            continue
+        try:
+            with open(os.path.join(folder, name), "rb") as f:
+                data = f.read(MEDIA_MOST + 1)
+        except OSError:
+            continue
+        if len(data) <= MEDIA_MOST:
+            out[name] = {"sha1": hashlib.sha1(data).hexdigest(), "size": len(data)}
+    return out
+
+
 def icon_list(folder):
     try:
         return sorted(f[:-4] for f in os.listdir(folder) if f.endswith(".png") and ICON_NAME_RE.match(f[:-4]))
@@ -4688,6 +4714,18 @@ def start_status_server(lobby, bind, port, started):
                             return 200, data, "image/png"
                     except OSError:
                         pass
+            if path == "/media.json" and lobby.media_dir:      # (2026-12-08) the game's pictures kept on the server (the owner's logo)
+                return 200, json.dumps(media_list(lobby.media_dir)).encode(), "application/json"
+            if path.startswith("/media/") and lobby.media_dir:
+                name = path[len("/media/"):]
+                if MEDIA_NAME_RE.match(name):
+                    try:
+                        with open(os.path.join(lobby.media_dir, name), "rb") as f:
+                            data = f.read(MEDIA_MOST + 1)
+                        if len(data) <= MEDIA_MOST:
+                            return 200, data, "application/octet-stream"
+                    except OSError:
+                        pass
             if lobby.tourneys is not None and path == "/tournaments.json":
                 return 200, json.dumps(tourney_list_json(ld.path)).encode(), "application/json"
             if lobby.tourneys is not None and path in ("/api", "/api/", "/tournaments/api"):      # (2026-12-05) the overlay data, explained
@@ -4909,6 +4947,7 @@ def main():
     ap.add_argument("--game-void", type=int, metavar="ID", help="ranks: take a counted game back (its rating changes undone), and exit")
     ap.add_argument("--ladder-admin-key", default="", help="ranks: a file with the secret of the admin panel of /ladder (empty: no panel)")
     ap.add_argument("--tournament-admins", default="", help="tournaments: the account names that may make them, comma-separated (empty: any account)")
+    ap.add_argument("--media-dir", default="", help="the game's pictures served at /media/<name> and listed in /media.json (default: media beside --ladder-db)")
     ap.add_argument("--icons-dir", default="", help="tournament pages: folder of fighter icons <name>.png (default: icons beside --ladder-db)")
     ap.add_argument("--relay-secret", default="", help="a file with the key of the relay near the players (ssbu_relay.py); empty: no relay")
     ap.add_argument("--arena-streak", type=int, default=3, help="arena: wins in a row after which the winner goes to the back of the queue too (default 3, 0: no limit)")
@@ -4972,6 +5011,7 @@ def main():
         with open(o.relay_secret, "rb") as f:
             lobby.relay_secret = f.read().strip()
         lobby.say("relay near the players: RELAY_HB accepted (key from %s)" % o.relay_secret)
+    lobby.media_dir = o.media_dir or (os.path.join(os.path.dirname(os.path.abspath(o.ladder_db)), "media") if o.ladder_db else "")
     lobby.icons_dir = o.icons_dir or (os.path.join(os.path.dirname(os.path.abspath(o.ladder_db)), "icons") if o.ladder_db else "")
     lobby.replays = None
     if o.replays_dir and replays_mod is not None:      # (2026-12-05) every online fight's replay
