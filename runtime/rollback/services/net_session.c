@@ -705,7 +705,7 @@ hs_loop:
                     InterlockedExchange(&g_rbs_loose, 1);
                     InterlockedExchange(&g_rbs_need, g_local == 0 ? watch_nq : 0);
                     ReleaseSRWLockExclusive(&g_rbs_lock);
-                    spec_grace = getenv("SSBU_RB_NET_SPEC_GRACE") ? spec_grace : 300000.0;      /* (2026-12-04, owner: "wait for the people, some PCs are much slower to come back") a hall: no short wait: player 1 waits for every one in the line while they are in it (one who leaves the line, or the hall, is not waited for), 5 min at most */
+                    spec_grace = getenv("SSBU_RB_NET_SPEC_GRACE") ? spec_grace : 30000.0;      /* (2026-12-04, owner: "wait for the people, some PCs are much slower to come back") a hall: player 1 waits for every one in the line while they are in it (one who leaves the line, or the hall, is not waited for); (2026-12-07, owner: 30 s at most) was 5 min: a watcher who had closed the game (still in the line ~50 s) and one who never said HELLO held thelordsoto13 vs Radiant until Radiant gave up at 49 s */
                     printf("[rbnet] handshake %ld: hall: %d player(s) in this station's line watch the match (match id %08x)%s\n", (long)round, watch_nq, watch_gid, g_local == 0 ? ": player 1 waits for their HELLO while they are in the line" : ""); fflush(stdout);
                 } else if (g_hs_tq) {                    /* (2026-12-05, lobby 2.7) a tournament set: the players watching it from the bracket get the game too */
                     uint32_t tg = 0; int tn = 0;
