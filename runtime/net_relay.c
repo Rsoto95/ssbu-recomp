@@ -2636,6 +2636,8 @@ static void hall_tick(uint64_t t) {                     /* (client thread, joine
 static void hall_name(char *out, const uint8_t *p) { memcpy(out, p, NAME_LEN); out[NAME_LEN] = 0; }
 uint32_t g_hall_ok_gid;                                  /* (2.2) the hall match this player may watch (in line before it started, or asked to) */
 volatile LONG g_hall_watch_now;                          /* (2.2) the player asked to watch the match already on (the next state takes it) */
+static uint32_t g_hall_late_gid;                         /* (2026-12-08) the match id watched late (already on when this player came): its MATCH wait is short */
+uint32_t net_hall_late_gid(void) { return g_hall_late_gid; }
 void net_hall_watch_now(void) { InterlockedExchange(&g_hall_watch_now, 1); say("hall: watch the match already on (asked)"); }
 static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HALL_STATE body */
     if (n < 91 || !gfx_hall()) return;
@@ -2668,7 +2670,7 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
         uint32_t ok_gid = g_hall_ok_gid;
         if (h.sp_known && h.sp_seat >= 2 && h.sp_seat != 255 && !h.sp_playing) ok_gid = h.sp_gid;      /* (2026-12-04: "both ready" too: since lobby 2.2+ the winner and the one from the line are ready at once, and the loser, put in line at that moment, missed the match) */
         if (g_hall_watch_now && h.sp_known && h.sp_seat >= 2 && h.sp_seat != 255) {      /* (the player chose to watch the match already on) */
-            if (h.sp_playing || h.sp_both) { ok_gid = h.sp_gid; say("hall %s: the match on at station %d is watched from its start (the view catches up)", h.code, h.sp_station); }
+            if (h.sp_playing || h.sp_both) { ok_gid = h.sp_gid; if (h.sp_playing) g_hall_late_gid = h.sp_gid; say("hall %s: the match on at station %d is watched from its start (the view catches up)", h.code, h.sp_station); }
             InterlockedExchange(&g_hall_watch_now, 0);
         }
         g_hall_ok_gid = ok_gid;
@@ -2700,6 +2702,20 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
         for (int i = 0; i < ns && o + 9 <= n; i++, o += 9) {
             NetHallStation *s = NULL; for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == p[o]) s = &h.stations[j];
             if (s) { s->ch[0] = g32(p + o + 1); s->ch[1] = g32(p + o + 5); }
+        }
+    }
+    if (o + 3 <= n && p[o] == 'W' && p[o + 1] == 'A') {      /* (lobby 3.0) every station's watchers: a mask over its line */
+        int ns = p[o + 2]; o += 3;
+        for (int j = 0; j < h.nstations; j++) h.stations[j].wa_known = 1;
+        for (int i = 0; i < ns && o + 2 <= n; i++, o += 2) {
+            for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == p[o]) h.stations[j].wmask = p[o + 1];
+        }
+    }
+    if (o + 3 <= n && p[o] == 'W' && p[o + 1] == 'N') {      /* (lobby 3.1) every station's whole count of watchers (QU lists only the first 6) */
+        int ns = p[o + 2]; o += 3;
+        for (int j = 0; j < h.nstations; j++) h.stations[j].wn_known = 1;
+        for (int i = 0; i < ns && o + 2 <= n; i++, o += 2) {
+            for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == p[o]) h.stations[j].nwatch = p[o + 1];
         }
     }
     if (!g_hall_in && h.status == NET_HALL_IN) return;  /* (a state of the hall this game just left) */
@@ -2973,6 +2989,7 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
     a->dcw_who = -1; a->dcw_secs = 0; a->review[0] = 0; a->nlog = 0; a->nflags = 0; a->ns_secs = -1; a->ns_me = 0;
     a->w_tid = 0; a->w_set = -1; a->w_go = a->w_game = a->w_on = 0; a->w_seat = 255; a->w_gid = 0; a->w_names[0] = 0; a->sp_gid = 0; a->sp_n = 0;
     a->cut_secs = -1; a->cut_culprit = 0; a->cut_mine = a->cut_theirs = -1; a->cut_cmine = a->cut_ctheirs = 0; a->cut_why[0] = 0; a->spw_n = a->spw_secs = 0;
+    a->nads = 0;
     int focus = 0; char *ctx = NULL;
     for (char *line = strtok_s(text, "\n", &ctx); line; line = strtok_s(NULL, "\n", &ctx)) {
         char *rest = strchr(line, ' '); if (rest) *rest++ = 0; else rest = line + strlen(line);
@@ -3011,6 +3028,22 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
             if (sscanf(rest, "%d %d %d %d %d %d", &a->cut_secs, &a->cut_culprit, &a->cut_mine, &a->cut_theirs, &a->cut_cmine, &a->cut_ctheirs) == 6) t_rest(rest, 6, a->cut_why, sizeof a->cut_why);
             else a->cut_secs = -1;
         }
+        else if (!strcmp(line, "an") && a->nads < NET_ADS) {      /* (2026-12-08) a main-menu banner: id tid when style signed art titlelinechips.. */
+            NetAd *d = &a->ads[a->nads]; memset(d, 0, sizeof *d);
+            if (sscanf(rest, "%d %d %lld %11s %d %43s", &d->id, &d->tid, &d->when, d->style, &d->signed_up, d->art) == 6) {
+                static char txt[700]; t_rest(rest, 6, txt, sizeof txt);
+                if (!strcmp(d->art, "-")) d->art[0] = 0;
+                char *p = txt;
+                for (int k = 0; p; k++) {
+                    char *e = strchr(p, ''); if (e) *e++ = 0;
+                    if (k == 0) snprintf(d->title, sizeof d->title, "%s", p);
+                    else if (k == 1) snprintf(d->sub, sizeof d->sub, "%s", p);
+                    else if (d->nchips < 3 && p[0]) snprintf(d->chips[d->nchips++], sizeof d->chips[0], "%s", p);
+                    p = e;
+                }
+                if (d->title[0]) a->nads++;
+            }
+        }
         else if (!strcmp(line, "spw")) { if (sscanf(rest, "%d %d", &a->spw_n, &a->spw_secs) != 2) a->spw_n = 0; }   /* (2.9) */
         else if (!strcmp(line, "log") && a->nlog < 3) snprintf(a->log[a->nlog++], sizeof a->log[0], "%s", rest);
         else if (!strcmp(line, "rv") && a->nflags < NET_T_FLAGS) {     /* (2.6) the organizer: tournament, set, in review, text */
@@ -3030,7 +3063,7 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
             if (strcmp(hex, "-")) { a->their_chara = strtoull(hex, NULL, 16); t_rest(rest, 3, a->their_chara_name, sizeof a->their_chara_name); }
         } else if (!strcmp(line, "go")) sscanf(rest, "%d", &a->go);
     }
-    if (focus != a->focus) { a->focus = focus; a->version = 0; a->nent = a->nsets = a->nplaces = 0; a->tstate[0] = 0; }
+    if (focus != a->focus) { a->focus = focus; a->version = 0; a->nent = a->nsets = a->nplaces = a->nprizes = 0; a->tstate[0] = 0; }
     if (a->own_id != focus) a->me = a->set = -1;          /* ("me" is about the player's own tournament: not another one the list looks at) */
     if (ack == g_t_seq) a->pending = 0;
     NetTourney now = *a;
@@ -3082,6 +3115,7 @@ static void tourney_doc_parse(int tid, uint32_t ver, char *text) {   /* (client 
         case 'T': { int id; if (sscanf(rest, "%d %11s %9s %d %d %d %d %d", &id, d.tstate, d.seed_mode, &d.bo, &d.bo_top8, &d.bo_finals, &d.bans, &d.stocks) == 8) t_rest(rest, 8, d.organizer, sizeof d.organizer); break; }
         case 'N': snprintf(d.name, sizeof d.name, "%s", rest); break;
         case 'W': d.start_at = strtoll(rest, NULL, 10); break;      /* (2026-12-05) its start time */
+        case 'Z': d.nprizes = sscanf(rest, "%d %d %d", &d.prizes[0], &d.prizes[1], &d.prizes[2]); if (d.nprizes < 0) d.nprizes = 0; break;      /* (2026-12-08) its prizes */
         case 'P': if (rest[0] == 's') d.nstarters = t_words(cp + 2, d.starters, NET_T_STAGES); else d.ncps = t_words(cp + 2, d.cps, NET_T_STAGES); break;
         case 'E': if (d.nent < NET_T_MAX) { NetTourneyEntrant *e = &d.ent[d.nent]; int idx; char r[16];
                       if (sscanf(rest, "%d %d %15s", &idx, &e->dq, r) == 3) { e->rating = strcmp(r, "-") ? atoi(r) : -1; t_rest(rest, 3, e->name, sizeof e->name); d.nent++; } } break;
@@ -3106,6 +3140,7 @@ static void tourney_doc_parse(int tid, uint32_t ver, char *text) {   /* (client 
         g_t.version = (int)ver;
         memcpy(g_t.tstate, d.tstate, sizeof d.tstate); memcpy(g_t.seed_mode, d.seed_mode, sizeof d.seed_mode);
         memcpy(g_t.organizer, d.organizer, sizeof d.organizer); memcpy(g_t.name, d.name, sizeof d.name); g_t.start_at = d.start_at;
+        g_t.nprizes = d.nprizes; memcpy(g_t.prizes, d.prizes, sizeof d.prizes);
         g_t.bo = d.bo; g_t.bo_top8 = d.bo_top8; g_t.bo_finals = d.bo_finals; g_t.bans = d.bans; g_t.stocks = d.stocks;
         g_t.nstarters = d.nstarters; g_t.ncps = d.ncps; memcpy(g_t.starters, d.starters, sizeof d.starters); memcpy(g_t.cps, d.cps, sizeof d.cps);
         g_t.nent = d.nent; memcpy(g_t.ent, d.ent, sizeof d.ent);

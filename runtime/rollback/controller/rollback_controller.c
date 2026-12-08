@@ -558,16 +558,22 @@ static void rbg_step_body(Ctx *c) {
                 return;
             }
         }
-        {   static int ffk = -1; if (ffk < 0) { const char *e = getenv("SSBU_RB_SPEC_FF"), *lw = getenv("SSBU_HALL_LATE_WATCH"); ffk = e && *e ? atoi(e) : lw && lw[0] == '1' ? 4 : 0; }      /* (OFF for now: it desynced, owner 2026-12-04) */
-            int rbn_spectating(void), rpl_play_active(void); long long lead = rbn_confirmed() - i;
-            if (ffk > 0 && rbn_spectating() && lead > 30 && !rpl_play_active()) {
+        /* (2026-12-08, owner: "join a match already on, at x4 as in the replays, until ~5 s before the fighters") on by default:
+         * x4 (3 hidden passes per shown one) while more than 5 s (300 frames) behind the newest pads seen; the hidden passes run
+         * WHOLE (g_rgs_noskip, as a replay's x2..x4, which plays with 0 mismatches: the 2026-12-04 catch-up skipped parts of
+         * them). The last 5 s close at a gentle pace (spec_pace). A view that still differs leaves at once (spec_compare): the
+         * fighters never wait for it. SSBU_RB_SPEC_FF=0: off; =<k>: k hidden passes per shown one. */
+        {   static int ffk = -1; if (ffk < 0) { const char *e = getenv("SSBU_RB_SPEC_FF"); ffk = e && *e ? atoi(e) : 3; }
+            int rbn_spectating(void), rpl_play_active(void); long long rbn_spec_behind(long long f); void rbn_spec_catchup_note(int on);
+            long long lead = rbn_confirmed() - i, behind = rbn_spec_behind(i);
+            if (ffk > 0 && rbn_spectating() && behind > 300 && lead > 30 && !rpl_play_active()) {
                 int k = (int)(lead - 12); if (k > ffk) k = ffk;
                 if (k > 0) {
-                    if (!g_rbg_ff_told++) LOG("r1: RB NET: spectator: %lld frames behind the fighters at frame %lld: catching up (%d hidden frames per frame shown)\n", lead, i, k);
-                    g_rgs_left = k; g_rgs_next = i + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1;
+                    if (!g_rbg_ff_told++) { LOG("r1: RB NET: spectator: %lld frames behind the fighters at frame %lld: catching up (%d hidden frames per frame shown, run whole)\n", behind, i, k); rbn_spec_catchup_note(1); }
+                    g_rgs_left = k; g_rgs_next = i + 1; g_ra_phase = 2; g_rbg_cur_k = k; g_rbg_ff = 1; g_rgs_noskip = 1;
                     return;
                 }
-            } else if (g_rbg_ff_told && lead <= 30 && rbn_spectating() && !g_rbg_ff_done) { g_rbg_ff_done = 1; LOG("r1: RB NET: spectator: caught up with the fighters at frame %lld (%lld frames run hidden)\n", i, g_rbg_ff_frames); }
+            } else if (g_rbg_ff_told && behind <= 300 && rbn_spectating() && !g_rbg_ff_done) { g_rbg_ff_done = 1; rbn_spec_catchup_note(0); LOG("r1: RB NET: spectator: 5 s behind the fighters at frame %lld (%lld frames run hidden): normal speed now\n", i, g_rbg_ff_frames); }
         }
     } else {                                            /* a real pass ended */
         g_rgs_next = i + 1; g_rbg_real++; g_sw_sp = now_ms(); g_rbg_rpl_real = g_rbg_rpl;
@@ -1119,6 +1125,7 @@ void rbg_fight_off(void) {
     g_rbg_rb = 0; memset(g_rbg_k, 0, sizeof g_rbg_k); g_rbg_rerun = g_rbg_miss = g_rbg_stalls = g_rbg_capfail = g_rbg_capskip = g_rbg_lastlocal = g_rbg_real = g_rbg_gone = g_rbg_realskip = 0;
     g_rbg_stall_ms = g_rbg_load_ms = g_rbg_tick0 = g_rbg_next = g_rbg_last_go = 0;
     g_rbg_disp_debt = 0; g_rbg_disp_n = g_rbg_disp_held = g_rbg_disp_free = g_rbg_disp_lock = 0; g_rbg_slip_waits = 0; InterlockedExchange(&g_rbg_owe, 0);
+    if (g_rbg_ff_told && !g_rbg_ff_done) { void rbn_spec_catchup_note(int on); rbn_spec_catchup_note(0); }      /* (2026-12-08) the view ended while catching up: its notice goes */
     g_rbg_ff = g_rbg_ff_told = g_rbg_ff_done = 0; g_rbg_ff_frames = 0; g_rbg_rpl = g_rbg_rpl_step = g_rbg_rpl_real = 0;
     g_rbg_last_k = 0; g_rbg_max_k = 0; g_rbg_short_waits = 0; g_rg_short = 0; g_rg_need = -1; g_rbg_nw = g_rbg_ng = g_rbg_tick_k = 0; g_rbg_rb_unheld = 0; g_rbg_recap_first = 0;
     g_rbg_t_pre = g_rbg_t_load = g_rbg_t_rerun = g_rbg_t_recap = g_rbg_t_pass0 = 0; g_rbg_n_rerun = g_rbg_n_recap = 0;

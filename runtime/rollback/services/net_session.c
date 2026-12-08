@@ -705,7 +705,7 @@ hs_loop:
                     InterlockedExchange(&g_rbs_loose, 1);
                     InterlockedExchange(&g_rbs_need, g_local == 0 ? watch_nq : 0);
                     ReleaseSRWLockExclusive(&g_rbs_lock);
-                    spec_grace = getenv("SSBU_RB_NET_SPEC_GRACE") ? spec_grace : 300000.0;      /* (2026-12-04, owner: "wait for the people, some PCs are much slower to come back") a hall: no short wait: player 1 waits for every one in the line while they are in it (one who leaves the line, or the hall, is not waited for), 5 min at most */
+                    spec_grace = getenv("SSBU_RB_NET_SPEC_GRACE") ? spec_grace : 30000.0;      /* (2026-12-04, owner: "wait for the people, some PCs are much slower to come back") a hall: player 1 waits for every one in the line while they are in it (one who leaves the line, or the hall, is not waited for); (2026-12-07, owner: 30 s at most) was 5 min: a watcher who had closed the game (still in the line ~50 s) and one who never said HELLO held thelordsoto13 vs Radiant until Radiant gave up at 49 s */
                     printf("[rbnet] handshake %ld: hall: %d player(s) in this station's line watch the match (match id %08x)%s\n", (long)round, watch_nq, watch_gid, g_local == 0 ? ": player 1 waits for their HELLO while they are in the line" : ""); fflush(stdout);
                 } else if (g_hs_tq) {                    /* (2026-12-05, lobby 2.7) a tournament set: the players watching it from the bracket get the game too */
                     uint32_t tg = 0; int tn = 0;
@@ -1248,10 +1248,19 @@ void rbn_start(long long f0) {
     ahead_for_match();
     rb_ts_reset(16683);
     if (!g_loop && rbn_handshake_wanted() && !g_spec) { hs_block_capture(); hs_block_send(); }     /* the match block check (not a spectator's: it writes to no fighter) */
-    {   const char *lw = getenv("SSBU_HALL_LATE_WATCH");      /* (2026-12-04, a hall with SSBU_HALL_LATE_WATCH=1: MATCH goes on for late spectators; off for now) */
-        if (!g_rbs_loose || !(lw && lw[0] == '1')) InterlockedExchange(&g_rbs_match_tx, 0); }
+    {   const char *lw = getenv("SSBU_HALL_LATE_WATCH");      /* (2026-12-04) a hall: MATCH goes on (every second, while its line has someone) for late spectators; (2026-12-08, owner) on by default, SSBU_HALL_LATE_WATCH=0: off */
+        if (!g_rbs_loose || (lw && lw[0] == '0')) InterlockedExchange(&g_rbs_match_tx, 0); }
     if (g_rbs_fighter) rbs_hist_reset();                 /* (2026-11-02) a fighter with spectators: its pad history from frame 1 */
     if (g_spec) spec_start();
+    {   /* (2026-12-08, owner) the Ranked Room easter egg: 1 match in 50 (by its id: the same for both fighters and its spectators)
+         * plays ranked_egg.mp3 instead of the stage music (nnaudio.c); not in a tournament set nor a replay. SSBU_EGG=1/0 forces it. */
+        void nnaudio_egg(int on, uint32_t match_id); int net_hall_member(void), rpl_play_active(void);
+        const char *eg = getenv("SSBU_EGG");
+        int ranked = g_spec ? (g_spec_hall && !g_spec_tq) : (net_hall_member() && !g_hs_tq);
+        uint32_t h = g_match_id * 2654435761u; h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12;
+        int egg = eg && eg[0] ? eg[0] != '0' : (ranked && rpl_play_active() != 2 && h % 50 == 7);
+        if (egg) nnaudio_egg(1, g_match_id);
+    }
     printf("[rbnet] match %d (id %08x) start at frame %lld: local player %d, input delay %d frames (round trip %.1f ms, best %.1f ms)\n", g_match_n, g_match_id, f0, g_local + 1, g_delay,
            g_rtt_us > 0 ? g_rtt_us / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0);
     fflush(stdout);
@@ -1689,6 +1698,7 @@ double rbn_offset_ms(void) { return rb_ts_offset() / 1000.0; }
  * belongs to one match starts over (input queues and frames at the next rbn_start, checksums, counters, the block check,
  * received messages not drained yet); the round trip, the pings and the transport stay. */
 void rbn_match_reset(void) {
+    { void nnaudio_egg(int on, uint32_t match_id); nnaudio_egg(0, 0); }      /* (2026-12-08) the easter egg's song ends with its match */
     g_started = 0; g_peer_started = 0; g_f0 = 0; InterlockedExchange(&g_peer_mode, -1); g_peer_ack = 0; g_sent_newest = 0;
     g_stat_pred = g_stat_padget = g_stat_mis = 0; g_ts_n = 0; g_ts_extra = 0; g_ts_left = 0; lt_reset();
     g_ask_until = 0; g_ask_win0_f = g_ask_win0_mis = 0; g_ask_last_f = g_raise_last_f = -100000; g_asks = g_raises = 0; g_peer_ask_prev = 1;
@@ -1758,7 +1768,8 @@ static void rbs_native(const char *why, int spectator_seat) {
  * or the time limit, or Esc / B). MATCH: this game plays the agreed match as a local match fed by both fighters (1, *out =
  * the match, as a fighter's handshake gives it); otherwise nothing is changed and the game's own netcode shows the match (0). */
 static int rbs_spectate(long round, uint32_t gid, int players, int seat, const int sor[2], const RbhMatch *mine, RbhMatch *out) {
-    double limit = getenv("SSBU_RB_NET_SPEC_WAIT") ? atof(getenv("SSBU_RB_NET_SPEC_WAIT")) * 1000.0 : (g_spec_tq ? 120000.0 : g_spec_hall ? 320000.0 : 20000.0);      /* (lobby 2.7, a tournament set's watcher: 2 min, the fighters' own start included) */      /* (2026-12-04, a hall: the fighters wait for everyone in the line, slow PCs too: so does this one) */
+    uint32_t net_hall_late_gid(void); int late = g_spec_hall && !g_spec_tq && gid && gid == net_hall_late_gid();      /* (2026-12-08) a match already on: its MATCH comes within ~1 s (the fighters, or the lobby's copy) */
+    double limit = getenv("SSBU_RB_NET_SPEC_WAIT") ? atof(getenv("SSBU_RB_NET_SPEC_WAIT")) * 1000.0 : (g_spec_tq ? 120000.0 : late ? 15000.0 : g_spec_hall ? 320000.0 : 20000.0);      /* (lobby 2.7, a tournament set's watcher: 2 min, the fighters' own start included) */      /* (2026-12-04, a hall: the fighters wait for everyone in the line, slow PCs too: so does this one) */
     RbsHello h; memset(&h, 0, sizeof h);
     AcquireSRWLockExclusive(&g_rbs_lock);
     g_rbs_gid = gid; g_rbs_sor[0] = sor[0]; g_rbs_sor[1] = sor[1]; g_rbs_native_why[0] = 0;
@@ -1778,6 +1789,7 @@ static int rbs_spectate(long round, uint32_t gid, int players, int seat, const i
         if (now - last_tx >= 100) { last_tx = now; rbs_send(&h, sizeof h); hellos++; }
         if (now - last_note >= 250) { last_note = now; char t[400];
             if (g_spec_tq) snprintf(t, sizeof t, "Tournament: you are watching this set.\nWaiting for its players to start their game (%.0f s).\nHold B to stop watching.", (now - t0) / 1000.0);
+            else if (late) snprintf(t, sizeof t, "Joining the match in progress (%.0f s)...\nIt plays fast until it reaches the fighters.\nPress Esc or hold B to stop.", (now - t0) / 1000.0);
             else if (g_spec_hall) snprintf(t, sizeof t, "You are in line: you watch this match.\nWaiting for the fighters to start it (%.0f s).\nPress Esc or hold B to stop waiting.", (now - t0) / 1000.0);
             else snprintf(t, sizeof t, "Battle Arena: you are watching this match.\nWaiting for the fighters to start it (%.0f s; after %.0f s the game shows it its own way).\nPress Esc or hold B to stop waiting.", (now - t0) / 1000.0, limit / 1000.0);
             menu_notice(t); }
@@ -2087,10 +2099,17 @@ static double spec_pace(long long f) {
     int hi = 3 * b < RB_RING - 40 ? 3 * b : RB_RING - 40;      /* (the lead never passes the ring: past it, pads are left out) */
     if (lead > hi) {                                    /* catching up: by how far behind the newest pads seen this view is */
         long long behind = (g_spec_newest[0] < g_spec_newest[1] ? g_spec_newest[0] : g_spec_newest[1]) - f - b;
-        g_spec_fast++; return behind > 120 ? -12.0 : behind > 30 ? -8.0 : -4.0;      /* (2026-12-04: -12 for a late hall spectator, far behind) */
+        g_spec_fast++; return behind > 300 ? -12.0 : -4.0;      /* (2026-12-04: -12 for a late hall spectator, far behind; 2026-12-08, owner: the last 5 s gently, x1.3) */
     }
     if (lead < b) { g_spec_slow++; return b > RBS_B && lead < b / 2 ? 10.0 : 3.0; }
     return 0;
+}
+long long rbn_spec_behind(long long f) {               /* (2026-12-08) how far this view is behind the newest pads seen of both fighters */
+    if (!g_spec) return 0;
+    return (g_spec_newest[0] < g_spec_newest[1] ? g_spec_newest[0] : g_spec_newest[1]) - f;
+}
+void rbn_spec_catchup_note(int on) {                    /* (2026-12-08) the notice while a view joins a match already on */
+    menu_notice(on ? "Joining the match in progress: fast-forward (x4)...\nIt slows down 5 s before the fighters." : NULL);
 }
 static void spec_give_up(const char *why) {
     AcquireSRWLockExclusive(&g_hs_lock); snprintf(g_hs_why, sizeof g_hs_why, "%s", why); InterlockedExchange(&g_hs_cancelled, 1); ReleaseSRWLockExclusive(&g_hs_lock);
@@ -2159,6 +2178,7 @@ void rbs_rx(uint32_t src, const uint8_t *p, int n) {
         char why[200]; why[0] = 0;
         AcquireSRWLockExclusive(&g_rbs_lock);
         LONG bit = m.seat < 8 ? 1L << m.seat : 0;
+        if (!bit && g_rbs_loose) { ReleaseSRWLockExclusive(&g_rbs_lock); break; }      /* (lobby 3.1 / tournaments) a watcher past seat 7: fed, never waited for (no log line per HELLO) */
         if (m.flags & 1) snprintf(why, sizeof why, "the spectator at seat %d watches this match with the game's own netcode", m.seat);
         else if (m.h.proto != RBH_PROTO) snprintf(why, sizeof why, "the spectator at seat %d has another version of the rollback (protocol %d here, %d there)", m.seat, RBH_PROTO, m.h.proto);
         else if (m.h.game_build != g_rbs_expect.h.game_build) snprintf(why, sizeof why, "the spectator at seat %d has another game version (build %d here, %d there)", m.seat, g_rbs_expect.h.game_build, m.h.game_build);

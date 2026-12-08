@@ -19,6 +19,13 @@
 	@home path /
 	redir @home /ladder
 	@authz path /api/stream_auth
+	# (2026-12-08, owner: low profile) no search engine lists the pages, the pictures or the streams: robots.txt + the
+	# X-Robots-Tag header below on every answer
+	handle /robots.txt {
+		respond "User-agent: *
+Disallow: /
+" 200
+	}
 	respond @authz 404
 	handle_path /hls/* {
 		reverse_proxy 127.0.0.1:8888
@@ -43,6 +50,7 @@
 		Strict-Transport-Security "max-age=0"
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
+		X-Robots-Tag "noindex, nofollow, noimageindex, noarchive"
 		-Server
 	}
 }

@@ -93,6 +93,7 @@ uint64_t net_hall_stage_music(uint64_t stage_id) { (void)stage_id; return 0; }
 int net_hall_member(void) { return 0; }
 int net_hall_watch(uint32_t *gid, int *seat, int *nq, int *go) { (void)gid; (void)seat; (void)nq; (void)go; return 0; }
 void net_hall_watch_now(void) { }
+uint32_t net_hall_late_gid(void) { return 0; }
 void net_hall_get_ready(void) { }
 int net_hall_ready(void) { return 1; }
 void net_hall_ready_set(int on) { (void)on; }

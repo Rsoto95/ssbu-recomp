@@ -34,6 +34,23 @@ static const char *stage_file(const char *id) {
 }
 static int art_load(Art *a) {
     char p[160];
+    if (a->kind == ART_OURS) {                          /* (2026-12-08) <exe folder>/<id>.rgba */
+        char path[MAX_PATH + 64]; DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
+        while (n && path[n - 1] != '\\' && path[n - 1] != '/') n--;
+        if (!n) return 0;
+        snprintf(path + n, sizeof path - n, "%s.rgba", a->id);
+        FILE *f = fopen(path, "rb");
+        if (!f) return 0;
+        unsigned char hd[12]; uint32_t w = 0, h = 0; unsigned char *px = NULL;
+        if (fread(hd, 1, 12, f) == 12 && !memcmp(hd, "RGBA", 4)) {
+            memcpy(&w, hd + 4, 4); memcpy(&h, hd + 8, 4);
+            if (w && h && w <= 4096 && h <= 4096 && (px = (unsigned char *)malloc((size_t)w * h * 4)) && fread(px, 1, (size_t)w * h * 4, f) != (size_t)w * h * 4) { free(px); px = NULL; }
+        }
+        fclose(f);
+        if (!px) return 0;
+        a->rgba = px; a->w = (int)w; a->h = (int)h;
+        return 1;
+    }
     static const char *const dirs[2] = {"replace", "replace_patch"};
     uint8_t *d = NULL; size_t n = 0;
     for (int k = 0; k < 2 && !d; k++) {

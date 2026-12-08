@@ -166,6 +166,12 @@ typedef struct { int id, round, p[2], winner, score[2], bo; char br; char state[
                  int live, live_game, flag; char live_phase[8], live_stage[24]; } NetTourneySet;   /* live: being played now (its game, phase, stage); flag: waits for the organizer */
 typedef struct { int set, game, winner; char stage[24]; uint64_t chara[2]; } NetTourneyGame;   /* a game played: winner side, its stage, the fighters (0 unknown) */
 typedef struct { int tid, set, review; char text[160]; } NetTourneyFlag;       /* a set waiting for this organizer (review 1: its game is held) */
+/* (2026-12-08, owner: "a big banner in the game to sign up for Thursday's tournament"; "reusable for other announcements") a
+ * main-menu banner ("an" lines; tools/net/tournament.py ads_for): the organizers write them on the web page, a tournament with a
+ * start time makes its own. tid: the tournament it invites to (0 none; signed_up: this player is in it); when: a time shown in
+ * this PC's own time with a countdown (0 none); style gold / red / blue / green / purple; art "stage:<id>" / "fighter:<id>" ("") */
+#define NET_ADS 3
+typedef struct { int id, tid, signed_up; long long when; char style[12], art[44], title[100], sub[192]; int nchips; char chips[3][64]; } NetAd;
 typedef struct {
     int known, off, account, can_create, pending;  /* off: the lobby has none; pending: a request not acknowledged yet */
     char err[160];                                 /* the lobby's answer to the last request ("" = done) */
@@ -208,6 +214,10 @@ typedef struct {
      * 2 Dispute), why; the watchers of this player's set the game still waits for ("spw"; spw_n 0: none), seconds left */
     int cut_secs, cut_culprit, cut_mine, cut_theirs, cut_cmine, cut_ctheirs; char cut_why[80];
     int spw_n, spw_secs;
+    /* (2026-12-08) the main menu's banners (every game of the build, account or not), and the prizes of the tournament looked
+     * at (rating points of the 1st, 2nd, 3rd places; nprizes 0: none) */
+    int nads; NetAd ads[NET_ADS];
+    int nprizes, prizes[3];
 } NetTourney;
 void net_tourney_get(NetTourney *out);           /* never blocks; while the Tournament screen asks, the lobby is asked every second. (big: keep it static) */
 void net_tourney_peek(NetTourney *out);          /* the same, without asking the lobby more often */
@@ -255,7 +265,12 @@ enum { NET_HALL_LEAVE = 0, NET_HALL_ENTER = 1, NET_HALL_LOOK = 2 /* (2.1) the op
 typedef struct { uint32_t ip; char name[33]; int state, station; int rank, rating; } NetHallMember;      /* (lobby 2.5) rank: NET_RANK_* (0 none), rating (0 none) */
 #define NET_HALL_MEMBERS 100                    /* (2026-12-05, lobby 2.5) the whole room (HALL_ROSTER) */
 typedef struct { int number, playing; uint32_t p1, p2; int w1, w2; int nq; uint32_t q[6];
-                 int fl[2]; uint8_t qf[6]; int fl_known, left; uint32_t ch[2]; } NetHallStation;      /* (2.2) nq, q: its line; (2.3) fl: its players' flags (1 ready, 2 its game at the match start), qf: its line's (2 here to watch); (2.8) ch: its players' fighters (CRC-32 of "ui_chara_<name>", 0 unknown) */
+                 int fl[2]; uint8_t qf[6]; int fl_known, left; uint32_t ch[2]; int wmask, wa_known, nwatch, wn_known; } NetHallStation;      /* (lobby 3.1) nwatch: all its watchers (q holds the first 6 of the line only) */      /* (lobby 3.0) wmask: bit k = q[k] only watches; wa_known: the lobby sends it */
+#define NET_HALL_LINE_MOST 2                    /* (2026-12-08, owner, lobby 3.0) players in a line to play / watchers of a station */
+#define NET_HALL_WATCH_MOST 4
+#define NET_HALL_WATCH_MANY 100                 /* (lobby 3.1, owner: "4 to play, but more spectators") with NET_HALL_MANY_WATCHERS: past the first 4 */
+#define NET_HALL_MANY_WATCHERS 0x200
+#define NET_HALL_AS_WATCHER 0x100               /* (lobby 3.0) NET_HALL_QUEUE's argument: station | this = only watch */      /* (2.2) nq, q: its line; (2.3) fl: its players' flags (1 ready, 2 its game at the match start), qf: its line's (2 here to watch); (2.8) ch: its players' fighters (CRC-32 of "ui_chara_<name>", 0 unknown) */
 typedef struct {
     int known;                              /* the lobby answered lately (0: not yet, or an older lobby without halls) */
     int asked;                              /* this game asks to be in a hall */
