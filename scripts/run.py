@@ -979,7 +979,7 @@ def main():
         # (2026-12-08, owner: "quitalo de github ponlo en el servidor") the owner's logo (sotosmash_logo.rgba, drawn by
         # hall_art.c) is fetched from the server beside the exe, in the background: the game draws it once it is there
         import threading
-        threading.Thread(target=fetch_media, args=(rurl, work), daemon=True).start()
+        threading.Thread(target=fetch_server_media, args=(rurl, work), daemon=True).start()
     # the runtime creates ..\cache\vk below it but not the folder itself (found 2026-10-13: with SSBU_VK_PREP=0 on a clean build nothing was saved)
     cmd = [exe, os.path.join(a.build, 'binaries', state.get('game_version', '13.0.4'), 'main.elf'), str(a.seconds)]
     t0 = time.time()
@@ -1023,7 +1023,7 @@ def replay_url(gini, env):
     return 'https://160-34-219-118.sslip.io:8443' if host in ('160.34.219.118', '160-34-219-118.sslip.io') else ''
 
 
-def fetch_media(url, work):
+def fetch_server_media(url, work):
     """(2026-12-08) the pictures the server lists in /media.json that are missing beside the exe or changed (sha1)"""
     import hashlib
     import re
