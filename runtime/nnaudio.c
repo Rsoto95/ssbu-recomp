@@ -200,14 +200,25 @@ static int collect_finished(int everything) {
     return n;
 }
 
+static volatile LONG g_device_changes;
+static volatile LONGLONG g_device_change_at;
+static void reopen_after_device_change(void);
+
 static DWORD WINAPI audio_thread(LPVOID arg) {
     (void)arg;
+    LONG device_seen = 0;
     LONGLONG next_report = now_ticks() + g_freq.QuadPart;
     unsigned seconds = 0;
     int every_second = getenv("SSBU_AUDIO_LOG") != NULL;
     unsigned acc_appended = 0, acc_released = 0, acc_peak = 0, acc_polls = 0, acc_empty = 0;
     for (;;) {
         WaitForSingleObject(g_wake, 2);
+        /* (2026-12-08, GLOW_ON: "the sound goes away") the Windows default output changed mid-session (Bluetooth headphones
+         * switching to their headset profile when a call app opens the mic, headphones plugged or unplugged): the waveOut
+         * stream opened at the start stays on the old output and nothing is heard. Reopened on the new default once the
+         * changes settle (0.5 s after the last one). */
+        LONG dc = g_device_changes;
+        if (dc != device_seen && now_ticks() - g_device_change_at > g_freq.QuadPart / 2) { device_seen = dc; reopen_after_device_change(); }
         EnterCriticalSection(&g_lock);
         int n = g_open ? collect_finished(0) : 0;
         uint64_t ev = g_event;
@@ -496,6 +507,44 @@ static void audio_CloseAudioOut(Ctx *c) {             /* (AudioOut *) */
     printf("nn::audio: CloseAudioOut (%llu buffers appended, %llu released)\n", g_total_appended, g_total_released);
 }
 
+/* (2026-12-08) audio thread: the output device changed: what was queued is released to the game (a moment of sound is
+ * lost), the waveOut stream is closed and opened again on WAVE_MAPPER (the new default), same format, volume and state. */
+static void reopen_after_device_change(void) {
+    EnterCriticalSection(&g_lock);
+    HWAVEOUT w = g_wave;
+    if (!g_open || !w) { LeaveCriticalSection(&g_lock); return; }
+    waveOutReset(w);                                  /* every queued header done (no callback: CALLBACK_EVENT) */
+    collect_finished(1);
+    g_frames_submitted = 0;
+    waveOutClose(w);
+    WAVEFORMATEX f;
+    memset(&f, 0, sizeof f);
+    f.wFormatTag = WAVE_FORMAT_PCM;
+    f.nChannels = 2;
+    f.nSamplesPerSec = (DWORD)g_rate;
+    f.wBitsPerSample = 16;
+    f.nBlockAlign = 4;
+    f.nAvgBytesPerSec = (DWORD)g_rate * 4;
+    HWAVEOUT nw = NULL;
+    MMRESULT r = waveOutOpen(&nw, WAVE_MAPPER, &f, (DWORD_PTR)g_wake, 0, CALLBACK_EVENT);
+    if (r == MMSYSERR_NOERROR) {
+        if (!g_started) waveOutPause(nw);
+        int percent = g_host_percent < 0 ? 100 : g_host_percent;
+        DWORD level = (DWORD)(0xffff * percent / 100);
+        waveOutSetVolume(nw, level | level << 16);
+        g_wave = nw;
+    } else {
+        g_wave = NULL;                                /* no output now: buffers go by the clock, as with no device */
+        g_clock_due = now_ticks();
+    }
+    uint64_t ev = g_event;
+    LeaveCriticalSection(&g_lock);
+    if (ev) os_signal_event(ev);
+    if (r == MMSYSERR_NOERROR) printf("nn::audio: output reopened on the new Windows default device (volume %d%%)\n", g_host_percent);
+    else printf("nn::audio: the output could not be reopened after the device change (%u): no sound\n", (unsigned)r);
+    fflush(stdout);
+}
+
 /* ---------------------------------------------------------------- audio device */
 /* [sdk] 0x990f0 AcquireAudioDeviceNotificationForOutput(SystemEvent *): a second call returns 0x499 (module 153,
  * description 2; flag byte 0xc5efa2); otherwise it asks the audio device service for its output event
@@ -513,7 +562,7 @@ static const GUID k_iid_enumerator = {0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0
 static const GUID k_iid_notify = {0x7991eec9, 0x7e89, 0x4d85, {0x83, 0x90, 0x6c, 0x70, 0x3c, 0xec, 0x60, 0xc0}};
 static const GUID k_iid_unknown = {0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 #endif
-static volatile LONG g_device_acquired, g_device_changes;
+static volatile LONG g_device_acquired;
 #ifdef _WIN32
 static HRESULT STDMETHODCALLTYPE nc_query(NotifyClient *self, const GUID *iid, void **out) {
     if (!memcmp(iid, &k_iid_notify, sizeof *iid) || !memcmp(iid, &k_iid_unknown, sizeof *iid)) { *out = self; return S_OK; }
@@ -525,6 +574,7 @@ static HRESULT STDMETHODCALLTYPE nc_id(NotifyClient *self, const WCHAR *id) { (v
 static HRESULT STDMETHODCALLTYPE nc_default(NotifyClient *self, int flow, int role, const WCHAR *id) {
     (void)self; (void)id;
     if (flow == 0 && role == 0) {                             /* eRender, eConsole */
+        g_device_change_at = now_ticks();
         InterlockedIncrement(&g_device_changes);
         printf("nn::audio: the Windows default output device changed: device notification signalled\n");
         if (g_device_event) os_signal_event(g_device_event);
