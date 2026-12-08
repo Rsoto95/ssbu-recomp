@@ -124,6 +124,14 @@ static void draw_ads(void) {
         ad_star(dl, ImVec2(sx, sy), bh * 0.19f, hs_alpha(edge, alpha), (float)now * 0.6f);
         ad_star(dl, ImVec2(sx, sy), bh * 0.10f, hs_alpha(IM_COL32(255, 255, 255, 200), alpha * (0.5f + 0.5f * hs_pulse(3))), (float)now * 0.6f);
         float tx = sx + bh * 0.30f, tw = b.x - tx - k_ - bh * 0.1f, slide = (1.0f - ease) * bw * 0.08f;
+        if (ad.tid) {                                    /* (2026-12-08, owner) a tournament's banner: the owner's logo at the right */
+            float lh = bh * 0.60f, lw = hs_logo_w(lh), lx = b.x - k_ * 0.35f - lw - bh * 0.06f;
+            if (lw > 0) {
+                float bob = sinf((float)now * 2.0f) * bh * 0.012f;
+                hs_logo(dl, ImVec2(lx + (1.0f - ease) * bw * 0.05f, a.y + bh * 0.05f + bob), lh, alpha * ease);
+                if (lx - tx - bh * 0.08f < tw) tw = lx - tx - bh * 0.08f;
+            }
+        }
         float ts = bh * 0.30f;
         hs_fit(cut, sizeof cut, F, ts, tw, ad.title);
         while (ts > bh * 0.2f && hs_w(F, ts, ad.title) > tw) { ts -= bh * 0.01f; hs_fit(cut, sizeof cut, F, ts, tw, ad.title); }
@@ -166,8 +174,10 @@ static void draw_ads(void) {
         hs_slant(dl, a, b, k_, hs_alpha(top, pop * 0.96f), hs_alpha(bot, pop * 0.96f));
         if (art_id) hs_slant_image(dl, art_kind, art_id, ImVec2(a.x + rw * 0.55f, a.y), b, k_, hs_alpha(IM_COL32(255, 255, 255, 70), pop));
         hs_slant_edge(dl, a, b, k_, hs_alpha(edge, pop * (0.6f + 0.4f * hs_pulse(3))), rh * 0.04f);
-        ad_star(dl, ImVec2(a.x + k_ + rh * 0.12f, a.y + rh * 0.5f), rh * 0.26f, hs_alpha(edge, pop), (float)now * 0.6f);
-        float tx = a.x + k_ + rh * 0.48f, tw = b.x - tx - k_;
+        float lw = ad.tid ? hs_logo_w(rh * 0.86f) : 0;    /* (2026-12-08) a tournament's: the logo instead of the star */
+        if (lw > 0) hs_logo(dl, ImVec2(a.x + k_ * 0.5f, a.y + rh * 0.07f), rh * 0.86f, pop);
+        else ad_star(dl, ImVec2(a.x + k_ + rh * 0.12f, a.y + rh * 0.5f), rh * 0.26f, hs_alpha(edge, pop), (float)now * 0.6f);
+        float tx = lw > 0 ? a.x + k_ * 0.5f + lw + rh * 0.12f : a.x + k_ + rh * 0.48f, tw = b.x - tx - k_;
         hs_fit(cut, sizeof cut, F, rh * 0.34f, tw, ad.title);
         hs_text(dl, F, rh * 0.34f, ImVec2(tx, a.y + rh * 0.08f), hs_alpha(white, pop), cut);
         char l2[160];

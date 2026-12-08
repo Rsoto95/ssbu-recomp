@@ -684,6 +684,8 @@ static void draw_tourney_screen(void) {
             dl->AddText(f, H * 0.021f, ImVec2(W * 0.405f, hy0 + H * 0.058f), dim, tx);
         } else dl->AddText(f, H * 0.024f, ImVec2(W * 0.405f, (hy0 + hy1) * 0.5f - H * 0.012f), dim, "Double elimination  -  best of 3, top 8 and finals best of 5  -  3 stocks  -  legal stages");
         dl->AddLine(ImVec2(0, hy1), ImVec2(W, hy1), IM_COL32(255, 255, 255, 40), H * 0.002f);
+        {   float lh = (hy1 - hy0) * 1.24f, lw = hs_logo_w(lh);      /* (2026-12-08) the owner's logo, at the right */
+            if (lw > 0) hs_logo(dl, ImVec2(W * 0.985f - lw, hy0 - (hy1 - hy0) * 0.12f), lh, 1.0f); }
     }
     /* ---- the tabs */
     {   static const char *names[4] = {"MY SET", "BRACKET", "PLAYERS", org ? "ORGANIZER" : "MOD"};

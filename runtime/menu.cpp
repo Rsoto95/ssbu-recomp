@@ -3112,6 +3112,21 @@ static int hs_slant_image(ImDrawList *dl, int kind, const char *id, ImVec2 a, Im
     dl->AddImageQuad((ImTextureID)(intptr_t)tex, q[0], q[1], q[2], q[3], uv[0], uv[1], uv[2], uv[3], tint);
     return 1;
 }
+/* (2026-12-08, owner: "put this logo in the Ranked Rooms where it is seen, in the tournament and in the tournament's
+ * announcement") the owner's logo (media/sotosmash_logo.rgba beside the exe): its top-left corner at p, h tall; returns its
+ * width (0: not there, or not loaded yet). SSBU_LOGO=0: never. */
+static float hs_logo(ImDrawList *dl, ImVec2 p, float h, float alpha) {
+    static int off = -1;
+    if (off < 0) { const char *e = getenv("SSBU_LOGO"); off = e && e[0] == '0'; }
+    int iw = 0, ih = 0, tex = off ? 0 : hall_art(ART_OURS, "sotosmash_logo", &iw, &ih);
+    if (!tex || iw <= 0 || ih <= 0) return 0;
+    float w = h * iw / ih;
+    dl->AddImage((ImTextureID)(intptr_t)tex, p, ImVec2(p.x + w, p.y + h), ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, (int)(255 * (alpha < 0 ? 0 : alpha > 1 ? 1 : alpha))));
+    return w;
+}
+static float hs_logo_w(float h) {                       /* the logo's width at that height (its picture's proportions) */
+    int iw = 0, ih = 0; return hall_art(ART_OURS, "sotosmash_logo", &iw, &ih) && ih > 0 ? h * iw / ih : 0;
+}
 static void hs_text(ImDrawList *dl, ImFont *f, float size, ImVec2 p, ImU32 col, const char *t, float shadow = 0.06f) {     /* with a soft drop shadow */
     if (shadow > 0) dl->AddText(f, size, ImVec2(p.x + size * shadow, p.y + size * shadow), IM_COL32(0, 0, 0, (int)(((col >> 24) & 255) * 0.7f)), t);
     dl->AddText(f, size, p, col, t);
@@ -3173,9 +3188,18 @@ static void draw_hall_screen(void) {
         dl->AddText(F, cs * 1.25f, ImVec2(c0.x + cs * 0.6f, (hy0 + hy1) * 0.5f - cs * 0.66f), IM_COL32(20, 22, 40, 255), t);
         const char *lab = "ROOM ID";
         hs_text(dl, f, cs * 0.8f, ImVec2(c0.x - hs_w(f, cs * 0.8f, lab) - cs * 0.6f, (hy0 + hy1) * 0.5f - cs * 0.4f), IM_COL32(255, 200, 70, 255), lab);
-        snprintf(t, sizeof t, "Players  %d / 100     Matches now  %d", h.total, fights);
+        float lw = hs_logo(dl, ImVec2(W * 0.43f, hy0 - (hy1 - hy0) * 0.12f), (hy1 - hy0) * 1.24f, 1.0f);      /* (2026-12-08) the owner's logo */
         float ps_ = H * 0.022f;
-        hs_text(dl, f, ps_, ImVec2(W * 0.445f, (hy0 + hy1) * 0.5f - ps_ * 0.5f), IM_COL32(215, 220, 240, 255), t);
+        if (lw > 0) {
+            float px_ = W * 0.43f + lw + W * 0.015f;
+            snprintf(t, sizeof t, "Players  %d / 100", h.total);
+            hs_text(dl, f, ps_, ImVec2(px_, (hy0 + hy1) * 0.5f - ps_ * 1.1f), IM_COL32(215, 220, 240, 255), t);
+            snprintf(t, sizeof t, "Matches now  %d", fights);
+            hs_text(dl, f, ps_, ImVec2(px_, (hy0 + hy1) * 0.5f + ps_ * 0.1f), IM_COL32(215, 220, 240, 255), t);
+        } else {
+            snprintf(t, sizeof t, "Players  %d / 100     Matches now  %d", h.total, fights);
+            hs_text(dl, f, ps_, ImVec2(W * 0.445f, (hy0 + hy1) * 0.5f - ps_ * 0.5f), IM_COL32(215, 220, 240, 255), t);
+        }
     }
     /* ---- the stations */
     const float x0 = W * 0.065f, cw = W * 0.42f, top = H * 0.155f, rh = H * 0.185f;

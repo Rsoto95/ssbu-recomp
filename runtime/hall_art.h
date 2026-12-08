@@ -11,6 +11,8 @@ enum {
     ART_WIDE = 0,       /* fighter, the wide banner (chara_6: 512x256, face and shoulders): seats */
     ART_SQUARE = 1,     /* fighter, the slanted square (chara_4: 162x162): the fighter grid, the line */
     ART_STAGE = 2,      /* stage picture (stage_2: 512x256) */
+    ART_OURS = 3,       /* (2026-12-08) a picture of ours beside the exe: <id>.rgba ("RGBA", u32 width, u32 height, the pixels;
+                         * media/, copied there by setup.py / run.py): the owner's logo (sotosmash_logo) */
     ART_KINDS
 };
 /* the texture id to draw (>= 2) once the picture is uploaded; 0 = not yet (asked for now) or none. Render thread. */
