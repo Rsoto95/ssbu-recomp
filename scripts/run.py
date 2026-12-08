@@ -1024,9 +1024,14 @@ def replay_url(gini, env):
 
 
 def fetch_server_media(url, work):
-    """(2026-12-08) the pictures the server lists in /media.json that are missing beside the exe or changed (sha1)"""
+    """(2026-12-08) the files the server lists in /media.json that are missing beside the exe or changed (sha1): the
+    owner's logo; and libopus-0.dll (the music and most sounds) for the installs whose .zst unpacking failed (ShawnFox,
+    YostifuTTV: no zstandard module nor a tar that reads zstd, so fetch_media.fetch_opus never got it and they played
+    without sound). A DLL is only written when its SHA-256 is the one pinned in fetch_media.py: the server carries it, it
+    cannot choose it."""
     import hashlib
     import re
+    import fetch_media as fm
     st, body = replay_http(url + '/media.json', timeout=8)
     if st != 200:
         return
@@ -1037,9 +1042,13 @@ def fetch_server_media(url, work):
     if not isinstance(listed, dict):
         return
     for name, info in listed.items():
-        if not (isinstance(info, dict) and re.match(r'^[a-z0-9_]{1,40}\.(rgba|png)$', name)):
+        if not (isinstance(info, dict) and re.match(r'^[a-z0-9_-]{1,40}\.(rgba|png|dll)$', name)):
+            continue
+        if name.endswith('.dll') and name != 'libopus-0.dll':
             continue
         dst = os.path.join(work, name)
+        if name.endswith('.dll') and os.path.exists(dst):
+            continue                                  # (a DLL that is there already is never replaced: only a missing one)
         try:
             with open(dst, 'rb') as f:
                 if hashlib.sha1(f.read()).hexdigest() == info.get('sha1'):
@@ -1048,6 +1057,8 @@ def fetch_server_media(url, work):
             pass
         st, data = replay_http(url + '/media/' + name, timeout=30)
         if st == 200 and hashlib.sha1(data).hexdigest() == info.get('sha1'):
+            if name.endswith('.dll') and hashlib.sha256(data).hexdigest() != fm.OPUS_DLL_SHA256:
+                continue
             try:
                 replay_put(dst, data)
             except OSError:

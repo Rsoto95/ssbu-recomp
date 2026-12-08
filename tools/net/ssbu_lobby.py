@@ -3837,7 +3837,7 @@ def game_charas(g):
 ICON_NAME_RE = re.compile(r"^[a-z0-9_]{1,24}$")
 
 
-MEDIA_NAME_RE = re.compile(r"^[a-z0-9_]{1,40}\.(rgba|png)$")
+MEDIA_NAME_RE = re.compile(r"^[a-z0-9_-]{1,40}\.(rgba|png|dll)$")     # (dll: libopus-0.dll, the music; run.py checks its pinned SHA-256)
 MEDIA_MOST = 4 * 1024 * 1024
 
 
