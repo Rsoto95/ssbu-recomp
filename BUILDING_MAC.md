@@ -48,6 +48,16 @@ faster. Saves go to `~/Library/Application Support/ssbu-recomp/userdata`. Close 
 Keyboard keys: arrows = left stick, Z X C V = A B X Y, Q E = L R, A S = ZL ZR, I J K L = d-pad, Enter / Backspace = + / −.
 Controllers: any pad SDL3 knows. Remapping: `build-macos/config/controllers.ini` (written on the first start).
 
+## Updates
+
+Use a git clone of the project (`git clone https://github.com/Rsoto95/ssbu-recomp.git`), not a downloaded ZIP. Then every
+`./play_mac.sh` brings it up to date by itself, as `./play.sh` does on Linux: it fast-forwards the branch you are on
+(nothing is pulled while files of the project have changes of yours) and, when the code is newer than the game program,
+builds it again before the game opens. That takes a few minutes: only what changed is lifted and compiled again, and the
+Mac is kept awake meanwhile. The log is `build-macos/logs/mac_update.log`. If that build fails, the game starts with the
+program built before and the next start tries again. `auto_update = off` in `build-macos/config/graphics.ini` turns all
+of this off.
+
 ## What does not work yet
 
 - Graphics use Vulkan through MoltenVK. Parts of Vulkan that the game asks for may be missing on Metal. The game may stop

@@ -8,6 +8,10 @@
 # The game's log is written to build-macos/logs/game_<time>.log (the last 10 are kept): attach the newest one to a report,
 # or run scripts/macos/collect_logs_mac.sh. If MoltenVK crashes at start, try:  MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 ./play_mac.sh
 # (any MVK_* variable you export is passed on to the game).
+#
+# Updates: in a git checkout, each start fast-forwards the branch you are on and, when the code is newer than the game
+# program, builds it again before the game opens (a few minutes; the log is build-macos/logs/mac_update.log).
+# graphics.ini auto_update = off turns this off.
 set -uo pipefail
 
 SRC="${BASH_SOURCE[0]}"

@@ -459,6 +459,91 @@ def linux_rebuild(gini):
     return exit_code == 0
 
 
+MAC_BUILT_COMMIT = 'mac_built_commit.txt'      # (in the macOS build folder) the commit the game program was last built from
+
+
+def mac_update(gini):
+    """(2026-12-07) macOS, ./play_mac.sh in a git checkout: as Linux does at ./play.sh, the followed branch is fast-forwarded
+    (linux_source_update: nothing is pulled while tracked files have changes of yours) and, when the code is newer than the
+    game program, it is built again before the game opens (mac_rebuild). graphics.ini auto_update = off: neither.
+    True when the code changed (run.py starts again with the new scripts, which then build)."""
+    if ini_get(gini, 'auto_update') in ('off', '0', 'no', 'false'):
+        return False
+    if linux_source_update(gini):
+        return True
+    head = git_head() if os.path.exists(os.path.join(REPO, '.git')) else ''
+    if not head:
+        return False
+    build = os.path.dirname(os.path.dirname(gini))
+    try:
+        with open(os.path.join(build, MAC_BUILT_COMMIT), encoding='utf-8') as f:
+            built = f.read().strip()
+    except OSError:
+        built = ''
+    if built != head:
+        print('=' * 78)
+        print('The game program was built from %s, the code is at %s: building it again before the game starts '
+              '(a few minutes; do not close this window).' % (built[:7] or 'an unknown version', head[:7]), flush=True)
+        mac_rebuild(gini, head)
+    return False
+
+
+def mac_rebuild(gini, head):
+    """setup.py --target macos --from tables with the dump paths of the first build (state.json): lifting and the compilers
+    redo only what changed. The Mac is kept awake (caffeinate). On success the commit is recorded; on a failure the game
+    starts with the program built before, and the next launch tries again."""
+    build = os.path.dirname(os.path.dirname(gini))
+    dump_options = []
+    try:
+        with open(os.path.join(build, 'state.json'), encoding='utf-8') as state_file:
+            dump_paths = json.load(state_file).get('dump') or {}
+        for name in ('exefs', 'romfs', 'sysdata'):
+            if dump_paths.get(name):
+                dump_options += ['--' + name, dump_paths[name]]
+    except (OSError, ValueError):
+        pass
+    command = [sys.executable, '-u', os.path.join(REPO, 'scripts', 'setup.py'), '--target', 'macos', '--build', build] + \
+        dump_options + ['--from', 'tables']
+    if shutil.which('caffeinate'):
+        command = ['caffeinate', '-ims'] + command
+    os.makedirs(os.path.join(build, 'logs'), exist_ok=True)
+    log_path = os.path.join(build, 'logs', 'mac_update.log')
+    print('Building before play; log: %s' % log_path, flush=True)
+    started = time.strftime('%Y-%m-%d %H:%M')                # (state.json records each step's end to the minute)
+    try:
+        with open(log_path, 'ab') as stream:
+            stream.write(('\n$ ' + subprocess.list2cmdline(command) + '\n').encode())
+            stream.flush()
+            exit_code = subprocess.run(command, cwd=REPO, stdout=stream, stderr=subprocess.STDOUT).returncode
+    except OSError as error:
+        print('Could not start the macOS build: %s' % error)
+        exit_code = 1
+    if exit_code:
+        # the program was linked in this run and only `check` (the self-tests after it) failed: the update is in, the failed
+        # test is reported, and it is not built again at every start for that
+        try:
+            with open(os.path.join(build, 'state.json'), encoding='utf-8') as state_file:
+                linked = ((json.load(state_file).get('done') or {}).get('link') or {}).get('at', '') >= started
+        except (OSError, ValueError, AttributeError):
+            linked = False
+        if linked:
+            print('\nThe game program is built, but a self-test after it failed (step check; see %s and build-macos/logs/check_*.log).' % log_path)
+            exit_code = 0
+    if exit_code:
+        print('\nThe game program was not built again (code %d): the game starts with the one built before. To finish it by hand:' % exit_code)
+        print('  ' + subprocess.list2cmdline(command))
+        print('Build log: %s. The next launch tries again.' % log_path)
+    else:
+        try:
+            with open(os.path.join(build, MAC_BUILT_COMMIT), 'w', encoding='utf-8') as f:
+                f.write(head + '\n')
+        except OSError:
+            pass
+        print('\nUpdate installed.')
+    print('=' * 78, flush=True)
+    return exit_code == 0
+
+
 def update_watch_wanted(gini):
     """(fork, 2026-11-01) the same conditions as auto_update, minus the restart guard: a player's installed copy, not a git checkout.
     (2026-11-02) A git checkout too with auto_update = ask: it is told, and updates only when "Update and restart" is pressed."""
@@ -742,6 +827,10 @@ def main():
         if not os.path.exists(os.path.join(a.build, 'state.json')):
             print('no build in %s: run scripts/setup.py --target macos first (BUILDING_MAC.md)' % a.build)
             return 1
+        if a.play and a.exe in (None, 'ssbu_native') and mac_update(os.path.join(a.build, 'config', 'graphics.ini')):
+            # (2026-12-07) the new run.py (and the rest) runs from here on, and builds; the launcher's own arguments again
+            return subprocess.run([sys.executable, os.path.abspath(__file__)] + sys.argv[1:],
+                                  env=dict(os.environ, SSBU_PLAY_UPDATED='1')).returncode
         if a.play and not a.log:                      # the game's log to a file (as --play does on Windows), the last 10 kept
             logs = os.path.join(a.build, 'logs')
             os.makedirs(logs, exist_ok=True)
