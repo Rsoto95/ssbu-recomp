@@ -435,8 +435,12 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
     dl->AddRectFilledMultiColor(ImVec2(0, y0), ImVec2(W, y1), IM_COL32(0, 0, 0, 60), IM_COL32(0, 0, 0, 60), IM_COL32(0, 0, 0, 215), IM_COL32(0, 0, 0, 215));
     char t[160], a[24], z[24]; rs_time(a, sizeof a, cur); rs_time(z, sizeof z, frames);
     float fs = H * 0.026f, x = W * 0.03f, ty = y0 + H * 0.012f;
-    hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(255, 205, 60, 255), "REPLAY");
-    x += hs_w(f, fs, "REPLAY") + W * 0.015f;
+    {   char rt_[32] = "REPLAY"; const char *fp_ = rpl_play_file(), *nm_ = fp_ ? fp_ : "";      /* (2026-12-07) "REPLAY #406": the server's number (<id>.ssbr) */
+        for (const char *q_ = nm_; *q_; q_++) if (*q_ == '/' || *q_ == '\\') nm_ = q_ + 1;
+        long long id_ = 0; const char *p_ = nm_; while (*p_ >= '0' && *p_ <= '9') id_ = id_ * 10 + (*p_++ - '0');
+        if (id_ > 0 && !strcmp(p_, ".ssbr")) snprintf(rt_, sizeof rt_, "REPLAY #%lld", id_);
+        hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(255, 205, 60, 255), rt_);
+        x += hs_w(f, fs, rt_) + W * 0.015f; }
     snprintf(t, sizeof t, "%s  vs  %s", names[0][0] ? names[0] : "Player 1", names[1][0] ? names[1] : "Player 2");
     hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(245, 245, 250, 255), t);
     if (rpl_play_desynced() && !rpl_play_taken()) {      /* (2026-12-06) red, over the bar */
@@ -615,7 +619,8 @@ static void draw_replay_screen(void) {
             const char *sx_ = "POSSIBLY CORRUPTED"; float ss_ = H * 0.02f;
             hs_text(dl, f, ss_, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.024f, t) - hs_w(f, ss_, sx_) - lw * 0.02f, y + rh * 0.16f), IM_COL32(255, 80, 70, 255), sx_);
         }
-        snprintf(t, sizeof t, "%s   %s", len_, when);
+        if (r->id > 0) snprintf(t, sizeof t, "#%lld   %s   %s", r->id, len_, when);      /* (2026-12-07, owner: the match number, to find the one an analysis names) */
+        else snprintf(t, sizeof t, "%s   %s", len_, when);
         hs_text(dl, f, H * 0.021f, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.021f, t), y + rh * 0.56f), dim, t);
     }
     const char *st = g_rs_msg;
