@@ -70,6 +70,8 @@ extern "C" {
 uint64_t nnhid_preview(int id, int st[4]); void nnhid_kb_player_refresh(void); int nnhid_kb_player(void);      /* nnhid.c */
 void nnhid_test_key(int vk); long nnhid_test_result(uint64_t *buttons); int nnpad_kb_default(int idx);
 uint64_t nnhid_menu_buttons(void);                                   /* nnhid.c: every pad, Npad bit order, no effect on the game */
+uint64_t nnhid_menu_kb_buttons(void); const char *nnhid_kb_key_name(int idx);      /* nnhid.c (2026-12-08): the keyboard on the screens */
+static int g_menu_kb;                                                 /* (2026-12-08) the last press on the screens came from the keyboard: the hints show its keys */
 void display_set_window_mode(int mode); void display_set_client_size(int w, int h); int display_window_mode(void);      /* display.c */
 int nnaudio_volume(void); void nnaudio_set_volume(int percent);     /* nnaudio.c */
 int nnpad_kb_vk(int idx); void nnpad_kb_bind(int idx, int vk); void nnpad_kb_player_set(int p); int nnpad_kb_player_cfg(void);      /* nnpad_sdl.c */
@@ -3024,7 +3026,32 @@ static void hs_fit(char *out, size_t n, ImFont *f, float size, float width, cons
         snprintf(out + len, n - len, "..");
     }
 }
+/* (2026-12-08) a hint's button as the keyboard's key when the keyboard was used last ("A" -> "Z", "L/R" -> "Q/E"); the
+ * directions (Up, Left/Right ...) stay: they are the arrows */
+static const char *hs_kb_label(const char *key) {
+    static char out[40];
+    static const struct { const char *pad; int bit; } k_map[] = {
+        {"A", B_A}, {"B", B_B}, {"X", B_X}, {"Y", B_Y}, {"L", B_L}, {"R", B_R}, {"ZL", B_ZL}, {"ZR", B_ZR}, {"+", B_PLUS}, {"-", B_MINUS}};
+    if (!g_menu_kb || !key) return key;
+    out[0] = 0;
+    for (const char *p = key; *p; ) {                         /* each part of "L/R" */
+        const char *slash = strchr(p, '/');
+        size_t n = slash ? (size_t)(slash - p) : strlen(p);
+        char part[8];
+        if (n == 0 || n >= sizeof part) return key;
+        memcpy(part, p, n); part[n] = 0;
+        p += n + (slash ? 1 : 0);
+        const char *name = NULL;
+        for (size_t i = 0; i < sizeof k_map / sizeof k_map[0]; i++) if (!strcmp(part, k_map[i].pad)) { name = nnhid_kb_key_name(k_map[i].bit); if (!name) return key; }
+        if (!name) return key;                                /* not a button (a direction): as it is */
+        if (strlen(out) + strlen(name) + 2 >= sizeof out) return key;
+        if (out[0]) strcat(out, "/");
+        strcat(out, name);
+    }
+    return out[0] ? out : key;
+}
 static void hs_button(ImDrawList *dl, ImFont *f, float size, float *x, float y, const char *key, const char *what) {
+    key = hs_kb_label(key);
     float r = size * 0.74f, kw = hs_w(f, size * 0.9f, key);
     float bw = kw + r > 2 * r ? kw + r : 2 * r;
     dl->AddRectFilled(ImVec2(*x + size * 0.08f, y - r + size * 0.1f), ImVec2(*x + bw + size * 0.08f, y + r + size * 0.1f), IM_COL32(0, 0, 0, 120), r);
@@ -4777,7 +4804,11 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     test_tick();
     rooms_test_tick();
     MFS("test_ticks");
-    uint64_t b = nnhid_menu_buttons(), down = b & ~g_pad_prev;
+    /* (2026-12-08, owner) the keyboard steers the Ranked Room, Tournament and Replays screens too (its own keys); not the
+     * settings menu (F1), which reads the keyboard itself, nor the on-screen keyboard */
+    uint64_t kb = !g_open && !osk_active() ? nnhid_menu_kb_buttons() : 0;
+    uint64_t b = nnhid_menu_buttons() | kb, down = b & ~g_pad_prev;
+    if (down & 0xffff) g_menu_kb = (down & kb & 0xffff) != 0;
     MFS("buttons");
     g_pad_prev = b;
     if (!osk_active()) {
