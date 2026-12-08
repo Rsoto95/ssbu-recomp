@@ -45,6 +45,8 @@ static void tourney_screen_show(int on, const char *why) {
     if (!on) g_closed_at = g_frame;
     g_tt_pick_open = g_tt_prob_open = g_tt_ctl_open = 0; g_tt_dec = -1; g_tt_ask = TA_NONE; g_tb_detail = 0;
     if (on) { g_tt_tab = TT_SET; net_tourney_get(&g_ts); }
+    if (on && !g_ts.focus && !(g_ts.set >= 0 || (g_ts.own_id && strcmp(g_ts.own_state, "done") && strcmp(g_ts.own_state, "cancelled"))))
+        for (int i = 0; i < g_ts.nads && i < NET_ADS; i++) if (g_ts.ads[i].tid) { net_tourney_look(g_ts.ads[i].tid); break; }      /* (2026-12-08) on the banner's tournament: A signs up */
     printf("menu: tournament screen %s (%s)\n", on ? "opened" : "closed", why); fflush(stdout);
 }
 extern "C" int menu_tourney_open(void) {                /* any thread (match_start.c: the side panel's Tournament item): 1 = the screen opens */
@@ -775,6 +777,11 @@ static void draw_tourney_screen(void) {
                 snprintf(tx, sizeof tx, "Starts by itself %s (%s)", when, tl);
                 dl->AddText(F, H * 0.03f, ImVec2(v0.x, y + H * 0.115f), gold, tx);
             }
+            if (pre && t.nprizes > 0) {                 /* (2026-12-08) the prizes: rating points of the top 3 */
+                char pz[160]; int o = snprintf(pz, sizeof pz, "Prizes (ranking points):");
+                for (int i = 0; i < t.nprizes && i < 3; i++) if (t.prizes[i] > 0) o += snprintf(pz + o, sizeof pz - (size_t)o, "   %s +%d", tt_ord(i + 1), t.prizes[i]);
+                dl->AddText(F, H * 0.028f, ImVec2(v0.x, y + H * 0.155f), gold, pz);
+            }
             if (t.nplaces) {                            /* the standings so far */
                 float sy = y + H * 0.14f; dl->AddText(F, H * 0.03f, ImVec2(v0.x, sy), gold, "STANDINGS"); sy += H * 0.05f;
                 for (int i = 0; i < t.nplaces && i < 8; i++) {
@@ -783,6 +790,10 @@ static void draw_tourney_screen(void) {
                     dl->AddText(F, H * 0.028f, ImVec2(v0.x, sy), p == 1 ? gold : white, tx);
                     draw_emblem(dl, ImVec2(v0.x + W * 0.07f, sy + H * 0.016f), H * 0.034f, tt_rank(tt_erating(&t, e)));
                     dl->AddText(f, H * 0.026f, ImVec2(v0.x + W * 0.09f, sy + H * 0.002f), white, tt_ename(&t, e));
+                    if (p >= 1 && p <= t.nprizes && t.prizes[p - 1] > 0) {      /* (2026-12-08) its prize */
+                        char pz[24]; snprintf(pz, sizeof pz, "+%d pts", t.prizes[p - 1]);
+                        dl->AddText(F, H * 0.024f, ImVec2(v0.x + W * 0.09f + hs_w(f, H * 0.026f, tt_ename(&t, e)) + W * 0.015f, sy + H * 0.003f), gold, pz);
+                    }
                     sy += H * 0.042f;
                 }
             }

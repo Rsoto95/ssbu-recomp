@@ -1013,3 +1013,139 @@ class Store:
 
     def recent(self, n=20):
         return [r[0] for r in self.db.execute("SELECT id FROM tournaments ORDER BY id DESC LIMIT ?", (n,))]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# (2026-12-08, owner: "a big banner in the game that says sign up for Thursday's tournament at 8 pm; the prizes are rating
+# points, 150 to the first, 100 to the second, 50 to the third"; "make the banner reusable for other announcements")
+# PRIZES: rules["prizes"] = [points of the 1st, 2nd, 3rd place], added to their ladder rating when the tournament is over
+# (ssbu_lobby.py t_pay, once: rules["prizes_paid"]).
+# ANNOUNCEMENTS: the banner the games show on the main menu (runtime/menu.cpp draw_ads). Each one: a title, a line under
+# it, up to 3 chips (short boxes: the prizes, say), a time (when: the game shows it in the player's own time and counts
+# down to it), how long it is shown (until), a colour (style), a picture behind it (art: "stage:<id>" or
+# "fighter:<id>", from the player's own game files) and a tournament (tid: the banner then says how to sign up, and
+# "you are in" once the player is). The organizers write them on the tournaments web page; a tournament with a start
+# time makes its own while its sign-ups are open (tourney_ad; rules["no_ad"]: not).
+AD_STYLES = ("gold", "red", "blue", "green", "purple")
+AD_SHOWN = 3                      # at most this many to a game (it shows them one after the other)
+AD_AFTER_WHEN = 2 * 3600          # an announcement with a time and no end: shown until this long after its time
+PLACES = ("1º", "2º", "3º")
+
+
+def prizes_of(v):
+    """the rating points of the 1st, 2nd and 3rd places: "150,100,50" or [150, 100, 50] -> [150, 100, 50] (zeros at the
+    end dropped; [] none); Error out of 0..500"""
+    if v in (None, "", []):
+        return []
+    if isinstance(v, str):
+        v = [x for x in v.replace(";", ",").replace(" ", ",").split(",") if x]
+    out = [int(x) for x in list(v)[:3]]
+    if any(not 0 <= x <= 500 for x in out):
+        raise Error("prizes: 0 to 500 points each")
+    while out and out[-1] == 0:
+        out.pop()
+    return out
+
+
+def prize_chips(prizes):
+    return ["%s  +%d pts" % (PLACES[i], p) for i, p in enumerate(prizes or []) if p]
+
+
+def _ad_text(s, n):
+    """one line of a banner: printable, no separators, spaces folded, at most n characters"""
+    return " ".join("".join(c for c in str(s or "") if c.isprintable() and c not in "\x1f\t").split())[:n]
+
+
+def ad_clean(a, now=None):
+    """an announcement as the organizer wrote it (web page), checked: {title, sub, chips, when, until, style, art, tid}"""
+    now = time.time() if now is None else now
+    title = _ad_text(a.get("title"), 48)
+    if not title:
+        raise Error("an announcement needs a title")
+    chips = a.get("chips") or []
+    if isinstance(chips, str):
+        chips = chips.split("|")
+    chips = [c for c in (_ad_text(x, 28) for x in list(chips)[:3]) if c]
+    art = str(a.get("art") or "").strip().lower()
+    kind, _, aid = art.partition(":")
+    if art and (kind not in ("stage", "fighter") or not aid or len(aid) > 32 or not aid.replace("_", "").isalnum()):
+        raise Error("the picture is stage:<id> or fighter:<id>")
+    when, until = int(a.get("when") or 0), int(a.get("until") or 0)
+    if when and not now - 86400 < when < now + 90 * 86400:
+        raise Error("the time must be in the next 90 days")
+    if until and until <= now:
+        raise Error("the end of the announcement is already past")
+    return {"title": title, "sub": _ad_text(a.get("sub"), 90), "chips": chips, "when": when, "until": until,
+            "style": a.get("style") if a.get("style") in AD_STYLES else "gold", "art": art, "tid": int(a.get("tid") or 0)}
+
+
+def ad_live(ad, now):
+    """the announcement is shown now"""
+    end = ad.get("until") or (ad["when"] + AD_AFTER_WHEN if ad.get("when") else 0)
+    return not end or now < end
+
+
+def tourney_ad(t):
+    """the announcement a tournament with a start time makes by itself while its sign-ups are open (None: none)"""
+    if t.is_ladder() or t.state not in ("signup", "checkin") or not t.rules.get("start_at") or t.rules.get("no_ad"):
+        return None
+    pz = t.rules.get("prizes") or []
+    name = t.name.strip()
+    title = name if name.lower().startswith("torneo") else "Torneo: %s" % name
+    sub = "¡Check-in abierto! Entra y confirma que estás" if t.state == "checkin" else \
+          "¡Inscríbete ya!" + ("  Premios en puntos de ranking" if pz else "")
+    starters = t.rules.get("starters") or STARTERS
+    return {"id": -t.id, "title": _ad_text(title, 48), "sub": sub, "chips": prize_chips(pz), "when": int(t.rules["start_at"]),
+            "until": int(t.rules["start_at"]), "style": "gold", "art": "stage:" + starters[0], "tid": t.id}
+
+
+class Announcements:
+    """the organizers' announcements, kept in the ladder database (one row each, as JSON)"""
+
+    SCHEMA = "CREATE TABLE IF NOT EXISTS announcements (id INTEGER PRIMARY KEY, data TEXT NOT NULL, created REAL NOT NULL);"
+
+    def __init__(self, db, now=time.time):
+        self.db, self.now = db, now
+        self.db.executescript(self.SCHEMA)
+        self.db.commit()
+        self._all = None                  # (kept in memory: every game's state asks for them)
+
+    def all(self):
+        if self._all is None:
+            self._all = []
+            for aid, data in self.db.execute("SELECT id, data FROM announcements ORDER BY id"):
+                ad = json.loads(data)
+                ad["id"] = aid
+                self._all.append(ad)
+        return [dict(ad) for ad in self._all]
+
+    def live(self):
+        now = self.now()
+        return [ad for ad in self.all() if ad_live(ad, now)]
+
+    def save(self, a, aid=None):
+        ad = ad_clean(a, self.now())
+        if aid:
+            if self.db.execute("UPDATE announcements SET data = ? WHERE id = ?", (json.dumps(ad), int(aid))).rowcount == 0:
+                raise Error("no such announcement")
+        else:
+            aid = self.db.execute("INSERT INTO announcements (data, created) VALUES (?, ?)", (json.dumps(ad), self.now())).lastrowid
+        self.db.commit()
+        self._all = None
+        ad["id"] = int(aid)
+        return ad
+
+    def delete(self, aid):
+        self.db.execute("DELETE FROM announcements WHERE id = ?", (int(aid),))
+        self.db.commit()
+        self._all = None
+
+
+def ads_for(manual, tourneys, now):
+    """the announcements a game is shown: the organizers' live ones and the tournaments' own (one per tournament: an
+    organizer's announcement about a tournament replaces its own), the soonest first, at most AD_SHOWN"""
+    out = [ad for ad in manual if ad_live(ad, now)]
+    named = {ad["tid"] for ad in out if ad.get("tid")}
+    out += [ad for ad in (tourney_ad(t) for t in tourneys if t.id not in named) if ad is not None]
+    out.sort(key=lambda ad: (0 if ad.get("when") else 1, ad.get("when") or 0, ad["id"]))
+    return out[:AD_SHOWN]

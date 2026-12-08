@@ -682,5 +682,62 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(t.featured(0), "")
 
 
+class PrizesAndAnnouncementsTest(unittest.TestCase):
+    """(2026-12-08, owner) a tournament's prizes (rating points of the top 3) and the main menu's banners"""
+
+    def test_prizes_of(self):
+        self.assertEqual(T.prizes_of("150,100,50"), [150, 100, 50])
+        self.assertEqual(T.prizes_of([150, 0, 0]), [150])
+        self.assertEqual(T.prizes_of(None), [])
+        self.assertEqual(T.prizes_of([0, 0, 0]), [])
+        self.assertRaises(T.Error, T.prizes_of, [900])
+        self.assertEqual(T.prize_chips([150, 100, 50]), ["1º  +150 pts", "2º  +100 pts", "3º  +50 pts"])
+
+    def test_a_scheduled_tournament_announces_itself(self):
+        t = make(3, rules={"start_at": 2000000000, "prizes": [150, 100, 50]})
+        t.name = "Torneo del jueves"
+        ad = T.tourney_ad(t)
+        self.assertEqual((ad["title"], ad["when"], ad["tid"], ad["art"]), ("Torneo del jueves", 2000000000, 1, "stage:battle_field"))
+        self.assertIn("Inscríbete", ad["sub"])
+        self.assertEqual(ad["chips"][0], "1º  +150 pts")
+        t.rules["no_ad"] = True
+        self.assertIsNone(T.tourney_ad(t))
+        t.rules["no_ad"] = False
+        t.rules["start_at"] = 0
+        self.assertIsNone(T.tourney_ad(t))                         # (no start time: no banner)
+        t.rules["start_at"] = 2000000000
+        t.start()
+        self.assertIsNone(T.tourney_ad(t))                         # (running: the sign-ups are closed)
+
+    def test_announcements(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = sqlite3.connect(os.path.join(d, "ladder.db"))
+            now = [1000000.0]
+            st = T.Announcements(db, now=lambda: now[0])
+            self.assertRaises(T.Error, st.save, {"title": "  "})
+            self.assertRaises(T.Error, st.save, {"title": "x", "art": "../../etc"})
+            a = st.save({"title": "Nueva versión\x1f", "sub": "Actualiza desde F1", "chips": ["a", "", "b", "c", "d"], "style": "pink"})
+            self.assertEqual((a["title"], a["chips"], a["style"]), ("Nueva versión", ["a", "b"], "gold"))
+            b = st.save({"title": "Torneo", "when": int(now[0]) + 3600, "style": "red", "art": "stage:end"})
+            self.assertEqual([x["id"] for x in st.live()], [a["id"], b["id"]])
+            st.save({"title": "Torneo!", "when": b["when"], "style": "red"}, b["id"])
+            self.assertEqual(T.Announcements(db).all()[1]["title"], "Torneo!")   # (kept in the database)
+            now[0] += 3600 + T.AD_AFTER_WHEN + 1
+            self.assertEqual([x["id"] for x in st.live()], [a["id"]])            # (2 h after its time: gone)
+            st.delete(a["id"])
+            self.assertEqual(st.live(), [])
+            db.close()
+
+    def test_ads_for(self):
+        t = make(2, rules={"start_at": 12000, "prizes": [150]})
+        manual = [{"id": 1, "title": "Sin hora", "when": 0, "until": 0, "tid": 0},
+                  {"id": 2, "title": "Pronto", "when": 10000, "until": 0, "tid": 0},
+                  {"id": 3, "title": "Pasado", "when": 10, "until": 0, "tid": 0}]
+        got = T.ads_for(manual, [t], 9000)                         # ("Pasado": 2 h after its time already)
+        self.assertEqual([x["title"] for x in got], ["Pronto", "Torneo: Test", "Sin hora"])
+        mine = manual + [{"id": 4, "title": "Mi anuncio del torneo", "when": 12000, "until": 0, "tid": t.id}]
+        self.assertNotIn("Torneo: Test", [x["title"] for x in T.ads_for(mine, [t], 9000)])     # (the organizer's replaces it)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -676,6 +676,17 @@ class Ladder:
         return self.db.execute("SELECT COUNT(DISTINCT CASE WHEN winner = 0 THEN p2 ELSE p1 END) FROM games WHERE season = ? AND state IN ('ok', 'left')"
                                " AND ((p1 = ? AND winner = 0) OR (p2 = ? AND winner = 1))", (season, acc, acc)).fetchone()[0]
 
+    def bonus(self, acc, points):
+        """(2026-12-08, owner: a tournament's prizes are rating points) points added to acc's rating; its rank follows (as
+        after a game: placement, the variety the rank needs). Returns (rating before, after, rank) or None (no such player)."""
+        row = self.db.execute("SELECT rating FROM players WHERE id = ?", (acc,)).fetchone()
+        if row is None:
+            return None
+        self.db.execute("UPDATE players SET rating = ? WHERE id = ?", (row[0] + points, acc))
+        code = self.update_rank(acc)
+        self.db.commit()
+        return row[0], row[0] + points, code
+
     def update_rank(self, acc):
         """the rank stored for acc after a change of its rating (placement, the line's margin, the variety the rank
         needs). Returns it."""

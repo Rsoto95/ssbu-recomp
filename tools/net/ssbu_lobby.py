@@ -1012,11 +1012,39 @@ class TourneyMixin:
     def t_changed(self, t, now):
         """save t, and send the new state to its players (and to whoever looks at it)"""
         self.t_rate(t)
+        self.t_pay(t)
         self.tourneys.save(t)
         for x in list(self.by_at.values()):
             if x.t_focus == t.id or (x.ladder_id is not None and t.find(x.ladder_id.hex()) >= 0) or (x.t_watch is not None and x.t_watch[0] == t.id):
                 self.t_send(x, now)
         return None
+
+    def t_ads(self, ts):
+        """(2026-12-08) the banners a game of these tournaments' version is shown (tournament.py ads_for)"""
+        ads = getattr(self, "ads", None)
+        if ads is None:
+            return []
+        return tournament_mod.ads_for(ads.all(), ts, time.time())
+
+    def t_pay(self, t):
+        """(2026-12-08, owner: "the prizes are rating points: 150 to the first, 100 to the second and 50 to the third") once a
+        tournament with prizes is over, its 1st, 2nd and 3rd places get them on their rating (once: rules["prizes_paid"])"""
+        pz = t.rules.get("prizes") or []
+        if self.ladder is None or t.state != "done" or not pz or t.rules.get("prizes_paid"):
+            return
+        paid = []
+        for place, e in t.standings():
+            if not 1 <= place <= len(pz) or not pz[place - 1] or e in (None, tournament_mod.BYE) or t.entrants[e]["dq"]:
+                continue
+            en = t.entrants[e]
+            try:
+                r = self.ladder.bonus(bytes.fromhex(en["pid"]), pz[place - 1])
+            except ValueError:
+                r = None
+            if r is not None:
+                paid.append({"name": en["name"], "place": place, "points": pz[place - 1], "before": round(r[0]), "after": round(r[1])})
+                self.say("tournament %d \"%s\": prize of place %d: %s +%d points (%d -> %d)" % (t.id, t.name, place, en["name"], pz[place - 1], r[0], r[1]))
+        t.rules["prizes_paid"] = {"at": int(time.time()), "who": paid}
 
     def t_doc(self, t):
         """the bracket as text lines (the game parses them, net_relay.c tourney_doc)"""
@@ -1025,6 +1053,8 @@ class TourneyMixin:
                                                    r.get("organizer_name", "?")),
                  "N %s" % t.name] + (["W %d" % t.rules["start_at"]] if t.rules.get("start_at") and t.state in ("signup", "checkin") else []) + [   # (2026-12-05) its start time
                  "P s %s" % " ".join(r["starters"]), "P c %s" % " ".join(r["counterpicks"])]
+        if r.get("prizes"):                         # (2026-12-08) "Z <points of the 1st> <2nd> <3rd>": the prizes (rating points)
+            lines.append("Z %s" % " ".join("%d" % p for p in r["prizes"]))
         for i, en in enumerate(t.entrants):
             lines.append("E %d %d %s %s" % (i, 1 if en["dq"] else 0, "-" if en["rating"] is None else "%d" % en["rating"], en["name"]))
         for i, st in enumerate(t.sets):
@@ -1072,6 +1102,13 @@ class TourneyMixin:
         for t in sorted(shown, key=lambda t: t.id):
             out.append("t %d %s %d %d %d %s" % (t.id, t.state, len(t.entrants), 1 if pid and t.find(pid) >= 0 else 0,
                                                  1 if pid == t.organizer else 0, t.name))
+        # (2026-12-08, owner) the main menu's banners: "an <id> <tournament (0 none)> <when> <style> <signed up 0/1> <art (-)>
+        # <title>\x1f<line>\x1f<chip>..." (an older game ignores the line)
+        for ad in self.t_ads(ts):
+            tt = next((t for t in ts if t.id == ad.get("tid") and t.state in ("signup", "checkin")), None)
+            out.append("an %d %d %d %s %d %s %s" % (ad["id"], tt.id if tt else 0, ad.get("when") or 0, ad["style"],
+                                                    1 if tt is not None and pid and tt.find(pid) >= 0 else 0, ad.get("art") or "-",
+                                                    "\x1f".join([ad["title"], ad.get("sub") or ""] + list(ad.get("chips") or []))))
         if focus is not None:
             out.append("f %d %d %d" % (focus.id, focus.version, (len(self.t_doc(focus)) + T_CHUNK - 1) // T_CHUNK))
         # 2.6: "rv <tournament> <set> <in review 0/1> <A> vs <B>: <the set's last line>" for the tournaments this player organizes
@@ -1638,6 +1675,29 @@ class TourneyMixin:
         info["name"] = name
         return info
 
+    def web_ads(self, token, action, a, now):
+        """(2026-12-08, owner: "the banner reusable for other announcements") the main menu's banners from the web page:
+        list (anyone logged in), save / delete (the lobby's organizers)"""
+        if getattr(self, "ads", None) is None:
+            raise tournament_mod.Error("this lobby has no announcements")
+        pid, name, _ = self.web_who(token, now)
+        if action == "list":
+            out = self.ads.all()
+            for ad in out:
+                ad["live"] = tournament_mod.ad_live(ad, time.time())
+            return {"ads": out, "auto": [ad for ad in (tournament_mod.tourney_ad(t) for t in self.tourneys.all.values()) if ad]}
+        if not self.is_tadmin(bytes.fromhex(pid)):
+            raise tournament_mod.Error("only the lobby's organizers make announcements")
+        if action == "save":
+            ad = self.ads.save(a, a.get("id") or None)
+            self.say("announcement %d \"%s\" saved by %s (web)" % (ad["id"], ad["title"], name))
+            return {"ok": True, "id": ad["id"]}
+        if action == "delete":
+            self.ads.delete(int(a["id"]))
+            self.say("announcement %s deleted by %s (web)" % (a["id"], name))
+            return {"ok": True}
+        raise tournament_mod.Error("unknown action")
+
     def web_action(self, token, tid, action, a, now):
         """an organizer's action from the web page; returns {"ok": True} or raises Error (its text is shown)"""
         if self.tourneys is None:
@@ -1667,6 +1727,9 @@ class TourneyMixin:
                 if not time.time() + 60 < at < time.time() + 90 * 86400:
                     raise tournament_mod.Error("the start time must be in the next 90 days")
                 rules["start_at"] = at
+            rules["prizes"] = tournament_mod.prizes_of(a.get("prizes"))      # (2026-12-08) rating points of the top 3
+            if a.get("announce") is False:                # (2026-12-08) no banner in the games
+                rules["no_ad"] = True
             t = self.tourneys.create(tname, pid, rules)
             self.say("tournament %d \"%s\" made by %s (web)%s" % (t.id, tname, name, time.strftime(", starts %Y-%m-%d %H:%M UTC", time.gmtime(rules["start_at"])) if rules.get("start_at") else ""))
             self.t_changed(t, now)
@@ -1724,6 +1787,14 @@ class TourneyMixin:
                 t.changed()
         elif action == "schedule":                        # (2026-12-05) the start time (0: none)
             t.set_start(int(a.get("start_at") or 0))
+        elif action == "prizes":                          # (2026-12-08) the prizes (rating points of the top 3), its banner on / off
+            if t.state in ("done", "cancelled"):
+                raise tournament_mod.Error("the tournament is over")
+            if "prizes" in a:
+                t.rules["prizes"] = tournament_mod.prizes_of(a.get("prizes"))
+            if "announce" in a:
+                t.rules["no_ad"] = not a.get("announce")
+            t.changed()
         elif action == "decide":                  # 2.6: a set's current game: side 0 / 1 wins it, -1 played again
             t.decide(int(a["set"]), int(a["side"]))
         elif action == "hold":
@@ -1740,6 +1811,8 @@ class Lobby(TourneyMixin):
     def __init__(self, sock, verbose, search_for=SEARCH_FOR, match_for=MATCH_FOR, ladder=None, arena_streak=3, tourney_admins=None):
         self.sock, self.verbose, self.ladder = sock, verbose, ladder
         self.tourneys = tournament_mod.Store(ladder.db) if ladder is not None and tournament_mod is not None else None
+        # (2026-12-08, owner) the main menu's banners (tournament.py Announcements; "an" lines of TOURNEY_STATE)
+        self.ads = tournament_mod.Announcements(ladder.db) if self.tourneys is not None else None
         self.icons_dir = ""           # (2026-11-03) the tournament pages' fighter icons (main: --icons-dir)
         self.tourney_admins = {x.lower() for x in tourney_admins} if tourney_admins else None   # (None: any account may organize)
         self.tourney_admin_ids = set()                # (2026-12-05) their account ids: resolve_tadmins
@@ -3850,6 +3923,8 @@ def tourney_json(path, tid):
             "seed_mode": t.seed_mode, "start_at": t.rules.get("start_at") or 0,
             "mods": [t.rules.get("mod_names", {}).get(m, "?") for m in t.rules.get("mods", [])],      # 2.9
             "rules": {k: t.rules.get(k) for k in ("bo", "bo_top8", "bo_finals", "bans", "stocks", "checkin", "rated", "noshow", "noshow_first", "turn_for")},
+            "prizes": t.rules.get("prizes") or [], "announce": not t.rules.get("no_ad"),      # (2026-12-08) rating points of the top 3; its banner
+            "prizes_paid": (t.rules.get("prizes_paid") or {}).get("who", []),
             "stages": {"starters": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["starters"]],
                        "counterpicks": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["counterpicks"]]},
             "entrants": [{"seed": i + 1, "name": e["name"], "dq": e["dq"], "in": bool(e.get("in")),
@@ -3954,6 +4029,8 @@ button, select, input { font: inherit; color: inherit; background: var(--card); 
 button { cursor: pointer; } button:hover { border-color: var(--accent); } button.main { background: var(--accent); color: #fff; border-color: var(--accent); }
 button.small { font-size: 12px; padding: 2px 6px; }
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 14px 0; }
+.panel .chip { background: #3a2f10; border: 1px solid #c9962b; color: #ffd27a; border-radius: 999px; padding: 1px 9px; font-size: 12px; }
+.prz { color: #ffd27a; font-size: 15px; }
 .panel h2 { margin-top: 0; } .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px 14px; }
 .grid label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); }
 .msg { margin: 8px 0 0; } .msg.err { color: var(--bad); } .msg.ok { color: var(--win); }
@@ -4142,7 +4219,54 @@ function createForm() {
     "<label>Primer set: tiempo para presentarse (minutos)<input id=f_nf type=number min=0 value=15></label>" +
     "<label>Sets siguientes: tiempo para presentarse (minutos)<input id=f_ns type=number min=0 value=5></label>" +
     "<label>Tiempo para tachar (segundos)<input id=f_tf type=number min=0 value=60></label>" +
+    "<label>Premio 1º (puntos de ranking; vacío: sin premio)<input id=f_p1 type=number min=0 max=500></label>" +
+    "<label>Premio 2º (puntos)<input id=f_p2 type=number min=0 max=500></label>" +
+    "<label>Premio 3º (puntos)<input id=f_p3 type=number min=0 max=500></label>" +
+    "<label>Banner en el juego (con hora de inicio)<select id=f_ad><option value=1 selected>Sí</option><option value=0>No</option></select></label>" +
     "</div><p><button class=main id=f_go>Crear</button></p></details>";
+}
+// (2026-12-08, owner: "the banner reusable for other announcements") the main menu's banners: the organizers write them here
+const AD_STYLES = [["gold", "Dorado"], ["red", "Rojo"], ["blue", "Azul"], ["green", "Verde"], ["purple", "Morado"]];
+const AD_ART = [["", "Ninguno"], ["stage:battle_field", "Battlefield"], ["stage:end", "Final Destination"], ["stage:animal_village", "Smashville"],
+                ["stage:poke_stadium2", "Pokemon Stadium 2"], ["stage:animal_city", "Town and City"], ["stage:battle_field_s", "Small Battlefield"],
+                ["stage:poke_kalos", "Kalos"], ["stage:trail_castle", "Hollow Bastion"]];
+function adWhen(x) { return x ? new Date(x * 1000).toLocaleString("es", {weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit"}) : ""; }
+function adsPanel(r, l) {
+  if (!r || r.error) return "";
+  const row = (ad, own) => "<li><b>" + esc(ad.title) + "</b>" + (ad.sub ? " &mdash; " + esc(ad.sub) : "") + (ad.chips || []).map(c => " <span class=chip>" + esc(c) + "</span>").join("") +
+    (ad.when ? " &middot; " + esc(adWhen(ad.when)) : "") + (ad.until ? " &middot; hasta " + esc(adWhen(ad.until)) : "") +
+    (own ? (ad.live ? "" : " &middot; <i>ya no sale</i>") + " <button class=small data-adedit=" + ad.id + ">Editar</button> <button class=small data-addel=" + ad.id + ">Quitar</button>"
+         : " &middot; <i>del torneo (se cambia en su página)</i>") + "</li>";
+  const open = l.filter(t => t.state === "signup" || t.state === "checkin");
+  return "<details class=panel" + (r.ads.length || r.auto.length ? " open" : "") + "><summary><b>Anuncios en el juego</b> (banner del menú principal)</summary>" +
+    "<p class=sub>Salen a todos en el menú principal, uno tras otro (máximo 3, el más próximo primero). Un torneo con hora de inicio pone el suyo solo.</p>" +
+    "<ul>" + r.auto.map(ad => row(ad, false)).join("") + r.ads.map(ad => row(ad, true)).join("") + "</ul>" +
+    "<div class=grid><input id=a_id type=hidden>" +
+    "<label>Título (grande)<input id=a_title maxlength=48></label><label>Texto debajo<input id=a_sub maxlength=90></label>" +
+    "<label>Recuadro 1<input id=a_c1 maxlength=28></label><label>Recuadro 2<input id=a_c2 maxlength=28></label><label>Recuadro 3<input id=a_c3 maxlength=28></label>" +
+    "<label>Fecha y hora (sale en la hora de cada jugador, con cuenta atrás; vacío: sin hora)<input id=a_when type=datetime-local></label>" +
+    "<label>Sale hasta (vacío: hasta 2 h después de la hora, o siempre)<input id=a_until type=datetime-local></label>" +
+    "<label>Color<select id=a_style>" + AD_STYLES.map(x => "<option value=" + x[0] + ">" + x[1] + "</option>").join("") + "</select></label>" +
+    "<label>Imagen de fondo<select id=a_art>" + AD_ART.map(x => "<option value='" + x[0] + "'>" + x[1] + "</option>").join("") + "</select></label>" +
+    "<label>Torneo (el banner dice cómo inscribirse)<select id=a_tid><option value=0>Ninguno</option>" + open.map(t => "<option value=" + t.id + ">" + esc(t.name) + "</option>").join("") + "</select></label>" +
+    "</div><p><button class=main id=a_go>Guardar anuncio</button> <button class=small id=a_new>Nuevo</button></p></details>";
+}
+function wireAds(l) {
+  const b = document.getElementById("a_go"); if (!b) return;
+  const g = x => document.getElementById(x), loc = x => { if (!x) return ""; const d = new Date(x * 1000), p = n => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes()); };
+  const ep = x => x ? Math.floor(new Date(x).getTime() / 1000) : 0;
+  const send = async (action, args) => { const r = await api("tournament/ads/" + action, args); msg = r.error || "Hecho."; msgOk = !r.error; await load(); };
+  b.onclick = () => send("save", {id: +g("a_id").value || 0, title: g("a_title").value, sub: g("a_sub").value, chips: [g("a_c1").value, g("a_c2").value, g("a_c3").value],
+                                  when: ep(g("a_when").value), until: ep(g("a_until").value), style: g("a_style").value, art: g("a_art").value, tid: +g("a_tid").value});
+  g("a_new").onclick = () => ["a_id", "a_title", "a_sub", "a_c1", "a_c2", "a_c3", "a_when", "a_until"].forEach(x => g(x).value = "");
+  document.querySelectorAll("[data-addel]").forEach(x => x.onclick = () => { if (confirm("¿Quitar este anuncio?")) send("delete", {id: +x.dataset.addel}); });
+  document.querySelectorAll("[data-adedit]").forEach(x => x.onclick = async () => {
+    const r = await api("tournament/ads/list", {}), ad = (r.ads || []).find(a => a.id === +x.dataset.adedit); if (!ad) return;
+    g("a_id").value = ad.id; g("a_title").value = ad.title; g("a_sub").value = ad.sub || ""; ["a_c1", "a_c2", "a_c3"].forEach((k, i) => g(k).value = (ad.chips || [])[i] || "");
+    g("a_when").value = loc(ad.when); g("a_until").value = loc(ad.until); g("a_style").value = ad.style; g("a_art").value = ad.art || ""; g("a_tid").value = ad.tid || 0;
+    g("a_title").scrollIntoView({block: "center"});
+  });
 }
 function wireCreate() {
   const b = document.getElementById("f_go"); if (!b) return;
@@ -4151,7 +4275,8 @@ function wireCreate() {
     const r = await act("create", {name: v("f_name"), bo: +v("f_bo"), bo_top8: +v("f_b8"), bo_finals: +v("f_bf"), bans: +v("f_bans"), stocks: +v("f_stocks"),
                                    checkin: v("f_ci") === "1", rated: v("f_rated") === "1", noshow: Math.round(+v("f_ns") * 60),
                                    noshow_first: Math.round(+v("f_nf") * 60), turn_for: +v("f_tf"),
-                                   start_at: v("f_start") ? Math.floor(new Date(v("f_start")).getTime() / 1000) : 0});
+                                   start_at: v("f_start") ? Math.floor(new Date(v("f_start")).getTime() / 1000) : 0,
+                                   prizes: [v("f_p1"), v("f_p2"), v("f_p3")].map(x => +x || 0), announce: v("f_ad") === "1"});
     if (r.id) location.href = base + "tournament/" + r.id;
   };
 }
@@ -4180,6 +4305,11 @@ function orgPanel(t) {
       const loc = d ? d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) : "";
       h += "<p class=sub style='margin-top:10px'>Empieza solo el <input id=st type=datetime-local value='" + loc + "'> <button class=small id=stb>Guardar hora</button> " +
            "<button class=small id=stc>Sin hora (lo empiezo yo)</button>. Si a esa hora hay menos de 2 inscritos, se cancela.</p>";
+      const pz = t.prizes || [], pv = i => pz[i] ? pz[i] : "";
+      h += "<p class=sub style='margin-top:10px'>Premios en puntos de ranking (se suman solos al terminar): 1º <input id=pz1 type=number min=0 max=500 style='width:70px' value='" + pv(0) +
+           "'> 2º <input id=pz2 type=number min=0 max=500 style='width:70px' value='" + pv(1) + "'> 3º <input id=pz3 type=number min=0 max=500 style='width:70px' value='" + pv(2) +
+           "'> &middot; Banner en el juego: <select id=pzad><option value=1" + (t.announce ? " selected" : "") + ">Sí</option><option value=0" + (t.announce ? "" : " selected") +
+           ">No</option></select> <button class=small id=pzb>Guardar</button><br>El banner sale en el menú principal de todos mientras las inscripciones están abiertas (necesita hora de inicio).</p>";
     }
     h += "<p class=sub style='margin-top:10px'>Si tu rival no llega a Smash en <input id=nf type=number min=0 max=120 style='width:70px' value=" +
          Math.round((t.rules.noshow_first || t.rules.noshow || 0) / 60) + "> minutos en su primer set y <input id=ns type=number min=0 max=120 style='width:70px' value=" +
@@ -4250,6 +4380,8 @@ function wire(t) {
   const nsb = document.getElementById("nsb"); if (nsb) nsb.onclick = () => act("noshow", {minutes: +document.getElementById("ns").value, first: +document.getElementById("nf").value});
   const stb = document.getElementById("stb"); if (stb) stb.onclick = () => { const x = document.getElementById("st").value; if (x) act("schedule", {start_at: Math.floor(new Date(x).getTime() / 1000)}); };
   const stc = document.getElementById("stc"); if (stc) stc.onclick = () => act("schedule", {start_at: 0});
+  const pzb = document.getElementById("pzb"); if (pzb) pzb.onclick = () => act("prizes", {prizes: ["pz1", "pz2", "pz3"].map(x => +document.getElementById(x).value || 0),
+                                                                                       announce: document.getElementById("pzad").value === "1"});
   document.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => act("move", {i: +b.dataset.mv, j: +b.dataset.to}));
   document.querySelectorAll("[data-ci]").forEach(b => b.onclick = () => act("check_in", {i: +b.dataset.ci}));
   document.querySelectorAll("[data-dq]").forEach(b => b.onclick = () => {
@@ -4270,9 +4402,10 @@ async function load() {
   clearTimeout(timer);
   if (!id) {
     const l = await (await fetch(base + "tournaments.json")).json();
-    m.innerHTML = "<h1>Torneos</h1><p class=sub>Se juegan dentro del juego: inscríbete desde el aviso que sale al abrirlo.</p>" + createForm() + msgHtml() + "<ul>" +
+    const ads = me && me.admin ? await api("tournament/ads/list", {}) : null;
+    m.innerHTML = "<h1>Torneos</h1><p class=sub>Se juegan dentro del juego: inscríbete desde el banner del menú principal o en el menú Torneo.</p>" + createForm() + adsPanel(ads, l) + msgHtml() + "<ul>" +
       l.map(t => "<li><a href='tournament/" + t.id + "'>" + esc(t.name) + "</a> - " + esc(ST[t.state] || t.state) + whenTxt(t) + "</li>").join("") + "</ul>";
-    wireCreate();
+    wireCreate(); wireAds(l);
     return;
   }
   const r = await fetch(id + ".json"); if (!r.ok) { m.innerHTML = "<p>Ese torneo no existe.</p>"; return; }
@@ -4293,6 +4426,8 @@ async function load() {
   m.innerHTML = "<p><a href='../tournaments'>&larr; Torneos</a></p><h1>" + esc(t.name) + "</h1><p class=sub>" + esc(ST[t.state] || t.state) + whenTxt(t) + " &middot; organiza " + esc(t.organizer) +
     " &middot; mejor de " + t.rules.bo + " (top 8: " + t.rules.bo_top8 + ", finales: " + t.rules.bo_finals + ") &middot; " + t.rules.stocks + " stocks &middot; " + t.rules.bans + " bans &middot; " +
     (t.rules.noshow ? "no se presentó: " + Math.round(t.rules.noshow / 60) + " min" : "no se presentó: lo decide el organizador") + "</p>" +
+    ((t.prizes || []).length ? "<p class=prz>Premios: " + t.prizes.map((p, i) => p ? "<b>" + ["1º", "2º", "3º"][i] + "</b> +" + p + " pts" : "").filter(x => x).join(" &middot; ") +
+      ((t.prizes_paid || []).length ? " &middot; entregados: " + t.prizes_paid.map(w => esc(w.name) + " +" + w.points).join(", ") : "") + "</p>" : "") +
     (org ? orgPanel(t) : "") +
     (t.standings.length ? "<h2>Posiciones</h2><ol>" + t.standings.map(s => "<li value=" + s.place + ">" + esc(s.name) + "<span class=fis>" + (mn[s.name] || []).map(fi).join("") + "</span></li>").join("") + "</ol>" : "") +
     bracket(t, "W", "Winners", org) + bracket(t, "L", "Losers", org) + bracket(t, "G", "Gran final", org) + players(t, org) +
@@ -4716,7 +4851,10 @@ def start_status_server(lobby, bind, port, started):
                         code = 200
                     elif path.startswith("/api/tournament/"):
                         parts = path[len("/api/tournament/"):].split("/")
-                        if len(parts) == 2 and (parts[0].isdigit() or parts[0] == "new"):
+                        if len(parts) == 2 and parts[0] == "ads":          # (2026-12-08) the main menu's banners
+                            out = lobby.web_call(lambda now: lobby.web_ads(tok, parts[1], a, now))
+                            code = 200
+                        elif len(parts) == 2 and (parts[0].isdigit() or parts[0] == "new"):
                             tid = int(parts[0]) if parts[0].isdigit() else 0
                             act = "create" if parts[0] == "new" else parts[1]
                             out = lobby.web_call(lambda now: lobby.web_action(tok, tid, act, a, now))
