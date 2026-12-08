@@ -32,6 +32,8 @@ for sp in ['special_n', 'special_s', 'special_hi', 'special_lw', 'special_air_n'
                 'start_b', 'attack_f', 'attack_b', 'turn', 'run', 'dash', 'fire', 'jump_end', 'lariat', 'lariat_end', 'judge', 'shoot_end', 'grab', 'throw_f', 'throw_b', 'throw_hi', 'throw_lw', 'cancel', 'wall', 'wall_jump', 'wall_end',
                 'wall_attack_f', 'wall_attack_b']:  # wall* = Corrin's Dragon Lunge pinned in the ground / wall, then the kick
         base.append(sp + '_' + suf)
+# Marth / Lucina / Roy / Chrom side B (Dancing Blade / Double-Edge Dance): its hits by number and direction
+base += [sp + h for sp in ('special_s', 'special_air_s') for h in ('1', '2_hi', '2_lw', '3_hi', '3_s', '3_lw', '4_hi', '4_s', '4_lw')]
 for n in base:
     MOT[h40(n)] = n
 
