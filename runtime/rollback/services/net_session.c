@@ -1252,6 +1252,15 @@ void rbn_start(long long f0) {
         if (!g_rbs_loose || (lw && lw[0] == '0')) InterlockedExchange(&g_rbs_match_tx, 0); }
     if (g_rbs_fighter) rbs_hist_reset();                 /* (2026-11-02) a fighter with spectators: its pad history from frame 1 */
     if (g_spec) spec_start();
+    {   /* (2026-12-08, owner) the Ranked Room easter egg: 1 match in 50 (by its id: the same for both fighters and its spectators)
+         * plays ranked_egg.mp3 instead of the stage music (nnaudio.c); not in a tournament set nor a replay. SSBU_EGG=1/0 forces it. */
+        void nnaudio_egg(int on, uint32_t match_id); int net_hall_member(void), rpl_play_active(void);
+        const char *eg = getenv("SSBU_EGG");
+        int ranked = g_spec ? (g_spec_hall && !g_spec_tq) : (net_hall_member() && !g_hs_tq);
+        uint32_t h = g_match_id * 2654435761u; h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12;
+        int egg = eg && eg[0] ? eg[0] != '0' : (ranked && rpl_play_active() != 2 && h % 50 == 7);
+        if (egg) nnaudio_egg(1, g_match_id);
+    }
     printf("[rbnet] match %d (id %08x) start at frame %lld: local player %d, input delay %d frames (round trip %.1f ms, best %.1f ms)\n", g_match_n, g_match_id, f0, g_local + 1, g_delay,
            g_rtt_us > 0 ? g_rtt_us / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0);
     fflush(stdout);
@@ -1689,6 +1698,7 @@ double rbn_offset_ms(void) { return rb_ts_offset() / 1000.0; }
  * belongs to one match starts over (input queues and frames at the next rbn_start, checksums, counters, the block check,
  * received messages not drained yet); the round trip, the pings and the transport stay. */
 void rbn_match_reset(void) {
+    { void nnaudio_egg(int on, uint32_t match_id); nnaudio_egg(0, 0); }      /* (2026-12-08) the easter egg's song ends with its match */
     g_started = 0; g_peer_started = 0; g_f0 = 0; InterlockedExchange(&g_peer_mode, -1); g_peer_ack = 0; g_sent_newest = 0;
     g_stat_pred = g_stat_padget = g_stat_mis = 0; g_ts_n = 0; g_ts_extra = 0; g_ts_left = 0; lt_reset();
     g_ask_until = 0; g_ask_win0_f = g_ask_win0_mis = 0; g_ask_last_f = g_raise_last_f = -100000; g_asks = g_raises = 0; g_peer_ask_prev = 1;

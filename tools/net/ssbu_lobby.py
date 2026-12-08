@@ -206,7 +206,7 @@ except (ImportError, OSError):
     replays_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "3.2"
+LOBBY_VERSION = "3.3"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -3849,8 +3849,8 @@ def game_charas(g):
 ICON_NAME_RE = re.compile(r"^[a-z0-9_]{1,24}$")
 
 
-MEDIA_NAME_RE = re.compile(r"^[a-z0-9_-]{1,40}\.(rgba|png|dll)$")     # (dll: libopus-0.dll, the music; run.py checks its pinned SHA-256)
-MEDIA_MOST = 4 * 1024 * 1024
+MEDIA_NAME_RE = re.compile(r"^[a-z0-9_-]{1,40}\.(rgba|png|dll|mp3)$")     # (dll: libopus-0.dll, the music; run.py checks its pinned SHA-256; mp3: ranked_egg.mp3, the Ranked Room easter egg)
+MEDIA_MOST = 8 * 1024 * 1024
 
 
 def media_list(folder):

@@ -1042,7 +1042,7 @@ def fetch_server_media(url, work):
     if not isinstance(listed, dict):
         return
     for name, info in listed.items():
-        if not (isinstance(info, dict) and re.match(r'^[a-z0-9_-]{1,40}\.(rgba|png|dll)$', name)):
+        if not (isinstance(info, dict) and re.match(r'^[a-z0-9_-]{1,40}\.(rgba|png|dll|mp3)$', name)):
             continue
         if name.endswith('.dll') and name != 'libopus-0.dll':
             continue
