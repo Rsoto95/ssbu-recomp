@@ -8,7 +8,7 @@
  * <id>.ssbr / get_err.txt. With no server (or no answer) the list is this PC's own files.
  *
  * Opened from the Ranked Room's screen (Y, while free). A: watch (the game goes from the main menu to the fight, played
- * from the file: replay.c), Y: search a player's name, B: back to the Ranked Room. Down past the last row: older ones.
+ * from the file: replay.c), Y: search a player's name, X: the filters (2026-12-07, below), B: back to the Ranked Room. Down past the last row: older ones.
  * While a replay plays: A (or +) pause, Up (or R) faster (x2 x3 x4), Down (or L) slower, Left: back 15 s, Z / ZR (or ZL):
  * back 5 s (up to 30 s), hold B: leave. (2026-12-06: the D-pad, A and Z, which a GameCube pad has too.) At its end the screen comes back.
  * (2026-12-06) The takeover: Y plays player 1, X player 2 from that moment (this PC's pad, the other fighter keeps the
@@ -61,6 +61,103 @@ static char g_rs_q[48], g_rs_q_new[48], g_rs_msg[200];
 static int g_rs_reopen;                                 /* a replay is over: the screen again once the main menu is up */
 static ULONGLONG g_rs_b_t0;                             /* B held while a replay plays */
 static int g_rs_flagged;                                /* it was seen to differ from the fight: marked once */
+/* (2026-12-07, owner: "filtros que sean faciles de usar, por usuario, por personaje, por fecha y demas") THE FILTERS. X opens
+ * the panel; Up / Down a row, Left / Right its value (held: it runs), A types a name (Player, Rival) or clears all, B closes
+ * it and the list comes again with them. The player is the search's name (g_rs_q); every filter is of that player's side:
+ *   Player / Rival   Any, Me (this PC's ranked name), the Custom Room's players, or a typed name
+ *   Player's fighter / Rival's fighter   Any or one of the hall's fighters        Stage   Any or a legal stage
+ *   When   any time, the last 24 hours, 7 days, 30 days          Result   any, the player won, the player lost
+ * The server applies them (replays.py ReplayStore.list, through run.py: the third field of want_list.txt); with no server,
+ * this PC's own files are filtered here (the stage is not in a file's summary: that filter is left out there). */
+static int rs_has(const char *s, const char *q);
+static char g_rf_vs[48];                                /* the rival's name ("" any) */
+static int g_rf_fighter = -1, g_rf_ofighter = -1;      /* k_hall_fighters index, -1 any */
+static int g_rf_stage = -1;                             /* k_hall_stages index (not Random), -1 any */
+static int g_rf_days, g_rf_result;                      /* g_rf_days: index of k_rf_days; g_rf_result: 0 any, 1 won, 2 lost */
+static int g_rf_open, g_rf_row, g_rf_dirty;             /* the panel shown; its row; something changed (the list again at its close) */
+static int g_rs_q_for;                                  /* the keyboard types: 0 the player, 1 the rival */
+static ULONGLONG g_rf_hold_t, g_rf_rep_t;               /* Left / Right held: when, the last step */
+static const struct { int days; const char *name; } k_rf_days[] = {{0, "Any time"}, {1, "Last 24 hours"}, {7, "Last 7 days"}, {30, "Last 30 days"}};
+#define RF_DAYS ((int)(sizeof k_rf_days / sizeof k_rf_days[0]))
+static const char *const k_rf_result[3] = {"Any result", "The player won", "The player lost"};
+enum { RF_PLAYER, RF_RIVAL, RF_FIGHTER, RF_OFIGHTER, RF_STAGE, RF_WHEN, RF_RESULT, RF_CLEAR, RF_ROWS };
+static int rf_nstages(void) { int n = 0; for (int i = 0; i < HALL_STAGES; i++) if (strcmp(k_hall_stages[i].id, "random")) n = i + 1; return n; }
+static int rf_active(void) { return g_rs_q[0] || g_rf_vs[0] || g_rf_fighter >= 0 || g_rf_ofighter >= 0 || g_rf_stage >= 0 || g_rf_days || g_rf_result; }
+static void rf_clear(void) { g_rs_q[0] = g_rf_vs[0] = 0; g_rf_fighter = g_rf_ofighter = g_rf_stage = -1; g_rf_days = g_rf_result = 0; g_rf_dirty = 1; }
+static void rf_summary(char *out, size_t n) {           /* "Ana vs Beto · Mario · Battlefield · Last 7 days · won" */
+    size_t o = 0; out[0] = 0;
+#define RF_ADD(...) do { if (o < n) { if (o) o += (size_t)snprintf(out + o, n - o, "  |  "); if (o < n) o += (size_t)snprintf(out + o, n - o, __VA_ARGS__); } } while (0)
+    if (g_rs_q[0] && g_rf_vs[0]) RF_ADD("%s vs %s", g_rs_q, g_rf_vs); else if (g_rs_q[0]) RF_ADD("%s", g_rs_q); else if (g_rf_vs[0]) RF_ADD("against %s", g_rf_vs);
+    if (g_rf_fighter >= 0) RF_ADD("as %s", k_hall_fighters[g_rf_fighter].name);
+    if (g_rf_ofighter >= 0) RF_ADD("against %s", k_hall_fighters[g_rf_ofighter].name);
+    if (g_rf_stage >= 0) RF_ADD("%s", k_hall_stages[g_rf_stage].name);
+    if (g_rf_days) RF_ADD("%s", k_rf_days[g_rf_days].name);
+    if (g_rf_result) RF_ADD("%s", g_rf_result == 1 ? "won" : "lost");
+#undef RF_ADD
+}
+/* the names Left / Right goes through: "" (any), this PC's own, then the Custom Room's players (as the lobby gives them) */
+static int rf_names(char out[][33], int max) {
+    static NetHall h; net_hall_get(&h);
+    int n = 0;
+    if (n < max) out[n++][0] = 0;
+    if (h.known) {
+        const char *me = net_hall_name(&h, h.me);
+        if (me && me[0] && n < max) snprintf(out[n++], 33, "%s", me);
+        for (int i = 0; i < h.nmembers && n < max; i++) {
+            const char *m = h.members[i].name; int dup = !m[0];
+            for (int k = 1; k < n && !dup; k++) if (!_stricmp(out[k], m)) dup = 1;
+            if (!dup) snprintf(out[n++], 33, "%s", m);
+        }
+    }
+    return n;
+}
+static void rf_step_name(char *field, size_t fn, int dir) {
+    static char names[NET_HALL_MEMBERS + 2][33];
+    int n = rf_names(names, NET_HALL_MEMBERS + 2), at = -1;
+    for (int i = 0; i < n; i++) if (!_stricmp(names[i], field)) { at = i; break; }
+    at = at < 0 ? (dir > 0 ? 1 % n : 0) : (at + dir + n) % n;           /* (a typed name not in the list: the next one is Me / Any) */
+    snprintf(field, fn, "%s", names[at]);
+}
+static void rf_step(int row, int dir) {                 /* Left (-1) / Right (+1) on a row */
+    int ns = rf_nstages();
+    switch (row) {
+    case RF_PLAYER: rf_step_name(g_rs_q, sizeof g_rs_q, dir); break;
+    case RF_RIVAL: rf_step_name(g_rf_vs, sizeof g_rf_vs, dir); break;
+    case RF_FIGHTER: g_rf_fighter = (g_rf_fighter + 1 + dir + HALL_FIGHTERS + 1) % (HALL_FIGHTERS + 1) - 1; break;
+    case RF_OFIGHTER: g_rf_ofighter = (g_rf_ofighter + 1 + dir + HALL_FIGHTERS + 1) % (HALL_FIGHTERS + 1) - 1; break;
+    case RF_STAGE: g_rf_stage = (g_rf_stage + 1 + dir + ns + 1) % (ns + 1) - 1; break;
+    case RF_WHEN: g_rf_days = (g_rf_days + dir + RF_DAYS) % RF_DAYS; break;
+    case RF_RESULT: g_rf_result = (g_rf_result + dir + 3) % 3; break;
+    default: return;
+    }
+    g_rf_dirty = 1;
+}
+/* the third field of want_list.txt: key=value pairs joined by \x1f (run.py replay_agent) */
+static void rf_query(char *out, size_t n) {
+    size_t o = 0; out[0] = 0;
+#define RF_KV(k, v) do { if (o < n) o += (size_t)snprintf(out + o, n - o, "%s%s=%s", o ? "\x1f" : "", k, v); } while (0)
+    if (g_rf_vs[0]) RF_KV("vs", g_rf_vs);
+    if (g_rf_fighter >= 0) RF_KV("fighter", k_hall_fighters[g_rf_fighter].id);
+    if (g_rf_ofighter >= 0) RF_KV("ofighter", k_hall_fighters[g_rf_ofighter].id);
+    if (g_rf_stage >= 0) RF_KV("stage", k_hall_stages[g_rf_stage].id);
+    if (g_rf_days) { char d[8]; snprintf(d, sizeof d, "%d", k_rf_days[g_rf_days].days); RF_KV("days", d); }
+    if (g_rf_result) RF_KV("result", g_rf_result == 1 ? "won" : "lost");
+#undef RF_KV
+}
+/* this PC's own file against the filters (no server): a side s, the player, for which all of them hold */
+static int rf_local_ok(const RsRow *r, const uint64_t ch[2]) {
+    if (g_rf_days && r->created < (long long)time(NULL) - (long long)k_rf_days[g_rf_days].days * 86400) return 0;
+    for (int s = 0; s < 2; s++) {
+        int o = 1 - s;
+        if (g_rs_q[0] && !rs_has(r->name[s], g_rs_q)) continue;
+        if (g_rf_vs[0] && !rs_has(r->name[o], g_rf_vs)) continue;
+        if (g_rf_fighter >= 0 && tt_fighter_of(ch[s]) != g_rf_fighter) continue;
+        if (g_rf_ofighter >= 0 && tt_fighter_of(ch[o]) != g_rf_ofighter) continue;
+        if ((g_rf_result == 1 && r->winner != s) || (g_rf_result == 2 && r->winner != o)) continue;
+        return 1;
+    }
+    return 0;
+}
 
 static int rs_has(const char *s, const char *q) {      /* q in s, case ignored (ASCII) */
     for (; *s; s++) { size_t k = 0; while (q[k] && s[k] && tolower((unsigned char)s[k]) == tolower((unsigned char)q[k])) k++; if (!q[k]) return 1; }
@@ -88,14 +185,16 @@ static void rs_fighter(const char *hex, char *art, size_t n) {          /* a ui_
     if (i >= 0) snprintf(art, n, "%s", k_hall_fighters[i].id);
 }
 static void rs_ask_list(int older) {
-    char t[100];
+    char t[320];
     if (!older) { g_rs_n = 0; g_rs_row = 0; g_rs_more = 0; g_rs_local = 0; }
     long long before = older && g_rs_n ? g_rs_rows[g_rs_n - 1].id : 0;
     rs_remove("list.tsv"); rs_remove("list_err.txt");
-    snprintf(t, sizeof t, "%lld\t%s", before, g_rs_q);
+    char fq[200]; rf_query(fq, sizeof fq);              /* (2026-12-07) the filters: a third field (older run.py: ignored) */
+    snprintf(t, sizeof t, "%lld\t%s\t%s", before, g_rs_q, fq);
     rs_write("want_list.txt", t);
     g_rs_state = 1; g_rs_t = GetTickCount64(); g_rs_msg[0] = 0;
-    printf("menu: replays: the list asked for (older than %lld, search \"%s\")\n", before, g_rs_q); fflush(stdout);
+    for (char *p = fq; *p; p++) if (*p == '\x1f') *p = ' ';
+    printf("menu: replays: the list asked for (older than %lld, search \"%s\", filters \"%s\")\n", before, g_rs_q, fq); fflush(stdout);
 }
 static void rs_take_list(void) {                        /* list.tsv (replays.py ReplayStore.tsv) */
     static char buf[256 * 1024];
@@ -129,8 +228,8 @@ static void rs_list_local(const char *why) {            /* no server: this PC's 
             rs_path(r->path, sizeof r->path, fd.cFileName);
             uint64_t ch[2], cr; uint32_t fr;
             if (!rpl_file_summary(r->path, r->name, &fr, &cr, &r->winner, r->stocks, ch)) continue;
-            if (g_rs_q[0] && !rs_has(r->name[0], g_rs_q) && !rs_has(r->name[1], g_rs_q)) continue;
             r->frames = fr; r->created = (long long)cr;
+            if (!rf_local_ok(r, ch)) continue;          /* (2026-12-07) the player's name and the filters */
             { char bad[300]; snprintf(bad, sizeof bad, "%s.bad", fd.cFileName); r->suspect = rs_exists(bad); }
             for (int i = 0; i < 2; i++) { int fi = tt_fighter_of(ch[i]); if (fi >= 0) { snprintf(r->art[i], 24, "%s", k_hall_fighters[fi].id); snprintf(r->fighter[i], 24, "%s", k_hall_fighters[fi].name); } }
             g_rs_n++;
@@ -145,13 +244,14 @@ static void rs_show(int on, const char *why) {
     if (on == (g_rs_open != 0)) return;
     InterlockedExchange(&g_rs_open, on ? 1 : 0);
     InterlockedExchange(&g_guard, 1);                    /* (closing: nothing reaches the game until every button is up) */
-    if (!on) g_closed_at = g_frame;
+    if (!on) { g_closed_at = g_frame; g_rf_open = 0; }   /* (the filters stay for the next visit of this session) */
     if (on) rs_ask_list(0);
     printf("menu: replays screen %s (%s)\n", on ? "opened" : "closed", why); fflush(stdout);
 }
 static DWORD WINAPI rs_search_thread(LPVOID) {
-    wchar_t out[48] = L"", init[48]; MultiByteToWideChar(CP_UTF8, 0, g_rs_q, -1, init, 48);
-    int r = osk_run(L"Search replays", L"A player's name (empty: every replay)", init, 32, 0, 0, out);
+    wchar_t out[48] = L"", init[48]; MultiByteToWideChar(CP_UTF8, 0, g_rs_q_for ? g_rf_vs : g_rs_q, -1, init, 48);
+    int r = g_rs_q_for ? osk_run(L"Filter: the rival", L"The rival's name (empty: any rival)", init, 32, 0, 0, out)
+                       : osk_run(L"Search replays", L"A player's name (empty: every replay)", init, 32, 0, 0, out);
     if (r == 1) WideCharToMultiByte(CP_UTF8, 0, out, -1, g_rs_q_new, sizeof g_rs_q_new, NULL, NULL);
     InterlockedExchange(&g_rs_q_done, r == 1 ? 1 : 2);
     InterlockedExchange(&g_rs_q_busy, 0);
@@ -248,8 +348,32 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
     if (!g_rs_open) return 0;
     if (g_open) { rs_show(0, "F1 opened"); return 0; }
     LONG qd = InterlockedExchange(&g_rs_q_done, 0);
-    if (qd == 1) { snprintf(g_rs_q, sizeof g_rs_q, "%s", g_rs_q_new); rs_ask_list(0); }
+    if (qd == 1) {
+        if (g_rs_q_for) snprintf(g_rf_vs, sizeof g_rf_vs, "%s", g_rs_q_new); else snprintf(g_rs_q, sizeof g_rs_q, "%s", g_rs_q_new);
+        if (g_rf_open) g_rf_dirty = 1; else rs_ask_list(0);      /* (2026-12-07) typed in the filters' panel: the list at its close */
+    }
     if (g_rs_q_busy) return 1;
+    if (g_rf_open) {                                     /* (2026-12-07) the filters' panel */
+        if (down & BIT(B_UP)) g_rf_row = (g_rf_row + RF_ROWS - 1) % RF_ROWS;
+        if (down & BIT(B_DOWN)) g_rf_row = (g_rf_row + 1) % RF_ROWS;
+        int dir = (down & BIT(B_LEFT)) ? -1 : (down & BIT(B_RIGHT)) ? 1 : 0;
+        ULONGLONG t_ = GetTickCount64();
+        if (dir) g_rf_hold_t = g_rf_rep_t = t_;
+        else if ((b & (BIT(B_LEFT) | BIT(B_RIGHT))) && t_ - g_rf_hold_t > 350 && t_ - g_rf_rep_t > 70) { dir = (b & BIT(B_LEFT)) ? -1 : 1; g_rf_rep_t = t_; }      /* held: it runs */
+        if (dir) rf_step(g_rf_row, dir);
+        if (down & BIT(B_A)) {
+            if (g_rf_row == RF_PLAYER || g_rf_row == RF_RIVAL) { g_rs_q_for = g_rf_row == RF_RIVAL; InterlockedExchange(&g_rs_q_busy, 1); CloseHandle(CreateThread(NULL, 0, rs_search_thread, NULL, 0, NULL)); }
+            else if (g_rf_row == RF_CLEAR) rf_clear();
+            else rf_step(g_rf_row, 1);
+        }
+        if (down & (BIT(B_B) | BIT(B_X))) {
+            g_rf_open = 0;
+            char s[200]; rf_summary(s, sizeof s);
+            printf("menu: replays: filters closed (%s)%s\n", s[0] ? s : "none", g_rf_dirty ? ": the list again" : ""); fflush(stdout);
+            if (g_rf_dirty) { g_rf_dirty = 0; rs_ask_list(0); }
+        }
+        return 1;
+    }
     ULONGLONG now = GetTickCount64();
     if (g_rs_state == 1) {                               /* the list asked for */
         if (rs_exists("list.tsv")) rs_take_list();
@@ -283,8 +407,8 @@ static int replay_screen_tick(uint64_t b, uint64_t down) {
             }
         }
     }
-    if (down & BIT(B_Y)) { InterlockedExchange(&g_rs_q_busy, 1); CloseHandle(CreateThread(NULL, 0, rs_search_thread, NULL, 0, NULL)); }
-    if (down & BIT(B_X)) { if (g_rs_q[0]) { g_rs_q[0] = 0; rs_ask_list(0); } }
+    if (down & BIT(B_Y)) { g_rs_q_for = 0; InterlockedExchange(&g_rs_q_busy, 1); CloseHandle(CreateThread(NULL, 0, rs_search_thread, NULL, 0, NULL)); }
+    if (down & BIT(B_X)) { g_rf_open = 1; g_rf_dirty = 0; printf("menu: replays: filters opened\n"); fflush(stdout); }      /* (2026-12-07) was: X = every replay (now: the panel's Clear all) */
     if (down & BIT(B_B)) {
         rs_show(0, "B");
         NetHall h; net_hall_get(&h);
@@ -311,8 +435,12 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
     dl->AddRectFilledMultiColor(ImVec2(0, y0), ImVec2(W, y1), IM_COL32(0, 0, 0, 60), IM_COL32(0, 0, 0, 60), IM_COL32(0, 0, 0, 215), IM_COL32(0, 0, 0, 215));
     char t[160], a[24], z[24]; rs_time(a, sizeof a, cur); rs_time(z, sizeof z, frames);
     float fs = H * 0.026f, x = W * 0.03f, ty = y0 + H * 0.012f;
-    hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(255, 205, 60, 255), "REPLAY");
-    x += hs_w(f, fs, "REPLAY") + W * 0.015f;
+    {   char rt_[32] = "REPLAY"; const char *fp_ = rpl_play_file(), *nm_ = fp_ ? fp_ : "";      /* (2026-12-07) "REPLAY #406": the server's number (<id>.ssbr) */
+        for (const char *q_ = nm_; *q_; q_++) if (*q_ == '/' || *q_ == '\\') nm_ = q_ + 1;
+        long long id_ = 0; const char *p_ = nm_; while (*p_ >= '0' && *p_ <= '9') id_ = id_ * 10 + (*p_++ - '0');
+        if (id_ > 0 && !strcmp(p_, ".ssbr")) snprintf(rt_, sizeof rt_, "REPLAY #%lld", id_);
+        hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(255, 205, 60, 255), rt_);
+        x += hs_w(f, fs, rt_) + W * 0.015f; }
     snprintf(t, sizeof t, "%s  vs  %s", names[0][0] ? names[0] : "Player 1", names[1][0] ? names[1] : "Player 2");
     hs_text(dl, f, fs, ImVec2(x, ty), IM_COL32(245, 245, 250, 255), t);
     if (rpl_play_desynced() && !rpl_play_taken()) {      /* (2026-12-06) red, over the bar */
@@ -405,6 +533,48 @@ static void draw_replay_bar(void) {                     /* while a replay plays:
         hs_button(dl, f, bs, &bx, by, "Y", y_); hs_button(dl, f, bs, &bx, by, "X", x_); }
     hs_button(dl, f, bs, &bx, by, "B", "Hold to leave");
 }
+/* (2026-12-07) the filters' panel, over the list: one row a filter, "<  value  >", the fighters with their picture */
+static void draw_replay_filters(ImDrawList *dl, ImFont *f, float W, float H) {
+    const ImU32 white = IM_COL32(245, 245, 250, 255), dim = IM_COL32(160, 165, 185, 255), amber = IM_COL32(255, 205, 60, 255);
+    float px = W * 0.2f, pw = W * 0.6f, py = H * 0.16f, rh = H * 0.072f, ph = rh * RF_ROWS + H * 0.1f;
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H * 0.918f), IM_COL32(0, 0, 0, 120));
+    hs_slant(dl, ImVec2(px, py), ImVec2(px + pw, py + ph), H * 0.012f, IM_COL32(30, 28, 62, 245), IM_COL32(20, 18, 44, 245));
+    hs_slant_edge(dl, ImVec2(px, py), ImVec2(px + pw, py + ph), H * 0.012f, IM_COL32(110, 96, 200, 255), H * 0.002f);
+    hs_text(dl, f, H * 0.036f, ImVec2(px + pw * 0.04f, py + H * 0.02f), amber, "FILTERS");
+    static const char *const labels[RF_ROWS] = {"Player", "Rival", "Player's fighter", "Rival's fighter", "Stage", "When", "Result", ""};
+    for (int i = 0; i < RF_ROWS; i++) {
+        float y = py + H * 0.08f + i * rh, fs = H * 0.028f, ty = y + (rh - fs) * 0.5f;
+        int sel = g_rf_row == i;
+        if (sel) hs_slant(dl, ImVec2(px + pw * 0.02f, y + rh * 0.06f), ImVec2(px + pw * 0.98f, y + rh * 0.94f), H * 0.01f, IM_COL32(120, 70, 215, 255), IM_COL32(80, 40, 160, 255));
+        if (i == RF_CLEAR) {
+            const char *c = rf_active() ? "Clear all filters" : "Clear all filters (none on)";
+            hs_text(dl, f, fs, ImVec2(px + (pw - hs_w(f, fs, c)) * 0.5f, ty), rf_active() ? white : dim, c);
+            continue;
+        }
+        hs_text(dl, f, fs, ImVec2(px + pw * 0.05f, ty), sel ? white : dim, labels[i]);
+        char v[80]; const char *art = NULL; int any = 0;
+        switch (i) {
+        case RF_PLAYER: any = !g_rs_q[0]; snprintf(v, sizeof v, "%s", any ? "Any" : g_rs_q); break;
+        case RF_RIVAL: any = !g_rf_vs[0]; snprintf(v, sizeof v, "%s", any ? "Any" : g_rf_vs); break;
+        case RF_FIGHTER: any = g_rf_fighter < 0; snprintf(v, sizeof v, "%s", any ? "Any" : k_hall_fighters[g_rf_fighter].name); if (!any) art = k_hall_fighters[g_rf_fighter].id; break;
+        case RF_OFIGHTER: any = g_rf_ofighter < 0; snprintf(v, sizeof v, "%s", any ? "Any" : k_hall_fighters[g_rf_ofighter].name); if (!any) art = k_hall_fighters[g_rf_ofighter].id; break;
+        case RF_STAGE: any = g_rf_stage < 0; snprintf(v, sizeof v, "%s", any ? "Any" : k_hall_stages[g_rf_stage].name); break;
+        case RF_WHEN: any = !g_rf_days; snprintf(v, sizeof v, "%s", k_rf_days[g_rf_days].name); break;
+        default: any = !g_rf_result; snprintf(v, sizeof v, "%s%s", k_rf_result[g_rf_result], g_rf_result && !g_rs_q[0] ? " (choose a Player)" : ""); break;
+        }
+        char fit[80]; hs_fit(fit, sizeof fit, f, fs, pw * 0.38f, v);
+        float vx1 = px + pw * 0.93f, vw = hs_w(f, fs, fit), vx0 = vx1 - vw;
+        if (art) { float sq = rh * 0.8f; float ax = vx0 - sq - pw * 0.015f; hs_slant_image(dl, ART_SQUARE, art, ImVec2(ax, y + rh * 0.1f), ImVec2(ax + sq, y + rh * 0.9f), 0, IM_COL32(255, 255, 255, 255)); }
+        hs_text(dl, f, fs, ImVec2(vx0, ty), any ? dim : amber, fit);
+        if (sel) { hs_text(dl, f, fs, ImVec2(px + pw * 0.45f, ty), white, "<"); hs_text(dl, f, fs, ImVec2(px + pw * 0.955f, ty), white, ">"); }
+    }
+    float bx = W * 0.035f, by = H * 0.955f, bs = H * 0.026f;
+    hs_button(dl, f, bs, &bx, by, "Up/Down", "Choose");
+    hs_button(dl, f, bs, &bx, by, "Left/Right", "Change (hold: fast)");
+    if (g_rf_row == RF_PLAYER || g_rf_row == RF_RIVAL) hs_button(dl, f, bs, &bx, by, "A", "Type a name");
+    else if (g_rf_row == RF_CLEAR) hs_button(dl, f, bs, &bx, by, "A", "Clear all");
+    hs_button(dl, f, bs, &bx, by, "B", "Done: show the replays");
+}
 static void draw_replay_screen(void) {
     draw_replay_bar();
     if (!g_rs_open) return;
@@ -414,9 +584,10 @@ static void draw_replay_screen(void) {
                 panel = IM_COL32(30, 28, 62, 235), edge = IM_COL32(110, 96, 200, 255), sel_fill = IM_COL32(120, 70, 215, 255);
     hs_background(dl, W, H);
     hs_text_outline(dl, f, H * 0.07f, ImVec2(W * 0.035f, H * 0.04f), white, IM_COL32(110, 0, 10, 255), "REPLAYS");
-    {   char t[120];
-        if (g_rs_q[0]) snprintf(t, sizeof t, "Fights of \"%s\"", g_rs_q); else snprintf(t, sizeof t, "%s", g_rs_local ? "The fights kept on this PC" : "Every online fight of the group, newest first");
-        hs_text(dl, f, H * 0.028f, ImVec2(W * 0.035f, H * 0.125f), dim, t); }
+    {   char t[260], s[200]; rf_summary(s, sizeof s);      /* (2026-12-07) the filters in use */
+        if (s[0]) snprintf(t, sizeof t, "Filters: %s", s); else snprintf(t, sizeof t, "%s", g_rs_local ? "The fights kept on this PC" : "Every online fight of the group, newest first");
+        char fit[260]; hs_fit(fit, sizeof fit, f, H * 0.028f, W * 0.93f, t);
+        hs_text(dl, f, H * 0.028f, ImVec2(W * 0.035f, H * 0.125f), s[0] ? amber : dim, fit); }
     const float lx = W * 0.035f, lw = W * 0.93f, rh = H * 0.082f, gap = H * 0.008f, top = H * 0.175f;
     int rows = g_rs_n + (g_rs_more ? 1 : 0), show = 8, first = g_rs_row >= show - 1 ? g_rs_row - (show - 2) : 0;
     if (first > rows - show) first = rows - show > 0 ? rows - show : 0;
@@ -448,20 +619,25 @@ static void draw_replay_screen(void) {
             const char *sx_ = "POSSIBLY CORRUPTED"; float ss_ = H * 0.02f;
             hs_text(dl, f, ss_, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.024f, t) - hs_w(f, ss_, sx_) - lw * 0.02f, y + rh * 0.16f), IM_COL32(255, 80, 70, 255), sx_);
         }
-        snprintf(t, sizeof t, "%s   %s", len_, when);
+        if (r->id > 0) snprintf(t, sizeof t, "#%lld   %s   %s", r->id, len_, when);      /* (2026-12-07, owner: the match number, to find the one an analysis names) */
+        else snprintf(t, sizeof t, "%s   %s", len_, when);
         hs_text(dl, f, H * 0.021f, ImVec2(lx + lw * 0.985f - hs_w(f, H * 0.021f, t), y + rh * 0.56f), dim, t);
     }
     const char *st = g_rs_msg;
     if (g_rs_q_busy) st = "Type a player's name on the keyboard...";
     else if (g_rs_state == 1 && !g_rs_n) st = "Asking the server for the replays...";
     else if (g_rs_state == 2) st = "Downloading the replay... (B: stop)";
-    else if (!st[0] && !g_rs_n) st = g_rs_q[0] ? "No replays of that player." : "No replays yet: every online fight is kept here when it ends.";
+    else if (!st[0] && !g_rs_n) st = rf_active() ? "No replays with these filters: press X to change them." : "No replays yet: every online fight is kept here when it ends.";
+    if (g_rf_open && !g_rs_q_busy) st = "";
     if (st[0]) { float s = H * 0.026f; hs_text(dl, f, s, ImVec2((W - hs_w(f, s, st)) * 0.5f, H * 0.87f), amber, st); }
     dl->AddRectFilledMultiColor(ImVec2(0, H * 0.918f), ImVec2(W, H), IM_COL32(0, 0, 0, 90), IM_COL32(0, 0, 0, 90), IM_COL32(0, 0, 0, 200), IM_COL32(0, 0, 0, 200));
     float bx = W * 0.035f, by = H * 0.955f, bs = H * 0.026f;
-    hs_button(dl, f, bs, &bx, by, "A", "Watch");
-    hs_button(dl, f, bs, &bx, by, "Y", "Search a player");
-    if (g_rs_q[0]) hs_button(dl, f, bs, &bx, by, "X", "Every replay");
-    hs_button(dl, f, bs, &bx, by, "B", "Back");
+    if (g_rf_open) draw_replay_filters(dl, f, W, H);
+    else {
+        hs_button(dl, f, bs, &bx, by, "A", "Watch");
+        hs_button(dl, f, bs, &bx, by, "X", rf_active() ? "Filters (on)" : "Filters");
+        hs_button(dl, f, bs, &bx, by, "Y", "Search a player");
+        hs_button(dl, f, bs, &bx, by, "B", "Back");
+    }
     if (g_rs_state == 2 || (g_rs_state == 1 && !g_rs_n)) hs_spinner(dl, ImVec2(W * 0.5f, H * 0.8f), H * 0.02f, gold);
 }

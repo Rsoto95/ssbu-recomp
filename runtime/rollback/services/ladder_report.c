@@ -114,6 +114,17 @@ void ladder_fight_off(void) {
         fflush(stdout); }
     r.frames = (uint32_t)s.frame;
     r.desyncs = (uint32_t)rbn_desyncs();
+    /* (2026-12-06, owner: "cuando haya un desync que no van a contar puntos avisale en un warning a los jugadores") the
+     * lobby never counts a game with a desync (ladder.py check: "desync"): the players are told here, at the end of it,
+     * instead of finding out from their points */
+    if (r.desyncs) {
+        void menu_popup(const char *title, const char *text);
+        menu_popup("Desync: this game is not counted",
+                   net_tourney_in_match()
+                       ? "The two games stopped showing the same match (a desync).\nThis tournament game is not counted: choose Play again or Dispute on the Tournament screen."
+                       : "The two games stopped showing the same match (a desync).\nThe points of this game are NOT counted: nobody wins or loses points.");
+        printf("[online] result: %u desynced frames: the players are told the game is not counted\n", r.desyncs); fflush(stdout);
+    }
     if (gone) r.flags |= NET_LADDER_F_DISCONNECT;
     if (pad_lost) r.flags |= NET_LADDER_F_PAD_LOST;
     if (stalled) r.flags |= NET_LADDER_F_PEER_STALLED;

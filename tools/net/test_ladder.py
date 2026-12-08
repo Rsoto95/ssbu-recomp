@@ -330,22 +330,27 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Platino I")
 
     def test_platino_decays_after_three_idle_days(self):
-        """(2026-12-03, rule 1) Platino or above: 15 points a day after 3 idle days, down to Oro I's line; a game resets it"""
+        """(2026-12-06, rule 1) Platino or above: 25 points as 3 idle days are complete, then 25 a day, down to Oro I's line"""
         self.counted(self.a, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
         self.set_rating(self.a, 1700)
         self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Platino II")
         self.ld.db.execute("UPDATE players SET played = ? WHERE id = ?", (self.clock.t, self.a))
         self.ld.db.commit()
-        self.clock.t += 3 * LD.DAY + 60
-        self.assertEqual(self.ld.decay(), [])                                   # (3 days: still the grace)
-        self.clock.t += LD.DAY
+        self.clock.t += 3 * LD.DAY - 60
+        self.assertEqual(self.ld.decay(), [])                                   # (not yet 3 days: still the grace)
+        self.clock.t += 120
         out = self.ld.decay()
-        self.assertEqual([(n, l) for n, l, _, _ in out], [("Roberto", 15.0)])
+        self.assertEqual([(n, l) for n, l, _, _ in out], [("Roberto", 25.0)])  # (3 days complete: charged at once)
         self.assertEqual(self.ld.decay(), [])                                   # (the same day: once)
         self.clock.t += 2 * LD.DAY
         self.ld.decay()
-        self.assertAlmostEqual(self.ld.player(self.a)[1], 1700 - 45)
+        self.assertAlmostEqual(self.ld.player(self.a)[1], 1700 - 75)
+        self.assertEqual(LD.rank_name(self.ld.update_rank(self.a)), "Oro I")    # (1625: in Oro, the decay stops)
         self.clock.t += 30 * LD.DAY
+        self.assertEqual(self.ld.decay(), [])
+        self.set_rating(self.a, 1660)
+        self.ld.update_rank(self.a)
+        self.clock.t += 5 * LD.DAY
         out = self.ld.decay()
         self.assertAlmostEqual(self.ld.player(self.a)[1], LD.DECAY_FLOOR)       # (never under Oro I's line)
         self.assertEqual(LD.rank_name(out[0][3]), "Oro I")
@@ -353,7 +358,7 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(self.ld.decay(), [])                                   # (Oro: no decay)
 
     def test_only_games_against_its_level_keep_the_decay_away(self):
-        """(2026-12-03, rule 1) games against one 300+ below do not count as activity; one against its level does"""
+        """(2026-12-03, rule 1) games against one 300+ below do not count as activity (nor, since 2026-12-07, one rival alone)"""
         for acc in (self.a, self.b):
             self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
         self.set_rating(self.a, 1750)
@@ -364,13 +369,88 @@ class LadderTest(unittest.TestCase):
         self.clock.t += 3 * LD.DAY + 60
         self.play(90, 0)                                                        # (a game against one far below)
         self.clock.t += LD.DAY
-        self.assertEqual([(n, l) for n, l, _, _ in self.ld.decay()], [("Roberto", 15.0)])
+        self.assertEqual([(n, l) for n, l, _, _ in self.ld.decay()], [("Roberto", 50.0)])   # (days 3 and 4)
         self.set_rating(self.b, 1700)                                           # (now FreDy is at its level)
         self.play(91, 1)
+        self.assertEqual(self.ld.level_rivals(self.a), 1)
+        self.clock.t += LD.DAY
+        self.assertEqual([(n, l) for n, l, _, _ in self.ld.decay()], [("Roberto", 25.0)])   # (2026-12-07: one rival is not enough)
+
+    def pvp(self, x, y, seed, winner_slot=0):
+        stocks = (2, 0) if winner_slot == 0 else (0, 1)
+        self.assertIsNone(self.ld.report(x, y, report(seed, 0, stocks)))
+        return self.ld.report(y, x, report(seed, 1, stocks))
+
+    def test_ten_games_three_rivals_keep_the_decay_away(self):
+        """(2026-12-07, owner: "unas 10 peleas con gente de su nivel y 3 diferentes rivales como minimo") Platino or above: 10
+        games at its level against 3 different people at least, within the 3 days, keep the decay away; many games against 2
+        people do not, nor 3 people with few games"""
+        rivals = [self.b]
+        for name in ("Chino", "Suko", "Jotaro"):
+            pid = os.urandom(16)
+            self.assertEqual(self.ld.identify(pid, "x", key=os.urandom(32), invite=self.ld.invite(name)), (pid, name))
+            rivals.append(pid)
+        for acc in [self.a] + rivals:
+            self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
+            self.set_rating(acc, 1750)
+        self.ld.update_rank(self.a)
+        self.ld.db.execute("UPDATE players SET played = ?, active = ? WHERE id = ?", (self.clock.t, self.clock.t, self.a))
+        self.ld.db.commit()
+        seed = 200
+        for _ in range(4):                                                      # (2 people, several games each)
+            for o in rivals[:2]:
+                seed += 1
+                self.pvp(self.a, o, seed, seed % 2)
+                self.clock.t += 600
+        self.assertEqual(self.ld.level_rivals(self.a), 2)
+        self.clock.t += 3 * LD.DAY
+        self.assertIn("Roberto", [n for n, _, _, _ in self.ld.decay()])
+        for o in rivals[:3]:                                                    # (3 different people, 3 games: not enough)
+            seed += 1
+            self.pvp(self.a, o, seed, 1)
+        self.assertEqual(self.ld.level_activity(self.a), (3, 3))
+        self.clock.t += LD.DAY
+        self.assertIn("Roberto", [n for n, _, _, _ in self.ld.decay()])
+        for i in range(7):                                                      # (now 10 games, 3 people)
+            seed += 1
+            self.pvp(self.a, rivals[i % 3], seed, seed % 2)
+        self.assertEqual(self.ld.level_activity(self.a), (10, 3))
         r = self.ld.player(self.a)[1]
-        self.clock.t += 3 * LD.DAY + 60
-        self.assertEqual(self.ld.decay(), [])
+        self.clock.t += 3 * LD.DAY - 60
+        self.assertNotIn("Roberto", [n for n, _, _, _ in self.ld.decay()])
         self.assertAlmostEqual(self.ld.player(self.a)[1], r)
+        self.clock.t += 120
+        self.assertIn("Roberto", [n for n, _, _, _ in self.ld.decay()])     # (3 days later it has to play again)
+
+    def test_rivals_under_oro_do_not_count(self):
+        """(2026-12-07, owner: "la gente de su nivel no puede bajar de oro") a Plata less than 300 below a Platino does not
+        count for the decay; an Oro does; a new player (placement, 1500) does not"""
+        for acc in (self.a, self.b):
+            self.counted(acc, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])
+        self.set_rating(self.a, 1700)
+        self.set_rating(self.b, 1450)
+        for acc in (self.a, self.b):
+            self.ld.update_rank(acc)
+        self.assertEqual(LD.rank_name(self.ld.update_rank(self.b)), "Plata I")
+        self.play(300, 0)
+        self.assertEqual(self.ld.level_activity(self.a), (0, 0))                # (Plata: 250 below, but under Oro)
+        self.set_rating(self.b, 1560)
+        self.ld.update_rank(self.b)
+        self.play(301, 1)
+        self.assertEqual(self.ld.level_activity(self.a), (1, 1))                # (Oro II: counts)
+        c = os.urandom(16)
+        self.assertEqual(self.ld.identify(c, "x", key=os.urandom(32), invite=self.ld.invite("Nuevo")), (c, "Nuevo"))
+        self.assertIsNone(self.ld.report(self.a, c, report(302, 0)))
+        self.ld.report(c, self.a, report(302, 1))
+        self.assertEqual(self.ld.level_activity(self.a), (1, 1))                # (placement: not Oro yet)
+        self.set_rating(self.a, 1830)
+        self.set_rating(self.b, 1570)
+        self.play(303, 0)
+        self.assertEqual(self.ld.level_activity(self.a), (1, 1))                # (Oro but 260 below: over DECAY_GAP 250)
+        self.set_rating(self.a, 1810)
+        self.set_rating(self.b, 1570)
+        self.play(304, 0)
+        self.assertEqual(self.ld.level_activity(self.a), (2, 1))                # (240 below: counts)
 
     def test_oro_does_not_decay(self):
         self.counted(self.a, [os.urandom(16) for _ in range(LD.PLACEMENT_GAMES)])

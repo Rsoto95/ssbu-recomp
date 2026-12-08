@@ -1071,6 +1071,7 @@ static void rb_mem_report(const char *when) {
  * emptied, the session reset for the next match (whose first safe point makes the ring's base again: r1_ring_rebase) */
 void rbg_fight_off(void) {
     g_rbg_round_checked = 0;
+    { void host_match_clock_off(void); host_match_clock_off(); }        /* (2026-12-06, nntime.c) the PC's own clock again */
     if (!g_rbg_in_match) return;
     rb_fault_report();                                  /* once per match: the safety net and the quiet states (fault_recovery.c, snapshot_ring.c) */
     rb_fault_contain_off();                             /* a match left over a fault: the next match gets the safety net again */

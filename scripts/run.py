@@ -539,10 +539,12 @@ def runtime_only_update(work):
             os.replace(dst + '.part', dst)
         man = setup.read_manifest(dst)
         why = setup.runtime_mismatch(man) if man else 'not a runtime package'
-        if why and man and 'game-data interface' not in why and not os.path.exists(os.path.join(REPO, '.git')):
+        if why and man and 'game-data interface' not in why:
             # (2026-11-03) a player's copy with some files unlike the release's (kept edits, an old leftover): the program
             # is installed anyway; what it must fit is the game built here, checked below (game_data.h). Friends stayed on
             # the old program for good while their code was the newest.
+            # (2026-12-07, owner: "it says my version is old, it happens often") a git checkout too: main often has runtime
+            # commits not released yet, the release was refused for them and the game blocked Online as an OLD program.
             print('Note: %s. The game program is installed anyway (it only has to fit the game built here).' % why)
             why = None
         if why:
@@ -1102,8 +1104,16 @@ def replay_agent(rdir, url, stop):
                 except OSError:
                     before, q = '0', ''
                 import urllib.parse
-                code, body = replay_http('%s/api/replays?n=50&before=%d&q=%s' % (url, int(before) if before.strip().isdigit() else 0,
-                                                                                  urllib.parse.quote(q.strip()[:64])))
+                # (2026-12-07) "<before>\t<search>\t<filters>": the Replays screen's filters, key=value pairs joined by
+                # \x1f (vs fighter ofighter stage days result), passed on as the lobby's query (unknown keys dropped)
+                q, _, flt = q.partition('\t')
+                extra = ''
+                for kv in flt.split('\x1f'):
+                    k, _, v = kv.partition('=')
+                    if k in ('vs', 'fighter', 'ofighter', 'stage', 'days', 'result') and v.strip():
+                        extra += '&%s=%s' % (k, urllib.parse.quote(v.strip()[:64]))
+                code, body = replay_http('%s/api/replays?n=50&before=%d&q=%s%s' % (url, int(before) if before.strip().isdigit() else 0,
+                                                                                    urllib.parse.quote(q.strip()[:64]), extra))
                 if code == 200:
                     replay_put(os.path.join(rdir, 'list.tsv'), body)
                 else:

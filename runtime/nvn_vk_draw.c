@@ -842,6 +842,10 @@ static VTex *vt_get2(Tex *t, int sync) {
                 CKPT_OP("clear of a new image (image, w, h, levels)", vt->img, vt->w, vt->h, vt->levels);
                 if (can_color) { VkClearColorValue z; memset(&z, 0, sizeof z); vkCmdClearColorImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
                 else { VkClearDepthStencilValue z = {0.0f, 0}; vkCmdClearDepthStencilImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
+                /* (2026-12-07) the clear must be FINISHED before the upload that usually follows in the same layout (vt_layout adds no
+                 * barrier then): validation SYNC-HAZARD-WRITE-AFTER-WRITE (clear, then vkCmdCopyBufferToImage). NVIDIA kept the order;
+                 * on AMD (Pepedan's Radeon iGPU, Falsewolf's RX 6600) the clear could land after the copy: black / broken textures */
+                image_barrier(vt->img, vt->aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             }
         }
     }
@@ -3348,6 +3352,7 @@ static void exec(const Cmd *m, int depth) {
         memcpy(&cv, blob + 48, 16);
         CKPT_OP("clear of a texture (image, level, layer)", vt->img, sr.baseMipLevel, sr.baseArrayLayer, 0);
         vkCmdClearColorImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &sr);
+        image_barrier(vt->img, vt->aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);      /* (2026-12-07) finished before a copy into it in the same layout (write after write, AMD) */
         t->gpu_written = 1; t->uploaded = 1;
         break;
     }
@@ -4372,7 +4377,7 @@ static void prewarm_start(void) {
         printf("nvn_vk: pipeline cache %s: %llu KB read\n", g_pcache_path, (unsigned long long)(ci.initialDataSize >> 10));
         free(data);
     }
-    if (getenv("SSBU_VK_PREWARM") && !atoi(getenv("SSBU_VK_PREWARM"))) { printf("nvn_vk: SSBU_VK_PREWARM=0: no pipeline is made ahead\n"); return; }
+    if (getenv("SSBU_VK_PREWARM") ? !atoi(getenv("SSBU_VK_PREWARM")) : gfx_options()->low_mem) { printf("nvn_vk: SSBU_VK_PREWARM=0: no pipeline is made ahead\n"); return; }
     FILE *fp = fopen("../cache/vk/pipes.bin", "rb");
     if (!fp) { printf("nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC, every pipeline is made at the draw that first needs it\n"); return; }
     fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);

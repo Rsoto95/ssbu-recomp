@@ -3,6 +3,9 @@
 # of them with a free Let's Encrypt certificate. Run it ON the server as root (sudo sh deploy_caddy.sh).
 #   HOST   the name (default: the free sslip.io name of PUBLIC_IP, e.g. 160-34-219-118.sslip.io: no domain needed)
 #   PORT   the https port (default 8443: 443 is the game's Online-menu server, nex_server.py)
+# (2026-12-07) the live server also serves sotosmashclub.com: its Caddyfile is tools/net/Caddyfile.sotosmashclub (https on
+# 443 through nex_server.py --tls-to 127.0.0.1:8444, systemd drop-in ssbu-arenas.service.d/70-tls-to.conf); this script
+# writes the plain sslip.io set-up only.
 # Port 80 must be reachable from the internet (Let's Encrypt checks it there); the cloud's own firewall (Oracle: the VCN
 # security list) too. Caddy runs as its own user, sandboxed; the lobby keeps its plain :8080 for older games.
 #   https://HOST:PORT/...           -> the lobby (127.0.0.1:8080), with the caller's address in X-Forwarded-For

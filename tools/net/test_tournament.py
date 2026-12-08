@@ -195,10 +195,11 @@ class ProcedureTest(unittest.TestCase):
         t, (a, b) = self.t, self.t.view[0]["p"]
         play_game(t, 0, 1)                            # (b won game 1)
         p = t.proc(0)
-        self.assertEqual((p["phase"], p["turn"], p["left"], p["game"]), ("ban", 1, 2, 2))
+        self.assertEqual((p["phase"], p["turn"], p["left"], p["game"]), ("ban", 1, 3, 2))       # (3 bans, 2026-12-07)
         self.assertEqual(len(p["pool"]), len(T.STARTERS) + len(T.COUNTERPICKS))
         t.stage_step(0, b, "end")
         t.stage_step(0, b, "battle_field")
+        t.stage_step(0, b, "animal_city")
         self.assertEqual((p["phase"], p["turn"]), ("pick", 0))
         with self.assertRaises(T.Error):
             t.stage_step(0, a, "end")                 # (banned)

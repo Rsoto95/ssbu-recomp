@@ -170,9 +170,31 @@ static int tourney_button(Ctx *c) {
 }
 /* (2026-12-06) a button taken over (Spirits -> Custom Room, Local Wireless -> Tournament) leaves the main menu up: the scene
  * it asked for is forgotten, or match_start_on_main_menu() said no ("Go back to the main menu first" on a Tournament Ready) */
+/* (2026-12-06, owner: "on the main menu the game goes to a waiting screen and starts a fight by itself: it gets in the way
+ * of starting a fight") left alone on the main menu, the game asks for "TitleScene" (the title), and the title then for
+ * "HowToPlayScene" (its demo fight) (run with SSBU_SCENE_TRACE). When no button or stick was touched for 15 s that title
+ * is the main menu again (a B press back to the title is a press: the title as before). SSBU_IDLE_DEMO=1: as before. */
+static int idle_title(Ctx *c) {
+    const char *e = getenv("SSBU_IDLE_DEMO");
+    if (e && e[0] == '1') return 0;
+    char to[64]; name_read(c->x[1], to, sizeof to);
+    if (strcmp(to, "TitleScene") || strcmp(g_last_scene, "MainMenuScene")) return 0;
+    unsigned long long nnhid_idle_ms(void); unsigned long long idle = nnhid_idle_ms();
+    if (idle < 15000) return 0;
+    Ctx k = *c;
+    uint64_t sp = (c->x[31] - 0x800) & ~15ull;
+    name_write(sp + 0x100, "MainMenuScene");
+    k.x[31] = sp; k.x[1] = sp + 0x100; k.x[3] = 0;
+    printf("[match start] the main menu was left alone (%llu s without a press): the main menu again, not the title and its demo fight (SSBU_IDLE_DEMO=1: as before)%c", idle / 1000, 10); fflush(stdout);
+    trace_request(&k, "next (ours)"); on_request(&k);
+    g_orig_ask_next(&k);
+    return 1;
+}
 static void ask_next_hook(Ctx *c, void *user) {
     char was[sizeof g_last_scene]; memcpy(was, g_last_scene, sizeof was);
-    (void)user; trace_request(c, "next"); on_request(c);
+    (void)user;
+    if (g_root_owner && idle_title(c)) return;
+    trace_request(c, "next"); on_request(c);
     if (custom_room_button(c) || tourney_button(c)) { memcpy(g_last_scene, was, sizeof g_last_scene); return; }
     g_orig_ask_next(c);
 }

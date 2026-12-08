@@ -77,7 +77,7 @@ def chara_name(chara):
 
 
 RULES = {"bo": 3, "bo_top8": 5, "bo_finals": 5,      # (2026-12-05, owner: best of 3; top 8 and the finals best of 5)
-         "bans": 2, "stocks": 3,
+         "bans": 3, "stocks": 3,      # (2026-12-07, owner: 3 bans after the first game)
          "starters": STARTERS, "counterpicks": COUNTERPICKS,
          "checkin": True,       # (2026-11-02) the organizer opens a check-in; who does not check in is left out at the start
          "rated": True,         # the games also count for the ladder (rating) (2026-12-05, owner: they count)
@@ -126,6 +126,9 @@ class Tournament:
         self.rules = dict(RULES)
         self.rules.update(rules or {})
         self.rules["mods"] = list(self.rules.get("mods") or [])      # (its own list: RULES' is shared)
+        # (2026-12-07, owner: Lylat Cruise, Yoshi's Story and Northern Cave are not legal) the stage lists are always the
+        # game's legal ones: tournaments saved with the old lists (Primer Torneo, ladder sets) showed and offered them
+        self.rules["starters"], self.rules["counterpicks"] = list(STARTERS), list(COUNTERPICKS)
         self.state = "signup"        # signup -> (checkin ->) running -> done (or cancelled)
         self.entrants = []            # [{"pid", "name", "rating" (None: unrated), "dq", "in" (checked in)}] in seed order
         self.seed_mode = "rating"

@@ -750,6 +750,9 @@ static void fight_shot_poll(int ticks) {
 }
 /* kind: 0 = a style the controller is not reported in (zeroed), 1 = NpadFullKeyState (Pro Controller, 0x28 bytes), 2 = NpadGcState (0x30 bytes:
  * the same first 0x24 bytes, then analog trigger L at +0x24 and R at +0x28, 0..0x7fff; the layout follows libnx / suyu, NOT VERIFIED on a console). */
+static volatile unsigned long long g_last_press_ms;
+/* (2026-12-06) milliseconds since a button or stick of any player was last seen by the game (from the start: since then) */
+unsigned long long nnhid_idle_ms(void) { static unsigned long long t0; unsigned long long now = GetTickCount64(); if (!t0) t0 = now; return now - (g_last_press_ms ? g_last_press_ms : t0); }
 static void fill_pad(uint64_t out, uint32_t id, int kind) {
     size_t size = kind == 2 ? 0x30 : 0x28;
     { void r1_wrote(uint64_t, uint64_t); r1_wrote(out, size); }   /* R1: marked (nothing without SSBU_R1_MARK) */
@@ -844,6 +847,7 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     if (ry > STICK_MAX / 2) buttons |= 1ull << (BTN_SL_UP + 4);
     if (rx > STICK_MAX / 2) buttons |= 1ull << (BTN_SL_RIGHT + 4);
     if (ry < -STICK_MAX / 2) buttons |= 1ull << (BTN_SL_DOWN + 4);
+    if (buttons) g_last_press_ms = GetTickCount64();          /* (2026-12-06) match_start.c: the main menu's idle wait for the title */
     wr64(out + 8, buttons);
     if (g_test_vk && (int)id == g_keyboard_player) { InterlockedIncrement(&g_test_polls); InterlockedOr64(&g_test_seen, (LONG64)buttons); }      /* U1 test only */
     if (id == 0) { void display_l1_poll(uint64_t buttons, long long fight_ticks, long long poll); int r1_ra_phase(void); if (r1_ra_phase() != 1) display_l1_poll(buttons, l1_ticks, (long long)g_seq_polls); }      /* (R1 run-ahead: the speculative pass's poll is not a poll of the real timeline) */      /* L1 (input latency): the time of player 1's poll, the press it saw */
@@ -935,7 +939,7 @@ uint64_t nnhid_menu_buttons(void) {
     for (int id = 0; id < 8; id++) {
         if (sdl_on()) {
             NnPadState ps;
-            if (nnpad_get(id, &ps)) { b |= ps.buttons; if (abs(ps.lx) > abs(lx)) lx = ps.lx; if (abs(ps.ly) > abs(ly)) ly = ps.ly; }
+            if (nnpad_get_menu(id, &ps)) { b |= ps.buttons; if (abs(ps.lx) > abs(lx)) lx = ps.lx; if (abs(ps.ly) > abs(ly)) ly = ps.ly; }      /* (2026-12-07) never waits (nnpad_sdl.c) */
             continue;
         }
         int slot = g_source[id];
@@ -955,7 +959,7 @@ uint64_t nnhid_menu_buttons(void) {
         if (abs(g->ly) > abs(ly)) ly = g->ly;
         { XState ex; if (x_get_state_ex && !g_x_synth && x_get_state_ex((DWORD)slot, &ex) == 0 && (ex.pad.buttons & 0x0400)) b |= 1ull << 16; }      /* U1: Guide */
     }
-    if (sdl_on()) { unsigned nnpad_menu_keys(void); unsigned k = nnpad_menu_keys(); b |= (uint64_t)(k & 1) << 16 | (uint64_t)(k >> 1 & 1) << 17; }
+    if (sdl_on()) { unsigned nnpad_menu_keys_nowait(void); unsigned k = nnpad_menu_keys_nowait(); b |= (uint64_t)(k & 1) << 16 | (uint64_t)(k >> 1 & 1) << 17; }
     if (lx < -STICK_MAX / 2) b |= 1ull << BTN_LEFT;
     if (lx > STICK_MAX / 2) b |= 1ull << BTN_RIGHT;
     if (ly > STICK_MAX / 2) b |= 1ull << BTN_UP;
@@ -1146,13 +1150,41 @@ static int vib_slot(uint32_t handle, uint32_t *id, uint32_t *dev) {
     *id = (handle >> 8) & 0xff; *dev = (handle >> 16) & 0xff;
     return (handle & 0xff) == 3 && *id < 8 && *dev < 2;
 }
+/* (2026-12-06, owner: "rumble works everywhere but in the ranked matches") the pads of this PC that feel npad id's rumble.
+ * Online (net_merge) every pad of this PC plays port 1, and in a rollback match this PC's fighter is port
+ * rbn_local_player() + 1: the joiner's fighter is npad 1, which has no device here (its rumble went nowhere), and a pad
+ * merged into port 1 from another slot (a GameCube adapter's port 4) never felt npad 0's. So online the rumble of this
+ * PC's fighter goes to every pad of this PC, the other fighter's to none. SSBU_RUMBLE_MAP=0: as before (npad id = slot). */
+static int vib_targets(uint32_t id, int out[8]) {
+    if (id > 7) return 0;
+    static int off = -1; if (off < 0) { const char *e = getenv("SSBU_RUMBLE_MAP"); off = e && e[0] == '0'; }
+    if (off || !sdl_on() || !net_merge()) { out[0] = (int)id; return 1; }
+    int rbn_started(void), rbn_local_player(void), rbn_spectating(void);
+    int mine = rbn_started() ? (rbn_spectating() ? -1 : rbn_local_player()) : 0;
+    if ((int)id != mine) return 0;
+    /* (2026-12-07, Chino: a Pro Controller and four GameCube ports, every rumble sent five times, and the pads' reads waited
+     * for it: online fights stuttered) only the pad that played last (nnpad_sdl.c nnpad_active_player), else the first one */
+    int a = nnpad_active_player();
+    if (a >= 0 && nnpad_present(a)) { out[0] = a; return 1; }
+    for (int p = 0; p < 8; p++) if (nnpad_present(p)) { out[0] = p; return 1; }
+    return 0;
+}
+static int vib_gc_mounted(uint32_t id) {                    /* a GameCube controller of the adapter feels npad id's rumble */
+    int t[8], n = vib_targets(id, t);
+    for (int k = 0; k < n; k++) if (nnpad_is_gc(t[k])) return 1;
+    return 0;
+}
 static void vib_apply(uint32_t id) {
     int slot = g_source[id];
     if (sdl_on()) {                                         /* SDL: the low band to the low-frequency (large) motor, the high band to the high-frequency one */
         float lo = 0, hi = 0;
         for (int d = 0; d < 2; d++) if (g_vib[id][d].set) { if (g_vib[id][d].v[0] > lo) lo = g_vib[id][d].v[0]; if (g_vib[id][d].v[2] > hi) hi = g_vib[id][d].v[2]; }
         if (!devices_live()) lo = hi = 0;
-        nnpad_rumble((int)id, lo, hi);
+        int t[8], n = vib_targets(id, t);
+        for (int k = 0; k < n; k++) nnpad_rumble(t[k], lo, hi);
+        {   static int said[8] = {-1, -1, -1, -1, -1, -1, -1, -1};      /* (2026-12-06) the log: where port id's rumble goes, once per change */
+            int code = n ? t[0] * 16 + n : 0;
+            if ((lo > 0 || hi > 0) && said[id] != code) { said[id] = code; printf("nn::hid: rumble of port %u: %d pad(s) of this PC%s (first slot %d)%c", id + 1, n, net_merge() ? ", online" : "", n ? t[0] + 1 : 0, 10); fflush(stdout); } }
         return;
     }
     if (!x_set_state || !x_present(slot)) return;
@@ -1177,7 +1209,7 @@ static void hid_GetVibrationDeviceInfo(Ctx *c) {            /* (VibrationDeviceI
     uint32_t handle = rd32(A1);
     uint32_t style = handle & 0xff;
     uint32_t gid = (handle >> 8) & 0xff;
-    int gc_mounted = style == 8 && gid < 8 && ((gid == 7 && g_gc_test_mounted) || (sdl_on() && nnpad_is_gc((int)gid)));
+    int gc_mounted = style == 8 && gid < 8 && ((gid == 7 && g_gc_test_mounted) || (sdl_on() && vib_gc_mounted(gid)));
     if (gc_mounted) {
         wr32(A0, 2);                                        /* VibrationDeviceType_GcErm: the GameCube controller's eccentric motor */
         wr32(A0 + 4, (handle >> 16 & 0xff) == 0 ? 1 : 2);
@@ -1220,7 +1252,7 @@ static int gc_handle_check(Ctx *c, uint32_t handle, const char *what) {      /* 
     uint32_t style = handle & 0xff, id = (handle >> 8) & 0xff, dev = (handle >> 16) & 0xff;
     if (!((style >= 3 && style <= 8) || style == 13 || style == 32 || style == 33) || !(id < 8 || id == 0x10 || id == 0x20) || dev > 2)
         guest_trap(what, c->x[30] - 4);
-    return style == 8 && id < 8 && ((id == 7 && g_gc_test_mounted) || (sdl_on() && nnpad_is_gc((int)id)));      /* a mounted device: a controller of the GameCube adapter (or the self-test's) */
+    return style == 8 && id < 8 && ((id == 7 && g_gc_test_mounted) || (sdl_on() && vib_gc_mounted(id)));      /* a mounted device: a controller of the GameCube adapter (or the self-test's) */
 }
 static void hid_SendVibrationGcErmCommand(Ctx *c) {         /* (const VibrationDeviceHandle &, const VibrationGcErmCommand &) */
     uint32_t handle = rd32(A0), id = (handle >> 8) & 0xff;
@@ -1231,9 +1263,10 @@ static void hid_SendVibrationGcErmCommand(Ctx *c) {         /* (const VibrationD
     if (!mounted || command > 2) return;
     g_gc_erm[id] = command;
     int slot = g_source[id];
-    if (sdl_on() && nnpad_is_gc((int)id)) {                  /* the adapter's rumble motor: Start = on, Stop / StopHard = off */
+    if (sdl_on() && vib_gc_mounted(id)) {                    /* the adapter's rumble motor: Start = on, Stop / StopHard = off */
         float v = command == 1 && devices_live() ? 1.0f : 0.0f;
-        nnpad_rumble((int)id, v, v);
+        int t[8], n = vib_targets(id, t);                    /* (2026-12-06) online: every pad of this PC, for its own fighter only */
+        for (int k = 0; k < n; k++) nnpad_rumble(t[k], v, v);
         return;
     }
     if (x_set_state && x_present(slot)) {

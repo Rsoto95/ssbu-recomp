@@ -474,7 +474,7 @@ static const char *const k_size_name[] = {"1280 x 720", "1600 x 900", "1920 x 10
 #define N(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 struct Settings {
-    int window, size, vsync, latency, renderer, aniso, profile, wait, prepare, load, console, overlay, volume, runahead, lang, kb_player, stats, unlock;
+    int window, size, vsync, latency, renderer, aniso, profile, wait, prepare, load, console, overlay, volume, runahead, lang, kb_player, stats, unlock, lowmem;
     float scale;
     char gpu[64];
 };
@@ -497,6 +497,7 @@ static void settings_init(int cw, int ch) {
     S.kb_player = nnpad_kb_player_cfg();
     S.stats = gfx_stats_overlay();
     S.unlock = gfx_unlock_all();
+    S.lowmem = gfx_options()->low_mem;
     S0 = S;
     (void)cw; (void)ch;
 }
@@ -999,6 +1000,51 @@ static void sec_graphics(void) {
     {   const GfxOptions *go = gfx_options();      /* (2026-11-02) what auto chose, and why: the memory a 16 GB PC lacks */
         if (go->shader_load_auto) ImGui::TextDisabled("auto: this PC has %d GB of RAM, so %s. loading uses ~4 GB less memory (16 GB PCs).", go->ram_gb, go->shader_load == 1 ? "loading" : "start");
         else ImGui::TextDisabled("auto (recommended) = loading with 16 GB of RAM or less (~4 GB less memory), start with more");
+    }
+    {   /* (2026-12-07, owner: "low_memory should be a toggle, OFF by default, and turning it on must show two warnings") */
+        static int ask;                             /* 1 first warning open, 2 second */
+        bool lm = S.lowmem != 0;
+        if (ImGui::Checkbox("Low memory mode (8 GB PCs)", &lm)) {
+            if (lm && gfx_options()->low_mem_auto) { S.lowmem = 1; ini("low_memory", "auto"); printf("menu: low memory mode turned on (auto: under 12 GB of RAM)\n"); fflush(stdout); }
+            else if (lm) ask = 1;                   /* 12 GB or more: on only after both warnings */
+            else { S.lowmem = 0; ini("low_memory", "off"); printf("menu: low memory mode turned off\n"); fflush(stdout); }
+        }
+        tag(1, S.lowmem != S0.lowmem);
+        if (gfx_options()->low_mem_auto) help("This PC has under 12 GB of RAM, so it is on by itself (recommended): about 3 GB less memory, small hitches the first time an effect shows up.");
+        else help("Off = normal (recommended with 12 GB of RAM or more). On = for PCs with 8 GB of RAM: about 3 GB less memory, but small hitches the first time an effect shows up.");
+        if (ask == 1 && !ImGui::IsPopupOpen("LOW MEMORY MODE (1/2)##lm")) ImGui::OpenPopup("LOW MEMORY MODE (1/2)##lm");
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (ImGui::BeginPopupModal("LOW MEMORY MODE (1/2)##lm", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.2f, 1), "WARNING 1 of 2: this mode is ONLY for PCs with 8 GB of RAM.");
+            ImGui::Spacing();
+            ImGui::TextUnformatted("It uses about 3 GB less memory, but:\n"
+                                   "  - the game can hitch (a short freeze) the first time an effect or a stage shows up,\n"
+                                   "  - in a fight online that hitch can also be felt by your opponent.\n"
+                                   "With 16 GB of RAM or more you do NOT need it: leave it off.");
+            ImGui::Spacing();
+            if (ImGui::Button("No, leave it off")) { ask = 0; ImGui::CloseCurrentPopup(); }
+            ImGui::SetItemDefaultFocus();
+            ImGui::SameLine();
+            if (ImGui::Button("Continue")) { ask = 2; ImGui::CloseCurrentPopup(); }
+            ImGui::EndPopup();
+        }
+        if (ask == 2 && !ImGui::IsPopupOpen("LOW MEMORY MODE (2/2)##lm")) ImGui::OpenPopup("LOW MEMORY MODE (2/2)##lm");
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (ImGui::BeginPopupModal("LOW MEMORY MODE (2/2)##lm", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.2f, 1), "WARNING 2 of 2: are you sure you want to turn on the low memory mode?");
+            ImGui::Spacing();
+            ImGui::TextUnformatted("It starts at the next start of the game (close it and open it again).\n"
+                                   "To turn it off later: F1 > Graphics > untick \"Low memory mode\".");
+            ImGui::Spacing();
+            if (ImGui::Button("No, leave it off##2")) { ask = 0; ImGui::CloseCurrentPopup(); }
+            ImGui::SetItemDefaultFocus();
+            ImGui::SameLine();
+            if (ImGui::Button("Yes, turn it on")) {
+                S.lowmem = 1; ini("low_memory", "on"); ask = 0; ImGui::CloseCurrentPopup();
+                printf("menu: low memory mode turned on after the two warnings\n"); fflush(stdout);
+            }
+            ImGui::EndPopup();
+        }
     }
     if (combo("Console mode", &S.console, k_console, N(k_console))) ini("console_mode", k_console[S.console]);
     tag(1, S.console != S0.console);

@@ -1,0 +1,65 @@
+{
+	http_port 80
+	https_port 8443
+	admin off
+	# (2026-12-07) 127.0.0.1:8444: the browsers that opened https://sotosmashclub.com/ on port 443, handed over by the
+	# game's server there (nex_server.py --tls-to) with a PROXY line that carries their address
+	servers 127.0.0.1:8444 {
+		listener_wrappers {
+			proxy_protocol {
+				allow 127.0.0.1/32
+			}
+			tls
+		}
+	}
+}
+
+(pages) {
+	encode gzip
+	@home path /
+	redir @home /ladder
+	@authz path /api/stream_auth
+	respond @authz 404
+	handle_path /hls/* {
+		reverse_proxy 127.0.0.1:8888
+	}
+	handle_path /webrtc/* {
+		reverse_proxy 127.0.0.1:8889
+	}
+	handle /ssbu-logs {
+		request_body {
+			max_size 41MB
+		}
+		reverse_proxy 127.0.0.1:443 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8080 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	header {
+		Strict-Transport-Security "max-age=0"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}
+
+sotosmashclub.com:8443, www.sotosmashclub.com:8443, 160-34-219-118.sslip.io:8443 {
+	import pages
+}
+
+sotosmashclub.com:8444, www.sotosmashclub.com:8444 {
+	bind 127.0.0.1
+	import pages
+}
+
+# (2026-12-07) plain http (port 80): the domain to https on 443 (handed to Caddy by the game's server), sslip.io to 8443
+http://sotosmashclub.com, http://www.sotosmashclub.com {
+	redir https://{host}{uri} permanent
+}
+http://160-34-219-118.sslip.io {
+	redir https://{host}:8443{uri} permanent
+}
