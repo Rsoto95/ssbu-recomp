@@ -136,6 +136,11 @@ same from the command line: --account-merge, --merge-machines, --season-new, --r
        at most HALL_LINE_MOST players who wait to play, then at most HALL_WATCH_MOST WATCHERS (op 12 with argument
        station | 0x100): they watch every match (seats after the line's) and never sit. HALL_STATE then ends (after "CH")
        with "WA" + count u8 + count x (station u8, mask u8: bit k = the k-th address of that station's QU list watches).
+       (3.1, 2026-12-08, owner: "4 to play, but there can be more spectators", as in tournaments) a game that also sets
+       0x200 in op 12's argument may watch past HALL_WATCH_MOST (up to HALL_WATCH_MANY). Only the first HALL_WAIT_SEATS of
+       a line are waited for (seats 2 .. 7: player 1's HELLOs, the next match's start); later watchers get seat 8 .. 254
+       and are fed, not waited for. QU / ST list the first HALL_WAIT_SEATS of each line, SP's line length counts at most
+       those, and "WN" + count u8 + count x (station u8, watchers u8) after "WA" gives every station's whole count.
     45 HALL_LIST    lobby:  n u8 + n x {code[5], members u8, stations playing u8, name length u8, the maker's name
                     (UTF-8, at most 32 bytes)}: the fullest first, at most HALL_LIST_MOST; full halls are left out.
     40 ROOM_LEFT    nex_server.py on this host (from 127.0.0.1 only): arena gid u32, the player's public address u32: the
@@ -201,7 +206,7 @@ except (ImportError, OSError):
     replays_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "3.0"
+LOBBY_VERSION = "3.1"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -229,6 +234,9 @@ HALL_LINE_MOST = 2                           # 2.2: players in one station's lin
 HALL_WATCH_MOST = 4                          # 3.0 (2026-12-08, owner: "spectators: not in the line to play, only to watch"): watchers of one
                                              # station; they are at the end of its line (seats 2 + line .. 7), never sit (H_QUEUE | H_AS_WATCHER)
 H_AS_WATCHER = 0x100                         # 3.0: H_QUEUE's argument: station | this bit = only watch
+H_MANY_WATCHERS = 0x200                      # 3.1 (2026-12-08, owner: "4 to play, but more spectators", as in tournaments): a game that
+HALL_WATCH_MANY = 100                        # also sends this bit takes watchers past HALL_WATCH_MOST (up to HALL_WATCH_MANY, the whole room)
+HALL_WAIT_SEATS = 6                          # 3.1: the first ones of a line (seats 2 .. 7) are waited for; later ones are fed, not waited for
 HALL_READY_FOR = int(os.environ.get("SSBU_LOBBY_HALL_READY_FOR", "60"))                           # 2.3 (2026-12-04, owner): s a seated player has to press + once everyone is back; then, with a line, to the back of it
 HALL_BACK_FOR = 180                           # 2.3: s after its match started that a game not back yet is taken as back (an older build never says it)
 (H_LEAVE, H_STAY, H_LOOK, H_MAKE, H_CHALLENGE, H_ACCEPT, H_DECLINE, H_SIT, H_STAND, H_CANCEL, H_READY, H_NOT_READY,
@@ -2727,11 +2735,11 @@ class Lobby(TourneyMixin):
         if ws is None:
             out += b"SP" + struct.pack(">IBBBBB", 0, 255, 0, 0, 0, 0)
         else:
-            seat = ws.players.index(c) if c in ws.players else 2 + ws.queue.index(c)
+            seat = ws.players.index(c) if c in ws.players else min(2 + ws.queue.index(c), 254)      # 3.1: past seat 7 = fed, not waited for (255 = none)
             both = 1 if self.hall_go(ws, now) else 0     # 2.5: only HALL_GO_AFTER s after both pressed +
-            out += b"SP" + struct.pack(">IBBBBB", ws.gid, seat, ws.n, 1 if ws.playing else 0, both, len(ws.queue))
+            out += b"SP" + struct.pack(">IBBBBB", ws.gid, seat, ws.n, 1 if ws.playing else 0, both, min(len(ws.queue), HALL_WAIT_SEATS))      # 3.1: player 1 waits for these
         lines = [s_ for s_ in rows if s_.queue]
-        out += b"QU" + bytes((len(lines),)) + b"".join(bytes((s_.n, len(s_.queue))) + b"".join(struct.pack(">I", x.ip) for x in s_.queue) for s_ in lines)
+        out += b"QU" + bytes((len(lines),)) + b"".join(bytes((s_.n, min(len(s_.queue), HALL_WAIT_SEATS))) + b"".join(struct.pack(">I", x.ip) for x in s_.queue[:HALL_WAIT_SEATS]) for s_ in lines)      # 3.1: the first 6 (the rest: "WN")
         # 2.3 (2026-12-04, the hall screen's animations): every station: number u8, its players' flags u8 each (bit 0 ready,
         # bit 1 its game is at its match's start: searching / in the match group, bit 2 not back from its last match), its line's
         # flags u8 each (bit 1: at the start, bit 2: not back), then the seconds left to press + u8 (0: no countdown)
@@ -2745,13 +2753,14 @@ class Lobby(TourneyMixin):
         for s_ in rows:
             pl = (s_.players + [None, None])[:2]
             left = 0 if s_.ready_since is None else max(1, min(254, int(HALL_READY_FOR - (now - s_.ready_since) + 0.999)))
-            out += bytes((s_.n,) + tuple(fl(x, s_) if x is not None else 0 for x in pl) + (len(s_.queue),) + tuple((2 if (s_.gid and x.rb_group == s_.gid) else 0) | (0 if x.hall_back else 4) for x in s_.queue) + (left,))
+            out += bytes((s_.n,) + tuple(fl(x, s_) if x is not None else 0 for x in pl) + (min(len(s_.queue), HALL_WAIT_SEATS),) + tuple((2 if (s_.gid and x.rb_group == s_.gid) else 0) | (0 if x.hall_back else 4) for x in s_.queue[:HALL_WAIT_SEATS]) + (left,))
         out += b"NM" + bytes((min(len(h.members), 255),))   # 2.4: the whole count (the list below may hold fewer)
         out += b"CH" + bytes((len(rows),)) + b"".join(bytes((s_.n,)) + struct.pack(">II", *[(x.hall_chara if x is not None else 0) & 0xffffffff
                                                                                           for x in (s_.players + [None, None])[:2]])
                                                        for s_ in rows)      # 2.8: every station's fighters
         wl = [s_ for s_ in rows if s_.watchers]  # 3.0: "WA" + count u8 + count x (station u8, mask u8: bit k = the k-th of its QU line only watches)
         out += b"WA" + bytes((len(wl),)) + b"".join(bytes((s_.n, sum(1 << k for k, x in enumerate(s_.queue[:8]) if x in s_.watchers))) for s_ in wl)
+        out += b"WN" + bytes((len(wl),)) + b"".join(bytes((s_.n, min(len(s_.watchers), 255))) for s_ in wl)      # 3.1: every station's watchers, all of them
         # 2.4: the members, the ones that matter to this player first: itself, its rival, its challenges, its station's line,
         # the players at stations, the ones in lines, then the rest in the order they came; as many as fit in one packet
         order, seen = [], set()
@@ -2981,7 +2990,7 @@ class Lobby(TourneyMixin):
             if st is not None and c not in st.players and (c not in st.queue or (c in st.watchers) != watch):
                 if not st.full() and not watch:
                     changed = self.hall_sit(h, c, st.n, now)
-                elif watch and (c in st.watchers or len(st.watchers) < HALL_WATCH_MOST):
+                elif watch and (c in st.watchers or len(st.watchers) < (HALL_WATCH_MANY if arg & H_MANY_WATCHERS else HALL_WATCH_MOST)):
                     if c not in st.queue:
                         self.hall_unqueue(h, c, "to watch another station")
                         self.hall_stand(h, c, "watching station %d" % st.n)
@@ -3036,7 +3045,7 @@ class Lobby(TourneyMixin):
     def hall_gate(st):
         """2.3 (2026-12-04, owner: "everyone waits for everyone, some PCs are much slower"): the station's next match starts
         only when the games of its two players and of everyone in its line are back in the hall after the last one"""
-        return all(x.hall_back for x in list(st.players) + list(st.queue))
+        return all(x.hall_back for x in list(st.players) + list(st.queue[:HALL_WAIT_SEATS]))      # 3.1: later watchers are not waited for
 
     def hall_playing(self, hc, g, now):
         h = hc.hall

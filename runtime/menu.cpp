@@ -2655,8 +2655,16 @@ static void hall_line_counts(const NetHallStation *st, int *play, int *watch) {
     *play = *watch = 0;
     if (!st) return;
     for (int k = 0; k < st->nq; k++) { if (st->wmask >> k & 1) (*watch)++; else (*play)++; }
+    if (st->wn_known) *watch = st->nwatch;               /* (lobby 3.1) all of them: the list holds only the first 6 */
 }
+static int hall_me_in_line(const NetHall *h, const NetHallStation *st) {      /* this player is in st's line (to play or watching; lobby 3.1: maybe past its list) */
+    if (!st) return 0;
+    for (int k = 0; k < st->nq; k++) if (st->q[k] == h->me) return 1;
+    return h->sp_known && h->sp_station == st->number && h->sp_seat >= 2 && h->sp_seat != 255;
+}
+static int hall_watch_most(const NetHallStation *st) { return st && st->wn_known ? NET_HALL_WATCH_MANY : NET_HALL_WATCH_MOST; }
 static int hall_watcher(const NetHall *h, uint32_t ip) {      /* 1: ip only watches its station */
+    if (ip == h->me && h->sp_known && h->sp_seat >= 2 + 6 && h->sp_seat != 255) return 1;      /* (lobby 3.1) past the list: only watchers are there */
     for (int i = 0; i < h->nstations; i++) for (int k = 0; k < h->stations[i].nq; k++)
         if (h->stations[i].q[k] == ip) return h->stations[i].wmask >> k & 1;
     return 0;
@@ -2895,7 +2903,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
             if (nl < NET_HALL_LINE_MOST) { net_hall_op(NET_HALL_QUEUE, (uint32_t)n_, ""); g_hs_ask_join = 0; printf("menu: hall screen: in line at station %d (to play)\n", n_); fflush(stdout); }
             else { hs_toast("The line is full: press X to watch, or choose another station", IM_COL32(255, 120, 90, 255)); printf("menu: hall screen: station %d's line is full\n", n_); fflush(stdout); }
         } else if (down & BIT(B_X)) {
-            if (nw < NET_HALL_WATCH_MOST) { net_hall_op(NET_HALL_QUEUE, (uint32_t)n_ | NET_HALL_AS_WATCHER, ""); g_hs_ask_join = 0; printf("menu: hall screen: watching station %d\n", n_); fflush(stdout); }
+            if (nw < hall_watch_most(js)) { net_hall_op(NET_HALL_QUEUE, (uint32_t)n_ | NET_HALL_AS_WATCHER | NET_HALL_MANY_WATCHERS, ""); g_hs_ask_join = 0; printf("menu: hall screen: watching station %d\n", n_); fflush(stdout); }
             else { hs_toast("No room to watch this station: choose another one", IM_COL32(255, 120, 90, 255)); printf("menu: hall screen: station %d has no room to watch\n", n_); fflush(stdout); }
         } else if (down & (BIT(B_B) | BIT(B_Y))) g_hs_ask_join = 0;
         return;
@@ -2970,7 +2978,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
             int number = g_hs_row[0] + 1;
             const NetHallStation *st = hall_slot(&h, number);
             int mine = st && (st->p1 == h.me || st->p2 == h.me);
-            int inline_ = 0; if (st) for (int k = 0; k < st->nq; k++) if (st->q[k] == h.me) inline_ = 1;
+            int inline_ = hall_me_in_line(&h, st);
             if (!mine && can && !(st && st->p2)) { net_hall_op(NET_HALL_SIT, (uint32_t)number, ""); printf("menu: hall screen: sit at station %d\n", number); fflush(stdout); }
             else if (!mine && st && st->p2 && inline_ && st->wa_known && hall_watcher(&h, h.me)) g_hs_ask_join = number;      /* (lobby 3.0) a watcher: to the line to play, or stop (Y) */
             else if (!mine && st && st->p2 && inline_) g_hs_ask_unqueue = number;      /* (asked first) */
@@ -3229,7 +3237,7 @@ static void draw_hall_screen(void) {
         else dl->AddText(f, H * 0.026f, ImVec2(lx, y + H * 0.008f), ac, label);
         if (st && st->p2) {
             if (st->nq) {                                 /* (lobby 2.2) its line: the next names, this player in gold */
-                int n_ = 0, shown = 0, nl = 0, nw = 0; char q[160]; q[0] = 0; int me_in = 0;
+                int n_ = 0, shown = 0, nl = 0, nw = 0; char q[160]; q[0] = 0; int me_in = hall_me_in_line(&h, st);
                 hall_line_counts(st, &nl, &nw);
                 for (int k = 0; k < st->nq; k++) { if (st->q[k] == h.me) me_in = k + 1; if (st->wmask >> k & 1) continue;      /* (lobby 3.0: the watchers only counted) */
                     if (shown++ < 3) n_ += snprintf(q + n_, sizeof q - n_, "%s%.10s%s", n_ ? ", " : "", net_hall_name(&h, st->q[k]), st->fl_known && (st->qf[k] & 4) ? " (returning)" : st->fl_known && (st->qf[k] & 2) && !st->playing ? " (here)" : ""); }
@@ -3593,11 +3601,12 @@ static void draw_hall_screen(void) {
         hs_slant_edge(dl, p0, p1, H * 0.035f, white, H * 0.004f);
         char tt[96], la[128], lx[128];
         snprintf(tt, sizeof tt, "Station %d is full", g_hs_ask_join);
-        int line_full = nl >= NET_HALL_LINE_MOST, watch_full = nw >= NET_HALL_WATCH_MOST && !me_w;
+        int line_full = nl >= NET_HALL_LINE_MOST, watch_full = nw >= hall_watch_most(js) && !me_w;
         if (line_full) snprintf(la, sizeof la, "A:  line FULL (%d of %d waiting to play)", nl, NET_HALL_LINE_MOST);
         else snprintf(la, sizeof la, "A:  get in line to play (%d of %d waiting)", nl, NET_HALL_LINE_MOST);
         if (me_w) snprintf(lx, sizeof lx, "X:  keep watching (you are)");
-        else if (watch_full) snprintf(lx, sizeof lx, "X:  watching FULL (%d of %d)", nw, NET_HALL_WATCH_MOST);
+        else if (watch_full) snprintf(lx, sizeof lx, "X:  watching FULL (%d of %d)", nw, hall_watch_most(js));
+        else if (js && js->wn_known) snprintf(lx, sizeof lx, "X:  only watch its matches (%d watching)", nw);      /* (lobby 3.1: no small limit) */
         else snprintf(lx, sizeof lx, "X:  only watch its matches (%d of %d watching)", nw, NET_HALL_WATCH_MOST);
         float x_ = p0.x + W * 0.025f, y_ = p0.y + H * 0.02f;
         ImU32 red_ = IM_COL32(255, 120, 90, 255);
@@ -3609,7 +3618,8 @@ static void draw_hall_screen(void) {
                            line_full ? "The line to play is full: watch, or choose another station." :
                            "In line you play when your turn comes; watching, you never play here.";
         dl->AddText(f, H * 0.021f, ImVec2(x_, y_ + H * 0.215f), line_full ? red_ : dim, foot);
-        dl->AddText(f, H * 0.021f, ImVec2(x_, y_ + H * 0.25f), dim, "A station holds 4 players: 2 fighting and 2 in line, plus 4 watching.");
+        dl->AddText(f, H * 0.021f, ImVec2(x_, y_ + H * 0.25f), dim, js && js->wn_known ? "A station holds 4 players: 2 fighting and 2 in line. Anyone can watch." :
+                                                                          "A station holds 4 players: 2 fighting and 2 in line, plus 4 watching.");
     }
     if (g_hs_ctl_open && !h.from) {                      /* ---- the controls list, over everything */
         ImVec2 p0(W * 0.3f, H * 0.14f), p1(W * 0.7f, H * 0.91f);
@@ -3679,7 +3689,8 @@ static void draw_hall_screen(void) {
     else {
         int rematch = h.state == NET_HP_MATCHED && !net_hall_ready();
         const char *aw = "Sit";
-        if (g_hs_col == 0) { const NetHallStation *cs = hall_slot(&h, g_hs_row[0] + 1); if (cs && cs->p2 && cs->p1 != h.me && cs->p2 != h.me) { aw = cs->wa_known ? "Line / Watch" : "Get in line"; for (int k = 0; k < cs->nq; k++) if (cs->q[k] == h.me) aw = cs->wmask >> k & 1 ? "Line to play" : "Leave the line"; } }
+        if (g_hs_col == 0) { const NetHallStation *cs = hall_slot(&h, g_hs_row[0] + 1); if (cs && cs->p2 && cs->p1 != h.me && cs->p2 != h.me) { aw = cs->wa_known ? "Line / Watch" : "Get in line"; for (int k = 0; k < cs->nq; k++) if (cs->q[k] == h.me) aw = cs->wmask >> k & 1 ? "Line to play" : "Leave the line";
+                                         if (hall_me_in_line(&h, cs) && hall_watcher(&h, h.me)) aw = "Line to play"; } }
         hs_button(dl, f, bs, &bx, by, "A", rematch ? "Rematch" : g_hs_col == 0 ? aw : "Challenge");
         if (h.ready_me >= 0) { if (h.state == NET_HP_SEATED || h.state == NET_HP_MATCHED) hs_button(dl, f, bs, &bx, by, "+", h.ready_me == 1 ? "Not ready" : "Ready"); }
         else if (!rbn_hs_waiting() && !nnhid_pilot_on() && h.state != NET_HP_PLAYING) hs_button(dl, f, bs, &bx, by, "+", "Get ready");

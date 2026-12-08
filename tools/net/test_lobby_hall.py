@@ -93,6 +93,12 @@ class P(T.Fake):
             for _ in range(n):
                 d["wa"][b[o]] = b[o + 1]
                 o += 2
+        d["wn"] = {}
+        if b[o:o + 2] == b"WN":                     # 3.1: every station's whole count of watchers
+            n, o = b[o + 2], o + 3
+            for _ in range(n):
+                d["wn"][b[o]] = b[o + 1]
+                o += 2
         if status != L.HS_IN:                       # (out of a hall: the fixed part only)
             return d
         assert o == len(b), (o, len(b))
@@ -400,6 +406,53 @@ def run_watch(lob):
     time.sleep(0.2)
 
 
+def run_many(lob):
+    """3.1: a game that sets H_MANY_WATCHERS watches past the first 4; only the first 6 of the line are listed and waited for"""
+    X, C = b"ssbu-recomp-ldn1-13.0.5", b"public"
+    names = ["Ma", "Mb", "Mc"] + ["V%02d" % i for i in range(12)]
+    ps = [P(lob, n, X, T.mods(), C) for n in names]
+    a, b, c = ps[:3]
+    vs = ps[3:]
+    for x in ps:
+        x.join()
+    code = a.ask(L.H_MAKE)["code"]
+    for x in ps[1:]:
+        x.ask(L.H_STAY, 0, code)
+    a.ask(L.H_SIT, 7)
+    b.ask(L.H_SIT, 7)
+    a.hall(L.H_READY)
+    b.hall(L.H_READY)
+    c.ask(L.H_QUEUE, 7)
+    for x in vs[:4]:
+        x.ask(L.H_QUEUE, 7 | L.H_AS_WATCHER)
+    s = vs[4].ask(L.H_QUEUE, 7 | L.H_AS_WATCHER)
+    check("many: an older game (no 0x200) still stops at 4 watchers", s["state"] == L.HP_FREE and s["wn"][7] == 4, (s["state"], s["wn"]))
+    for x in vs[4:]:
+        s = x.ask(L.H_QUEUE, 7 | L.H_AS_WATCHER | L.H_MANY_WATCHERS)
+    s = vs[-1].ask()
+    check("many: 12 watchers with 0x200", s["state"] == L.HP_QUEUED and s["wn"][7] == 12, (s["state"], s["wn"]))
+    check("many: the list holds the first 6 (QU), the 12th's seat is past 7", len(s["lines"][7]) == 6 and s["sp"][1] == 2 + 12, (s["lines"], s["sp"]))
+    s = a.ask()
+    check("many: the fighters wait for 6 at most (SP's line length)", s["sp"][5] == 6, s["sp"])
+    gid = s["sp"][0]
+    for x in [c] + vs:                              # every one of the line watches this match (its group): away until back
+        x.tx(L.RB_GROUP, struct.pack(">QQ", x.cookie, gid) + b"w")
+    time.sleep(0.2)
+    play(a, b, 3002)
+    for x in [c] + vs[:5]:                          # the first 6 of the line come back; the others never do
+        x.ask(L.H_BACK)
+    a.result(7302, b.ip, 0, 2, 0)
+    b.result(7302, a.ip, 1, 2, 0)
+    time.sleep(0.3)
+    s = a.ask()
+    check("many: the next match is not held for the watchers past the first 6", s["stations"][7][1:3] == (a.ip, c.ip) and s["sp"][0] != gid and s["wn"][7] == 12,
+          (s["stations"], s["sp"], s["wn"]))
+    for x in ps:
+        x.hall(L.H_LEAVE)
+        x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
+    time.sleep(0.2)
+
+
 def lobby_up():
     """a lobby of its own for one test (the one Custom Room keeps everyone: tests would share it); the match starts as
     soon as both are ready (HALL_GO_AFTER 0)"""
@@ -419,7 +472,7 @@ def lobby_up():
 def main():
     global fails
     bad = []
-    for t in (run, run_line, run_watch):
+    for t in (run, run_line, run_watch, run_many):
         proc, lines, lob = lobby_up()
         try:
             t(lob)

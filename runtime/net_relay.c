@@ -2709,6 +2709,13 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
             for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == p[o]) h.stations[j].wmask = p[o + 1];
         }
     }
+    if (o + 3 <= n && p[o] == 'W' && p[o + 1] == 'N') {      /* (lobby 3.1) every station's whole count of watchers (QU lists only the first 6) */
+        int ns = p[o + 2]; o += 3;
+        for (int j = 0; j < h.nstations; j++) h.stations[j].wn_known = 1;
+        for (int i = 0; i < ns && o + 2 <= n; i++, o += 2) {
+            for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == p[o]) h.stations[j].nwatch = p[o + 1];
+        }
+    }
     if (!g_hall_in && h.status == NET_HALL_IN) return;  /* (a state of the hall this game just left) */
     AcquireSRWLockExclusive(&g_hall_lock);
     old = g_hall;

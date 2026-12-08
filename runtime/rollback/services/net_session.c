@@ -2159,6 +2159,7 @@ void rbs_rx(uint32_t src, const uint8_t *p, int n) {
         char why[200]; why[0] = 0;
         AcquireSRWLockExclusive(&g_rbs_lock);
         LONG bit = m.seat < 8 ? 1L << m.seat : 0;
+        if (!bit && g_rbs_loose) { ReleaseSRWLockExclusive(&g_rbs_lock); break; }      /* (lobby 3.1 / tournaments) a watcher past seat 7: fed, never waited for (no log line per HELLO) */
         if (m.flags & 1) snprintf(why, sizeof why, "the spectator at seat %d watches this match with the game's own netcode", m.seat);
         else if (m.h.proto != RBH_PROTO) snprintf(why, sizeof why, "the spectator at seat %d has another version of the rollback (protocol %d here, %d there)", m.seat, RBH_PROTO, m.h.proto);
         else if (m.h.game_build != g_rbs_expect.h.game_build) snprintf(why, sizeof why, "the spectator at seat %d has another game version (build %d here, %d there)", m.seat, g_rbs_expect.h.game_build, m.h.game_build);
