@@ -181,6 +181,48 @@ for s in (0, 1):
                 r['came back'] += 1; r['by ledge' if n == 'CLIFF_CATCH' else 'to stage'] += 1; out = False
     rec.append(r)
 
+# ---------------------------------------------------------------- hits on shield: how far, what the defender did, punished or not
+# (2026-12-07, owner: "I can't always punish with a grab or up smash: maybe he throws an aerial and lands far from me")
+# A shield hit = the defender enters GUARD_DAMAGE. Its distance (|dx| between the two centres, game units; rough: a
+# Battlefield is ~144 wide) at the hit and when the shield stun ends; what the defender did first in the 25 frames after;
+# punished = the attacker took damage within 45 frames after the stun. Buckets: close <= 18 (grab / out-of-shield up
+# smash reach), mid <= 40 (a dash attack, a jump out of shield, a dash grab after dropping shield), far > 40 (spaced:
+# little to punish with; a reset).
+def dist_bucket(dx): return 'close' if dx <= 18 else 'mid' if dx <= 40 else 'far'
+def answer(n):
+    if n.startswith('CATCH'): return 'grab'
+    if n == 'JUMP_SQUAT' or n.startswith('JUMP'): return 'jump (aerial / up-B out of shield)'
+    if n.startswith('ATTACK') or n.startswith('SPECIAL'): return 'attack out of shield'
+    if n.startswith('ESCAPE'): return 'roll / spot dodge'
+    if n in ('GUARD_OFF', 'WAIT', 'WALK', 'DASH', 'RUN', 'TURN', 'TURN_DASH', 'SQUAT'): return 'dropped shield / moved'
+    if n in ('GUARD', 'GUARD_ON'): return 'kept shielding'
+    if n == 'GUARD_DAMAGE': return 'hit again (pressure / multi-hit)'
+    if n.startswith('CAPTURE'): return 'GRABBED by him'
+    if n.startswith('DAMAGE'): return 'HIT by him'
+    return n
+shield = [[], []]       # by DEFENDER slot
+for s in (0, 1):
+    at = 1 - s
+    R = runs(s)
+    for j, (i, v) in enumerate(R):
+        if nm(v) != 'GUARD_DAMAGE' or (j and nm(R[j - 1][1]) == 'GUARD_DAMAGE'):
+            continue
+        e = R[j + 1][0] if j + 1 < len(R) else T
+        while j + 1 < len(R) and nm(R[j + 1][1]) == 'GUARD_DAMAGE':      # (a multi-hit move: one event)
+            j += 1; e = R[j + 1][0] if j + 1 < len(R) else T
+        e = min(e, T - 1)
+        dx0 = abs(frames[i][s]['x'] - frames[i][at]['x']); dx1 = abs(frames[e][s]['x'] - frames[e][at]['x'])
+        k = j + 1; ans = 'kept shielding'
+        while k < len(R) and R[k][0] <= e + 25:
+            a = answer(nm(R[k][1]))
+            if a != 'kept shielding' or nm(R[k][1]) not in ('GUARD', 'GUARD_ON'):
+                ans = a; break
+            k += 1
+        d0 = frames[e][at]['dmg']
+        pun = any(frames[t][at]['dmg'] > d0 + 0.05 and frames[t][at]['st'] not in DEAD for t in range(e, min(T, e + 45)))
+        shield[s].append(dict(t=i, move=mn(frames[i][at]['mot']), air=nm(frames[i][at]['st']).startswith('ATTACK_AIR') or 'air' in mn(frames[i][at]['mot']),
+                              dx=dx0, dx_end=dx1, b=dist_bucket(dx1), ans=ans, pun=pun))
+
 # frame advantage on shield, from the game's log
 fa = [[], []]
 for line in open(LOG, encoding='utf-8', errors='replace'):
@@ -221,3 +263,14 @@ for p in (0, 1):
     print('   grabs:', dict(grabs[s]), ' offstage (rough):', dict(rec[s]))
     sh = [v for kk, v in fa[p] if kk == 'shield']
     print('   frame advantage of his attacks on shield (game log):', sorted(sh))
+    ev = shield[s]
+    if ev:
+        bk = {b: [x for x in ev if x['b'] == b] for b in ('close', 'mid', 'far')}
+        print('   on HIS shield: %d hits; distance when his shield stun ended (rough): %s' % (len(ev), ', '.join('%s %d (punished %d)' % (b, len(v), sum(x['pun'] for x in v)) for b, v in bk.items())))
+        print('     his first answer after the stun:', dict(Counter(x['ans'] for x in ev).most_common(8)))
+        miss = [x for x in ev if x['b'] == 'close' and not x['pun'] and not x['ans'].startswith('hit again')]
+        if miss:
+            print('     close and NOT punished (look these up):', '; '.join('%s %s%s -> %s' % (sec(x['t']), x['move'], ' (air)' if x['air'] else '', x['ans']) for x in miss[:8]))
+        far = [x for x in ev if x['b'] != 'close']
+        if far:
+            print('     mid / far (spaced, a grab does not reach):', '; '.join('%s %s %.0f -> %s%s' % (sec(x['t']), x['move'], x['dx_end'], x['ans'], ' PUNISHED' if x['pun'] else '') for x in far[:8]))
