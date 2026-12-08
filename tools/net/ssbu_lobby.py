@@ -206,7 +206,7 @@ except (ImportError, OSError):
     replays_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "3.1"
+LOBBY_VERSION = "3.2"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -233,6 +233,7 @@ HALL_ROSTER, HALL_ROSTER_PAGE = 46, 30      # 2.5 (2026-12-05, owner: "every con
 HALL_LINE_MOST = 2                           # 2.2: players in one station's line (seats 2 .. 7 of its matches); (2026-12-08, owner: at most 4 per station) was 6
 HALL_WATCH_MOST = 4                          # 3.0 (2026-12-08, owner: "spectators: not in the line to play, only to watch"): watchers of one
                                              # station; they are at the end of its line (seats 2 + line .. 7), never sit (H_QUEUE | H_AS_WATCHER)
+RBS_MATCH_TYPE = 0x51                        # 3.2: net_session.c RBS_MATCH: the first byte of a fighter's MATCH in an RB_GROUP message
 H_AS_WATCHER = 0x100                         # 3.0: H_QUEUE's argument: station | this bit = only watch
 H_MANY_WATCHERS = 0x200                      # 3.1 (2026-12-08, owner: "4 to play, but more spectators", as in tournaments): a game that
 HALL_WATCH_MANY = 100                        # also sends this bit takes watchers past HALL_WATCH_MOST (up to HALL_WATCH_MANY, the whole room)
@@ -1830,6 +1831,7 @@ class Lobby(TourneyMixin):
         self.t_reports = {}       # match seed -> {"at", "tid", "sid", "by": {side: report}}
         self.t_counted = set()    # match seeds already counted (both games send their RESULT)
         self.t_play_at = {}       # 2.6: (tournament, set, game) -> since when it is "playing" (no result at all: T_PLAY_FOR)
+        self.rb_match = {}        # 3.2: RB_GROUP key -> (a fighter's MATCH as sent, build part, when): for late watchers
         self.t_go_at = {}         # 2.9: (tournament, set, game) -> since when both players are ready (the watchers' wait)
         self.t_go_open = set()    # 2.9: those whose wait is over (their players were told "go 1")
         self.lq = {}              # (2026-11-03) the ladder queue: client -> when it began waiting (monotonic)
@@ -2026,14 +2028,24 @@ class Lobby(TourneyMixin):
             joined = (key or None) != c.rb_group
             c.rb_group = key or None
             if joined and getattr(c, "hall", None) is not None:   # 2.3: a line's spectator came (the hall screens show it)
+                ln = c.hall.line_of(c) if key else None
+                if ln is not None and ln.playing and ln.gid == key and c not in ln.watchers and c.hall_back:
+                    c.hall_back, c.hall_back_at = False, now      # 3.2: in line to play, it watches the match on from late: its next match waits for it (HALL_BACK_FOR)
                 self.hall_changed(c.hall, now)
             if key:
                 c.room_gid, c.room_seen = key, now
             if key and len(p) > 20:
                 out = hdr(RB_GROUP) + struct.pack(">I", c.ip) + p[20:]
+                if p[20] == RBS_MATCH_TYPE:          # 3.2 (2026-12-08, owner: "join a match already on"): its MATCH kept for late watchers
+                    if len(self.rb_match) > 400:
+                        for k_ in [k_ for k_, v_ in self.rb_match.items() if now - v_[2] > 900]:
+                            del self.rb_match[k_]
+                    self.rb_match[key] = (out, c.part, now)
                 for x in list(self.by_at.values()):
                     if x is not c and x.part == c.part and x.rb_group == key:
                         self.send(out, x.at)
+            if key and joined and key in self.rb_match and self.rb_match[key][1] == c.part and now - self.rb_match[key][2] < 900:
+                self.send(self.rb_match[key][0], c.at)      # 3.2: a game that joins a match's group late gets its MATCH at once (older fighters send it only at the start)
         elif kind == RESULT and len(p) >= RESULT_LEN and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             # (2026-11-03) ratings change only with a whole set of the ladder queue (or of a rated tournament: t_rate);
             # a casual rollback match (Smash, a Battle Arena) is never ranked. The ack ends the game's resending.

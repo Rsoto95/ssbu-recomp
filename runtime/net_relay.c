@@ -2636,6 +2636,8 @@ static void hall_tick(uint64_t t) {                     /* (client thread, joine
 static void hall_name(char *out, const uint8_t *p) { memcpy(out, p, NAME_LEN); out[NAME_LEN] = 0; }
 uint32_t g_hall_ok_gid;                                  /* (2.2) the hall match this player may watch (in line before it started, or asked to) */
 volatile LONG g_hall_watch_now;                          /* (2.2) the player asked to watch the match already on (the next state takes it) */
+static uint32_t g_hall_late_gid;                         /* (2026-12-08) the match id watched late (already on when this player came): its MATCH wait is short */
+uint32_t net_hall_late_gid(void) { return g_hall_late_gid; }
 void net_hall_watch_now(void) { InterlockedExchange(&g_hall_watch_now, 1); say("hall: watch the match already on (asked)"); }
 static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HALL_STATE body */
     if (n < 91 || !gfx_hall()) return;
@@ -2668,7 +2670,7 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
         uint32_t ok_gid = g_hall_ok_gid;
         if (h.sp_known && h.sp_seat >= 2 && h.sp_seat != 255 && !h.sp_playing) ok_gid = h.sp_gid;      /* (2026-12-04: "both ready" too: since lobby 2.2+ the winner and the one from the line are ready at once, and the loser, put in line at that moment, missed the match) */
         if (g_hall_watch_now && h.sp_known && h.sp_seat >= 2 && h.sp_seat != 255) {      /* (the player chose to watch the match already on) */
-            if (h.sp_playing || h.sp_both) { ok_gid = h.sp_gid; say("hall %s: the match on at station %d is watched from its start (the view catches up)", h.code, h.sp_station); }
+            if (h.sp_playing || h.sp_both) { ok_gid = h.sp_gid; if (h.sp_playing) g_hall_late_gid = h.sp_gid; say("hall %s: the match on at station %d is watched from its start (the view catches up)", h.code, h.sp_station); }
             InterlockedExchange(&g_hall_watch_now, 0);
         }
         g_hall_ok_gid = ok_gid;

@@ -2900,10 +2900,10 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         hall_line_counts(js, &nl, &nw);
         if (!js || !js->p2 || (h.state != NET_HP_FREE && h.state != NET_HP_SEATED && h.state != NET_HP_QUEUED)) g_hs_ask_join = 0;      /* (the station changed: a seat is free, or it is gone) */
         else if (down & BIT(B_A)) {
-            if (nl < NET_HALL_LINE_MOST) { net_hall_op(NET_HALL_QUEUE, (uint32_t)n_, ""); g_hs_ask_join = 0; printf("menu: hall screen: in line at station %d (to play)\n", n_); fflush(stdout); }
+            if (nl < NET_HALL_LINE_MOST) { net_hall_op(NET_HALL_QUEUE, (uint32_t)n_, ""); if (js->playing) net_hall_watch_now(); g_hs_ask_join = 0; printf("menu: hall screen: in line at station %d (to play)%s\n", n_, js->playing ? ", joining the match on (x4 from its start)" : ""); fflush(stdout); }
             else { hs_toast("The line is full: press X to watch, or choose another station", IM_COL32(255, 120, 90, 255)); printf("menu: hall screen: station %d's line is full\n", n_); fflush(stdout); }
         } else if (down & BIT(B_X)) {
-            if (nw < hall_watch_most(js)) { net_hall_op(NET_HALL_QUEUE, (uint32_t)n_ | NET_HALL_AS_WATCHER | NET_HALL_MANY_WATCHERS, ""); g_hs_ask_join = 0; printf("menu: hall screen: watching station %d\n", n_); fflush(stdout); }
+            if (nw < hall_watch_most(js)) { net_hall_op(NET_HALL_QUEUE, (uint32_t)n_ | NET_HALL_AS_WATCHER | NET_HALL_MANY_WATCHERS, ""); if (js->playing && !hall_me_in_line(&h, js)) net_hall_watch_now(); g_hs_ask_join = 0; printf("menu: hall screen: watching station %d%s\n", n_, js->playing ? ", joining the match on (x4 from its start)" : ""); fflush(stdout); }
             else { hs_toast("No room to watch this station: choose another one", IM_COL32(255, 120, 90, 255)); printf("menu: hall screen: station %d has no room to watch\n", n_); fflush(stdout); }
         } else if (down & (BIT(B_B) | BIT(B_Y))) g_hs_ask_join = 0;
         return;

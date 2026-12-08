@@ -453,6 +453,34 @@ def run_many(lob):
     time.sleep(0.2)
 
 
+def run_late(lob):
+    """3.2: a game that joins a match's group late gets the MATCH its player 1 sent at the start (kept by the lobby)"""
+    X, C = b"ssbu-recomp-ldn1-13.0.5", b"public"
+    a, b, c, d = [P(lob, n, X, T.mods(), C) for n in ("La", "Lb", "Lc", "Ld")]
+    for x in (a, b, c, d):
+        x.join()
+    key = 0x1234ABCD
+    match = bytes((L.RBS_MATCH_TYPE,)) + b"M" * 40
+    b.tx(L.RB_GROUP, struct.pack(">QQ", b.cookie, key) + b"\x53pads")
+    time.sleep(0.2)
+    a.tx(L.RB_GROUP, struct.pack(">QQ", a.cookie, key) + match)
+    got = b.rx(L.RB_GROUP, 1.5)
+    check("late: the MATCH reaches the group as before", got[4:] == match, got)
+    time.sleep(0.2)
+    c.tx(L.RB_GROUP, struct.pack(">QQ", c.cookie, key) + b"\x50hello")
+    got = c.rx(L.RB_GROUP, 1.5)
+    check("late: a game joining the group later gets that MATCH at once, from player 1", got[4:] == match and got[:4] == struct.pack(">I", a.ip), got)
+    d.tx(L.RB_GROUP, struct.pack(">QQ", d.cookie, key + 1) + b"\x50hello")
+    try:
+        d.rx(L.RB_GROUP, 0.8)
+        check("late: another group's game gets nothing", False)
+    except AssertionError:
+        check("late: another group's game gets nothing", True)
+    for x in (a, b, c, d):
+        x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
+    time.sleep(0.2)
+
+
 def lobby_up():
     """a lobby of its own for one test (the one Custom Room keeps everyone: tests would share it); the match starts as
     soon as both are ready (HALL_GO_AFTER 0)"""
@@ -472,7 +500,7 @@ def lobby_up():
 def main():
     global fails
     bad = []
-    for t in (run, run_line, run_watch, run_many):
+    for t in (run, run_line, run_watch, run_many, run_late):
         proc, lines, lob = lobby_up()
         try:
             t(lob)
