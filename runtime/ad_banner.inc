@@ -148,7 +148,7 @@ static void draw_ads(void) {
             cx += cw + bh * 0.08f;
         }
         if (ad.tid) {
-            const char *act = ad.signed_up ? "YA ESTÁS INSCRITO" : "INSCRÍBETE: TORNEO (o F3)";
+            const char *act = ad.signed_up ? "YA ESTÁS INSCRITO" : "INSCRÍBETE: ZR > TOURNAMENT";
             float as = bh * 0.11f, aw = hs_w(F, as, act) + as * 1.2f, ax = b.x - k_ * 0.6f - aw * 0.5f - bh * 0.08f;
             if (ax - aw * 0.5f < cx) ax = cx + aw * 0.5f;
             float pulse = ad.signed_up ? 1.0f : 0.75f + 0.25f * hs_pulse(5);
@@ -172,7 +172,7 @@ static void draw_ads(void) {
         hs_text(dl, F, rh * 0.34f, ImVec2(tx, a.y + rh * 0.08f), hs_alpha(white, pop), cut);
         char l2[160];
         if (ad.tid && ad.signed_up) snprintf(l2, sizeof l2, "%s%sYa estás inscrito", brief, brief[0] ? "  \xC2\xB7  " : "");
-        else if (ad.tid) snprintf(l2, sizeof l2, "%s%sInscríbete: Torneo (o F3)", brief, brief[0] ? "  \xC2\xB7  " : "");
+        else if (ad.tid) snprintf(l2, sizeof l2, "%s%sInscríbete: ZR > Tournament", brief, brief[0] ? "  \xC2\xB7  " : "");
         else snprintf(l2, sizeof l2, "%s%s%s", brief, brief[0] && ad.sub[0] ? "  \xC2\xB7  " : "", ad.sub);
         hs_fit(cut, sizeof cut, f, rh * 0.26f, tw, l2);
         hs_text(dl, f, rh * 0.26f, ImVec2(tx, a.y + rh * 0.52f), hs_alpha(ad.tid && ad.signed_up ? green : edge, pop), cut);
