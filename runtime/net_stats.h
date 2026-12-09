@@ -303,6 +303,15 @@ typedef struct {
 void net_hall_get(NetHall *out);            /* never blocks */
 void net_hall_op(int op, uint32_t arg, const char *code);    /* NET_HALL_*: arg = a player's address or a station number; code for ENTER */
 const char *net_hall_name(const NetHall *h, uint32_t ip);    /* a member's name ("" unknown) */
+/* (2026-12-08, lobby 3.4, owner: "a chat in the Ranked Room") the room's chat: the last NET_CHAT_KEEP lines, oldest first.
+ * kind 0: a player's (name), 1: the room's, 2: to this player only (too fast, muted). Texts are UTF-8, bad words already
+ * **** (the lobby filters them). */
+#define NET_CHAT_KEEP 40
+#define NET_CHAT_MOST 100                   /* characters in one message */
+typedef struct { uint32_t seq; int kind; char name[33]; char text[256]; } NetChatLine;
+int net_hall_chat_get(NetChatLine *out, int max);            /* never blocks; -> lines copied (the newest ones) */
+long net_hall_chat_version(void);                            /* changes with every new line */
+int net_hall_chat_say(const char *utf8);                     /* 1: on its way; 0: not in the room */
 /* (2026-12-04, lobby 2.1) every hall is public: net_hall_op(NET_HALL_LOOK) asks the lobby for the open halls of this
  * build and lobby code (the Custom Room page's "Join a room"); the answer, the fullest first: */
 typedef struct { char code[6]; int members, playing; char owner[33]; } NetHallListEntry;

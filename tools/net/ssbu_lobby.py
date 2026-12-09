@@ -141,6 +141,13 @@ same from the command line: --account-merge, --merge-machines, --season-new, --r
        a line are waited for (seats 2 .. 7: player 1's HELLOs, the next match's start); later watchers get seat 8 .. 254
        and are fed, not waited for. QU / ST list the first HALL_WAIT_SEATS of each line, SP's line length counts at most
        those, and "WN" + count u8 + count x (station u8, watchers u8) after "WA" gives every station's whole count.
+    47 HALL_CHAT    game:   (3.4, 2026-12-08, owner: "a chat in the Ranked Room") cookie u64 + nonce u32 + length u8 + the
+                    message (UTF-8, at most CHAT_MOST characters). Sent 3 times (the nonce: once only). A game that has the
+                    chat also ends its HALL with "seen" u32 + epoch u32: the last message it has and the chat's epoch.
+    48 HALL_CHAT_LOG lobby: epoch u32 (new when the lobby starts: the game then forgets its lines) + the latest number u32 +
+                    count u8 + count x {number u32 (0: to this player only, never kept), kind u8 (0 a player, 1 the room,
+                    2 to this player only), name length u8, name, text length u8, text}. Sent to every member at each new
+                    message (with the 2 before it), and to a game whose HALL says it misses some (the last CHAT_SEND).
     45 HALL_LIST    lobby:  n u8 + n x {code[5], members u8, stations playing u8, name length u8, the maker's name
                     (UTF-8, at most 32 bytes)}: the fullest first, at most HALL_LIST_MOST; full halls are left out.
     40 ROOM_LEFT    nex_server.py on this host (from 127.0.0.1 only): arena gid u32, the player's public address u32: the
@@ -163,6 +170,8 @@ import os
 import secrets
 import queue
 import re
+import unicodedata
+import collections
 import hashlib
 import hmac
 import select
@@ -206,7 +215,7 @@ except (ImportError, OSError):
     replays_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "3.3"
+LOBBY_VERSION = "3.4"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -236,6 +245,9 @@ F_STOCKS_FALLS = 4                           # RESULT flag: stocks left = the ru
 AR_OUT, AR_WAITING, AR_TURN, AR_PLAYING = range(4)
 HALL, HALL_STATE = 41, 42                    # 1.9 (2026-11-21): a hall, several pairs playing at the same time
 HALL_LIST, HALL_LIST_MOST = 45, 20
+HALL_CHAT, HALL_CHAT_LOG = 47, 48            # 3.4 (2026-12-08, owner: "a chat in the Ranked Room"): see the top of this file
+CHAT_KEEP, CHAT_SEND, CHAT_MOST = 40, 20, 100   # 3.4: lines a hall keeps, lines sent to a game that missed some, characters a message
+CHAT_EVERY = 2.0                             # 3.4: s between two messages of one player (owner: "a speed limit")
 HALL_ROSTER, HALL_ROSTER_PAGE = 46, 30      # 2.5 (2026-12-05, owner: "every connected player, with their medal and rating, with a scrollbar")           # 2.1 (2026-12-04): the open halls, for the Custom Room page's "Join a room"
 HALL_LINE_MOST = 2                           # 2.2: players in one station's line (seats 2 .. 7 of its matches); (2026-12-08, owner: at most 4 per station) was 6
 HALL_WATCH_MOST = 4                          # 3.0 (2026-12-08, owner: "spectators: not in the line to play, only to watch"): watchers of one
@@ -387,6 +399,10 @@ class Client:
         self.hall = None          # 1.9: the Hall it is in
         self.hall_to = None       # (the Client it challenged, and when)
         self.hall_ready = False   # 2.1: ready to start its station's match (HALL op 10)
+        self.chat_ok = False      # 3.4: its game has the chat (its HALL ends with seen + epoch)
+        self.chat_at = 0.0        # 3.4: when it last said something
+        self.chat_sync_at = 0.0   # 3.4: when it was last sent the lines it missed
+        self.chat_nonces = collections.deque(maxlen=8)
         self.hall_chara = 0       # 2.8: its fighter in the hall (CRC-32 of "ui_chara_<name>", HALL op 1's argument; 0 none)
         self.hall_back = True     # 2.3: its game is back in the hall after its last match (HALL op 14); the station's next match waits for it
         self.hall_back_at = 0.0
@@ -446,6 +462,9 @@ class Hall:
         self.made = now
         self.owner = ""           # 2.1: the name of the player who made it (HALL_LIST)
         self.roster_dirty = True  # 2.5: HALL_ROSTER to send (at most once a second, hall_sweep)
+        self.chat = []            # 3.4: (number, kind, name, text), the last CHAT_KEEP
+        self.chat_seq = 0
+        self.chat_epoch = secrets.randbits(32) | 1
         self.roster_at = 0.0
 
     def station_of(self, c):
@@ -1657,13 +1676,15 @@ class TourneyMixin:
             raise tournament_mod.Error("log in again (admin key)")
         name = "admin"
         if action == "reviews":
-            return {"ok": True, "games": self.ladder.reviews(), "accounts": [r[0] for r in self.ladder.accounts()]}
+            return {"ok": True, "games": self.ladder.reviews(), "accounts": [r[0] for r in self.ladder.accounts()], "muted": sorted(self.chat_muted_names())}
         if action in ("approve", "void"):
             why = (self.ladder.approve if action == "approve" else self.ladder.void)(int(a["id"]))
         elif action == "merge":
             why = self.ladder.merge_names(str(a.get("keep", "")), str(a.get("other", "")))
         elif action in ("ban", "unban"):
             why = self.ladder.ban(str(a.get("name", "")), action == "ban")
+        elif action in ("mute", "unmute"):              # 3.4: the Ranked Room's chat
+            why = self.chat_mute(str(a.get("name", "")), action == "mute")
         elif action == "rename":
             why = self.ladder.rename(str(a.get("old", "")), str(a.get("new", "")))
         else:
@@ -2099,6 +2120,10 @@ class Lobby(TourneyMixin):
             self.on_arena(c, p[12], now)
         elif kind == HALL and self.halls_on and len(p) >= 17 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             self.on_hall(c, p[12], struct.unpack_from(">I", p, 13)[0], p[17:22].rstrip(b"\0").decode("ascii", "replace").upper() if len(p) >= 22 else "", now)
+            if len(p) >= 30:                            # 3.4: a game with the chat: the lines it misses
+                self.chat_sync(c, *struct.unpack_from(">II", p, 22), now=now)
+        elif kind == HALL_CHAT and self.halls_on and len(p) >= 17 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
+            self.on_hall_chat(c, p, now)
         elif kind == DATA and len(p) >= 16:
             self.on_data(c, p, 4, now, ())
         elif kind == BCAST and len(p) >= 5:
@@ -2962,6 +2987,99 @@ class Lobby(TourneyMixin):
             self.say("hall %s: the Custom Room of everyone opened" % HALL_ONE)
         return h
 
+    # ---- 3.4 (2026-12-08, owner: "a chat in the Ranked Room"): see HALL_CHAT at the top of this file
+    def chat_packets(self, h, lines):
+        """HALL_CHAT_LOG packets (about 1100 bytes at most each) carrying these (number, kind, name, text) lines"""
+        outs, cur, n = [], b"", 0
+        head = lambda k: hdr(HALL_CHAT_LOG) + struct.pack(">IIB", h.chat_epoch, h.chat_seq, k)
+        for seq, kind, name, text in lines:
+            nb, tb = name.encode("utf-8")[:NAME_LEN], text.encode("utf-8")[:250]
+            e = struct.pack(">IBB", seq, kind, len(nb)) + nb + bytes((len(tb),)) + tb
+            if n and len(cur) + len(e) > 1100:
+                outs.append(head(n) + cur)
+                cur, n = b"", 0
+            cur += e
+            n += 1
+        outs.append(head(n) + cur)
+        return outs
+
+    def chat_to(self, c, text):
+        """a line to c only (never kept)"""
+        if c.hall is not None:
+            for out in self.chat_packets(c.hall, [(0, 2, "", text)]):
+                self.send(out, c.at)
+
+    def chat_sync(self, c, seen, epoch, now):
+        """c's HALL said the last line it has (seen) of the chat whose epoch it knows: the ones after it, if any"""
+        c.chat_ok = True
+        h = c.hall
+        if h is None or (epoch == h.chat_epoch and seen >= h.chat_seq) or now - c.chat_sync_at < 0.9:
+            return
+        c.chat_sync_at = now
+        if epoch != h.chat_epoch:
+            seen = 0
+        for out in self.chat_packets(h, [x for x in h.chat if x[0] > seen][-CHAT_SEND:]):
+            self.send(out, c.at)
+
+    def chat_muted_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(self.ladder.path)) if self.ladder is not None else ".", "chat_muted.json")
+
+    def chat_muted_names(self):
+        if getattr(self, "_chat_muted", None) is None:
+            try:
+                with open(self.chat_muted_path(), encoding="utf-8") as f:
+                    self._chat_muted = set(json.load(f))
+            except (OSError, ValueError):
+                self._chat_muted = set()
+        return self._chat_muted
+
+    def chat_mute(self, name, on):
+        """-> None, or why not: the admin mutes / unmutes a player in the chat (by its shown name, kept in chat_muted.json)"""
+        name = name.strip().lower()
+        if not name:
+            return "no name"
+        m = self.chat_muted_names()
+        if on:
+            m.add(name)
+        else:
+            m.discard(name)
+        try:
+            with open(self.chat_muted_path(), "w", encoding="utf-8") as f:
+                json.dump(sorted(m), f)
+        except OSError as e:
+            return "could not save: %s" % e
+        return None
+
+    def on_hall_chat(self, c, p, now):
+        h = c.hall
+        if h is None or len(p) < 17:
+            return
+        nonce, ln = struct.unpack_from(">IB", p, 12)
+        if nonce in c.chat_nonces:
+            return                                      # (the same message again: it is sent 3 times)
+        c.chat_nonces.append(nonce)
+        c.chat_ok = True
+        text = chat_tidy(p[17:17 + ln].decode("utf-8", "replace"))
+        if not text:
+            return
+        name = shown_name(c)
+        if name.lower() in self.chat_muted_names():
+            self.say("chat %s: %s (muted): %s" % (h.code, name, text))
+            return self.chat_to(c, "You are muted in the chat.")
+        if now - c.chat_at < CHAT_EVERY:
+            return self.chat_to(c, "Too fast: one message every %d seconds." % CHAT_EVERY)
+        c.chat_at = now
+        clean = chat_filter(text)
+        h.chat_seq += 1
+        h.chat.append((h.chat_seq, 0, name, clean))
+        del h.chat[:-CHAT_KEEP]
+        self.say("chat %s: %s: %s%s" % (h.code, name, clean, "  (filtered: %s)" % text if clean != text else ""))
+        outs = self.chat_packets(h, h.chat[-3:])
+        for x in h.members:
+            if x.chat_ok:
+                for out in outs:
+                    self.send(out, x.at)
+
     def on_hall(self, c, op, arg, code, now):
         """HALL from a game (see the top of this file)."""
         h = c.hall
@@ -3357,6 +3475,37 @@ class Lobby(TourneyMixin):
 FIGHT_SEEN = 5.0      # s: a player sent a rollback message this recently: it is fighting
 
 
+# (3.4, 2026-12-08, owner: "a swear-word filter") a word of a chat message that is one of these (lower case, accents off,
+# 0 1 3 4 5 7 @ $ read as o i e a s t a s, a letter said twice or more read once, only its letters) shows as ****
+CHAT_BAD = [re.compile(x) for x in (
+    r"put[aoi][a-z]*", r"hi[jy]o?(de)?(la)?put[a-z]*", r"hijueput[a-z]*", r"jueput[a-z]*", r"mierd[a-z]*", r"pende[jh][a-z]*",
+    r"verga", r"vergas", r"vergon", r"vergones", r"vergazo[s]?", r"vergita[s]?", r"culer[oa]s?", r"cul[oa]s?", r"cabron[a-z]*",
+    r"ching[a-z]*", r"marica[a-z]*", r"maricon[a-z]*", r"jot[oa]s?", r"malparid[a-z]*", r"gonorea[s]?", r"cerot[ea]s?",
+    r"zora[s]?", r"pera[s]?", r"mamon[a-z]*", r"chupal[a-z]*", r"chupame[a-z]*", r"ctm", r"csm", r"hdp", r"hpta", r"hpt", r"mrd",
+    r"vrg", r"ptm", r"hdlgp", r"qlo", r"culiao[s]?", r"culiad[oa]s?",
+    r"[a-z]*fuck[a-z]*", r"fck[a-z]*", r"shit[a-z]*", r"bitch[a-z]*", r"cunt[a-z]*", r"nig(a|as|er|ers|uh)", r"fag[a-z]*", r"dick[s]?",
+    r"as+hole[s]?", r"whore[s]?", r"slut[s]?", r"pus+y", r"retard[a-z]*", r"wtf", r"stfu")]
+CHAT_LEET = str.maketrans("0134578@$", "oieastbas")
+
+
+def chat_norm(word):
+    w = unicodedata.normalize("NFKD", word.lower().translate(CHAT_LEET))
+    w = "".join(ch for ch in w if "a" <= ch <= "z")
+    return re.sub(r"(.)\1+", r"\1", w)
+
+
+def chat_filter(text):
+    """the message with its bad words as ****"""
+    return re.sub(r"\S+", lambda m: "*" * len(m.group(0)) if any(b.fullmatch(chat_norm(m.group(0))) for b in CHAT_BAD) else m.group(0), text)
+
+
+def chat_tidy(text):
+    """letters the game's font has (Latin-1 and a few marks) and single spaces, at most CHAT_MOST characters"""
+    out = "".join(ch if ch == " " or (0x20 < ord(ch) < 0x7f) or (0xa1 <= ord(ch) <= 0xff) or ch in "\u2013\u2014\u2018\u2019\u201c\u201d\u2026" else
+                  " " if ch.isspace() else "" for ch in text)
+    return " ".join(out.split())[:CHAT_MOST]
+
+
 def shown_name(c):
     """the name a player is shown by: its ladder name when it is ranked"""
     return c.ladder_why if c.ladder_id is not None and c.ladder_why else c.name
@@ -3683,7 +3832,7 @@ const TX = {
     done: "Hecho.", adminKey: "La clave de admin del servidor. No se envía: el navegador solo firma una prueba.", enter: "Entrar",
     reviewT: "Games en revisión y que no sumaron", game: "Game", state: "Estado", count: "Contar", reject: "Rechazar", nothing: "Nada pendiente.",
     mergeT: "Unir cuentas", mergeD: "(la segunda pasa a ser parte de la primera; se queda el rating de la primera)", merge: "Unir",
-    voidT: "Anular un game ya contado", gameNo: "# del game", voidB: "Anular", account: "Cuenta", ban: "Banear", unban: "Quitar ban", logout: "salir"
+    voidT: "Anular un game ya contado", gameNo: "# del game", voidB: "Anular", account: "Cuenta", ban: "Banear", unban: "Quitar ban", chatT: "Chat de la Ranked Room", mute: "Silenciar", unmute: "Quitar silencio", mutedNow: "silenciados", logout: "salir"
   },
   en: {
     navLadder: "Ranking", navLive: "&#128308; Live", live: "Online now", rivalHow: "To play: in the game open the <b>Ranked Room</b> (the green button at the bottom left) and sit at a station, or at the one where someone waits.",
@@ -3722,7 +3871,7 @@ const TX = {
     done: "Done.", adminKey: "The server's admin key. It is not sent: the browser only signs a proof.", enter: "Log in",
     reviewT: "Games under review and games that did not count", game: "Game", state: "State", count: "Count", reject: "Reject", nothing: "Nothing pending.",
     mergeT: "Merge accounts", mergeD: "(the second becomes part of the first; the first one's rating stays)", merge: "Merge",
-    voidT: "Void a counted game", gameNo: "game #", voidB: "Void", account: "Account", ban: "Ban", unban: "Unban", logout: "log out"
+    voidT: "Void a counted game", gameNo: "game #", voidB: "Void", account: "Account", ban: "Ban", unban: "Unban", chatT: "Ranked Room chat", mute: "Mute", unmute: "Unmute", mutedNow: "muted", logout: "log out"
   }
 };
 let LANG = "";
@@ -4027,12 +4176,15 @@ async function admin() {
     "<div class=card><b>" + T.mergeT + "</b> " + T.mergeD + "<p><select id=mk>" + opts + "</select> &larr; <select id=mo>" + opts +
     "</select> <button id=mb>" + T.merge + "</button></p><b>" + T.voidT + "</b><p><input id=vg placeholder='" + T.gameNo + "' size=8> <button id=vb>" + T.voidB + "</button></p>" +
     "<b>" + T.account + "</b><p><select id=bn>" + opts + "</select> <button id=bb>" + T.ban + "</button> <button id=ub>" + T.unban + "</button></p>" +
+    "<b>" + T.chatT + "</b><p><select id=cn>" + opts + "</select> <button id=cmb>" + T.mute + "</button> <button id=cub>" + T.unmute + "</button> <span class=rd>" + T.mutedNow + ": " + ((r.muted || []).map(esc).join(", ") || "-") + "</span></p>" +
     "<p><a href='#' id=alo>" + T.logout + "</a></p></div>";
   el.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => adminAct(b.dataset.a, {id: +b.dataset.i}));
   document.getElementById("mb").onclick = () => adminAct("merge", {keep: document.getElementById("mk").value, other: document.getElementById("mo").value});
   document.getElementById("vb").onclick = () => adminAct("void", {id: +document.getElementById("vg").value});
   document.getElementById("bb").onclick = () => adminAct("ban", {name: document.getElementById("bn").value});
   document.getElementById("ub").onclick = () => adminAct("unban", {name: document.getElementById("bn").value});
+  document.getElementById("cmb").onclick = () => adminAct("mute", {name: document.getElementById("cn").value});
+  document.getElementById("cub").onclick = () => adminAct("unmute", {name: document.getElementById("cn").value});
   document.getElementById("alo").onclick = e => { e.preventDefault(); tok = ""; try { localStorage.removeItem("ssbu_ladder_admin"); } catch (x) {} admin(); };
 }
 // (2026-12-01) who waits for a rival now (/online.json), refreshed every 15 s

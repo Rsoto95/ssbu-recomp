@@ -71,6 +71,8 @@ extern "C" {
 uint64_t nnhid_preview(int id, int st[4]); void nnhid_kb_player_refresh(void); int nnhid_kb_player(void);      /* nnhid.c */
 void nnhid_test_key(int vk); long nnhid_test_result(uint64_t *buttons); int nnpad_kb_default(int idx);
 uint64_t nnhid_menu_buttons(void);                                   /* nnhid.c: every pad, Npad bit order, no effect on the game */
+uint64_t nnhid_menu_kb_buttons(void); const char *nnhid_kb_key_name(int idx);      /* nnhid.c (2026-12-08): the keyboard on the screens */
+static int g_menu_kb;                                                 /* (2026-12-08) the last press on the screens came from the keyboard: the hints show its keys */
 void display_set_window_mode(int mode); void display_set_client_size(int w, int h); int display_window_mode(void);      /* display.c */
 int nnaudio_volume(void); void nnaudio_set_volume(int percent);     /* nnaudio.c */
 int nnpad_kb_vk(int idx); void nnpad_kb_bind(int idx, int vk); void nnpad_kb_player_set(int p); int nnpad_kb_player_cfg(void);      /* nnpad_sdl.c */
@@ -90,7 +92,8 @@ int rbg_score_slot(void);                                            /* rollback
 int dm_fight_on(void);                                               /* debug_mode.c: a fight is on (this game's or one it watches) */
 }
 
-enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN, B_HOME, B_CAPTURE };
+enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN, B_HOME, B_CAPTURE,
+       B_RS_LEFT, B_RS_UP, B_RS_RIGHT, B_RS_DOWN };      /* (2026-12-08) the right stick pushed (nnhid_menu_buttons): the Ranked Room's chat */
 #define BIT(b) (1ull << (b))
 enum { NET_MODE_LOBBY, NET_MODE_LAN, NET_MODE_HOST, NET_MODE_JOIN };      /* net_relay.h */
 
@@ -115,6 +118,11 @@ extern "C" int rpl_play_active(void);                   /* (replay.c) 2: a repla
 static void rs_show(int on, const char *why);
 extern "C" int menu_input_blocked(void) { return g_enabled > 0 && (g_open || g_guard || g_hall_open || g_room_open || g_t_open || g_rs_open); }
 extern "C" int menu_hall_screen_open(void) { return g_enabled > 0 && g_hall_open; }
+/* (2026-12-08, lobby 3.4, owner: "a chat in the Ranked Room") T (keyboard) asks to write a message; the right stick opens
+ * the quick messages (hall_screen_tick) */
+static volatile LONG g_chat_type_req, g_chat_osk, g_chat_fail;
+static int g_chat_eat_t;                                 /* (window thread) the T's own character is not typed into the message */
+static int chat_t_bound(void) { for (int i = 0; i < 20; i++) if (nnpad_kb_vk(i) == 'T') return 1; return 0; }      /* (T is a key of the keyboard player's: it is not the chat's) */
 extern "C" void match_start_home(void);                /* match_start.c: (2026-12-05) after leaving the room: back to the main menu */
 static void hall_leave_all(const char *code);
 extern "C" void rbn_hs_stop(void);                      /* net_session.c: (2026-12-05) the wait in a match's handshake ends now (the room was left) */
@@ -224,6 +232,11 @@ extern "C" int menu_wndproc(void *hwnd, unsigned m, uintptr_t w, intptr_t l) {
     if (m == WM_KEYDOWN && w == VK_F1) { if (!(l & (1 << 30))) menu_request_toggle(); return 1; }
     if (m == WM_KEYDOWN && w == VK_F3) { if (!(l & (1 << 30))) InterlockedIncrement(&g_hall_req); return 1; }      /* the hall's screen */
     if (m == WM_KEYDOWN && w == VK_F2) { if (!(l & (1 << 30))) InterlockedIncrement(&g_stats_req); return 1; }      /* the stats overlay */
+    if (m == WM_KEYDOWN && w == 'T' && g_hall_open && !g_open && !osk_active() && !chat_t_bound()) {      /* (2026-12-08) the Ranked Room's chat */
+        if (!(l & (1 << 30))) { InterlockedIncrement(&g_chat_type_req); g_chat_eat_t = 1; }
+        return 1;
+    }
+    if (m == WM_CHAR && g_chat_eat_t && (w == 't' || w == 'T')) { g_chat_eat_t = 0; return 1; }
     if (!g_open || osk_active()) return 0;
     switch (m) {
     case WM_MOUSEMOVE: q_push(EV_MOVE, (short)LOWORD(l), (short)HIWORD(l)); return 0;
@@ -316,6 +329,7 @@ static bool SDLCALL menu_sdl_watch(void *user, SDL_Event *e) {
         int down = e->type == SDL_EVENT_KEY_DOWN;
         if (down && e->key.scancode == SDL_SCANCODE_F1) { if (!e->key.repeat && menu_enabled()) menu_request_toggle(); return true; }
         if (down && e->key.scancode == SDL_SCANCODE_F2) { if (!e->key.repeat && menu_enabled()) InterlockedIncrement(&g_stats_req); return true; }      /* the stats overlay */
+        if (down && e->key.scancode == SDL_SCANCODE_T && g_hall_open && !g_open && !chat_t_bound()) { if (!e->key.repeat) InterlockedIncrement(&g_chat_type_req); return true; }      /* (2026-12-08) the Ranked Room's chat */
         if (!g_open) return true;
         int vk = sdl_vk(e->key.scancode);
         if (vk) q_push(EV_KEY, vk, down);
@@ -2916,6 +2930,31 @@ static void draw_room_page(void) {
     hs_button(dl, f, bs, &x, by, "A", "Try again");
     hs_button(dl, f, bs, &x, by, "B", "Back");
 }
+/* (2026-12-08, lobby 3.4) the Ranked Room's chat: the quick messages (right stick) and the on-screen keyboard (T, or the
+ * first row of the quick messages); the lobby keeps the lines, filters bad words and lets one message out every 2 s */
+static const char *const k_chat_quick[] = {"GG", "\xC2\xA1" "Buena pelea!", "\xC2\xBF" "Otra?", "\xC2\xBF" "Alguien quiere jugar?", "Ya vuelvo",
+                                           "Tengo lag", "jajaja", "Me voy, " "\xC2\xA1" "gracias por las peleas!"};
+#define CHAT_QUICK ((int)(sizeof k_chat_quick / sizeof k_chat_quick[0]))
+#define B_RS_ANY (BIT(B_RS_LEFT) | BIT(B_RS_UP) | BIT(B_RS_RIGHT) | BIT(B_RS_DOWN))
+static int g_chat_panel, g_chat_row;                    /* the quick messages are open; the row under the cursor (0: write a message) */
+static DWORD WINAPI chat_osk_thread(LPVOID) {             /* the on-screen keyboard blocks: not on the render thread */
+    wchar_t out[NET_CHAT_MOST + 8] = L"";
+    int r = osk_run(L"Message to the Ranked Room", L"Write your message. Enter (or +): send.   Esc (or - / Z): cancel.", L"", NET_CHAT_MOST, 1, 0, out);
+    if (r == 1) {
+        char u[512] = "";
+        WideCharToMultiByte(CP_UTF8, 0, out, -1, u, sizeof u, NULL, NULL);
+        net_hall_chat_say(u);
+        printf("menu: hall screen: chat message sent (%d bytes)\n", (int)strlen(u)); fflush(stdout);
+    } else if (r < 0) InterlockedExchange(&g_chat_fail, 1);
+    InterlockedExchange(&g_chat_osk, 0);
+    return 0;
+}
+static void chat_type_start(void) {
+    if (osk_active() || InterlockedCompareExchange(&g_chat_osk, 1, 0)) return;
+    HANDLE t = CreateThread(NULL, 0, chat_osk_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t); else InterlockedExchange(&g_chat_osk, 0);
+    printf("menu: hall screen: writing a chat message%c", 10); fflush(stdout);
+}
 static void hall_screen_tick(uint64_t b, uint64_t down) {
     NetHall h; net_hall_get(&h);
     room_page_tick(&h, down);
@@ -2952,7 +2991,23 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
     }
     {   static uint32_t closed_for;                     /* (lobby 2.2) in a station's line: its match starts: off to watch it (once per match) */
         if (g_hall_open && in && h.state == NET_HP_QUEUED && h.sp_watch && closed_for != h.sp_gid) { closed_for = h.sp_gid; hall_screen_show(0, "the station's match starts: off to watch it"); } }
-    if (!g_hall_open) { g_hs_pick_open = 0; g_hs_stage_open = 0; g_hs_ctl_open = 0; g_hs_ask_watch = 0; g_hs_ask_unqueue = 0; g_hs_ask_leave = 0; g_hs_ask_join = 0; return; }
+    LONG chat_req = InterlockedExchange(&g_chat_type_req, 0);      /* (2026-12-08) T: write a message */
+    if (!g_hall_open) { g_hs_pick_open = 0; g_hs_stage_open = 0; g_hs_ctl_open = 0; g_hs_ask_watch = 0; g_hs_ask_unqueue = 0; g_hs_ask_leave = 0; g_hs_ask_join = 0; g_chat_panel = 0; return; }
+    if (InterlockedExchange(&g_chat_fail, 0)) hs_toast("Typing is not possible here: use the quick messages (right stick)", IM_COL32(255, 120, 90, 255));
+    if (g_chat_panel) {                                  /* (2026-12-08) the quick messages: their own keys */
+        if (h.from) g_chat_panel = 0;
+        else {
+            const int rows_ = 1 + CHAT_QUICK;
+            if (down & BIT(B_UP)) g_chat_row = (g_chat_row + rows_ - 1) % rows_;
+            if (down & BIT(B_DOWN)) g_chat_row = (g_chat_row + 1) % rows_;
+            if (down & BIT(B_A)) {
+                g_chat_panel = 0;
+                if (g_chat_row == 0) chat_type_start();
+                else { net_hall_chat_say(k_chat_quick[g_chat_row - 1]); printf("menu: hall screen: quick message %d sent\n", g_chat_row); fflush(stdout); }
+            } else if (down & (BIT(B_B) | B_RS_ANY)) g_chat_panel = 0;
+            return;
+        }
+    }
     int can = h.state == NET_HP_FREE || h.state == NET_HP_SEATED;
     if (g_hs_ask_unqueue && !h.from) {                   /* (2026-12-04) the line: A = yes, out of it; B = stay */
         if (h.state != NET_HP_QUEUED) g_hs_ask_unqueue = 0;
@@ -3028,6 +3083,8 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         else if (down & (BIT(B_B) | BIT(B_X))) g_hs_pick_open = 0;
         return;
     }
+    if (!h.from && chat_req) { chat_type_start(); return; }      /* (2026-12-08) the chat: T writes, the right stick opens the quick messages */
+    if (!h.from && (down & B_RS_ANY)) { g_chat_panel = 1; g_chat_row = 1; return; }
     if (h.from) {                                        /* a challenge to answer: nothing else until it is */
         if (down & BIT(B_A)) { net_hall_op(NET_HALL_ACCEPT, h.from, ""); printf("menu: hall screen: challenge of %s accepted\n", h.from_name); fflush(stdout); }
         else if (down & BIT(B_B)) { net_hall_op(NET_HALL_DECLINE, h.from, ""); printf("menu: hall screen: challenge of %s declined\n", h.from_name); fflush(stdout); }
@@ -3102,7 +3159,32 @@ static void hs_fit(char *out, size_t n, ImFont *f, float size, float width, cons
         snprintf(out + len, n - len, "..");
     }
 }
+/* (2026-12-08) a hint's button as the keyboard's key when the keyboard was used last ("A" -> "Z", "L/R" -> "Q/E"); the
+ * directions (Up, Left/Right ...) stay: they are the arrows */
+static const char *hs_kb_label(const char *key) {
+    static char out[40];
+    static const struct { const char *pad; int bit; } k_map[] = {
+        {"A", B_A}, {"B", B_B}, {"X", B_X}, {"Y", B_Y}, {"L", B_L}, {"R", B_R}, {"ZL", B_ZL}, {"ZR", B_ZR}, {"+", B_PLUS}, {"-", B_MINUS}};
+    if (!g_menu_kb || !key) return key;
+    out[0] = 0;
+    for (const char *p = key; *p; ) {                         /* each part of "L/R" */
+        const char *slash = strchr(p, '/');
+        size_t n = slash ? (size_t)(slash - p) : strlen(p);
+        char part[8];
+        if (n == 0 || n >= sizeof part) return key;
+        memcpy(part, p, n); part[n] = 0;
+        p += n + (slash ? 1 : 0);
+        const char *name = NULL;
+        for (size_t i = 0; i < sizeof k_map / sizeof k_map[0]; i++) if (!strcmp(part, k_map[i].pad)) { name = nnhid_kb_key_name(k_map[i].bit); if (!name) return key; }
+        if (!name) return key;                                /* not a button (a direction): as it is */
+        if (strlen(out) + strlen(name) + 2 >= sizeof out) return key;
+        if (out[0]) strcat(out, "/");
+        strcat(out, name);
+    }
+    return out[0] ? out : key;
+}
 static void hs_button(ImDrawList *dl, ImFont *f, float size, float *x, float y, const char *key, const char *what) {
+    key = hs_kb_label(key);
     float r = size * 0.74f, kw = hs_w(f, size * 0.9f, key);
     float bw = kw + r > 2 * r ? kw + r : 2 * r;
     dl->AddRectFilled(ImVec2(*x + size * 0.08f, y - r + size * 0.1f), ImVec2(*x + bw + size * 0.08f, y + r + size * 0.1f), IM_COL32(0, 0, 0, 120), r);
@@ -3413,7 +3495,7 @@ static void draw_hall_screen(void) {
     }
     if (nslots > 4) { snprintf(t, sizeof t, "%d - %d of %d", first + 1, first + 4, nslots); dl->AddText(f, H * 0.02f, ImVec2(x0, top + rh * 4 - H * 0.004f), dim, t); }
     /* ---- the players (2026-12-05, owner: "every connected player, with their medal and rating, and a scrollbar"; lobby 2.5) */
-    const int MV = 7;                                    /* rows shown at a time */
+    const int MV = 5;                                    /* rows shown at a time (2026-12-08: 7 before the chat took the room under the list) */
     const float x1 = W * 0.515f, mh = H * 0.052f, mgap = H * 0.007f, ly0 = top + H * 0.045f;
     snprintf(t, sizeof t, "Players in the room: %d / 100", h.total > h.nmembers ? h.total : h.nmembers);
     dl->AddText(f, H * 0.024f, ImVec2(x1 + cw - hs_w(f, H * 0.024f, t), top + H * 0.008f), dim, t);
@@ -3481,28 +3563,27 @@ static void draw_hall_screen(void) {
         snprintf(t, sizeof t, "%d - %d of %d   Up / Down: more", mtop + 1, mtop + MV > h.nmembers ? h.nmembers : mtop + MV, h.nmembers);
         dl->AddText(f, H * 0.02f, ImVec2(x1, ly0 + (mh + mgap) * MV), dim, t);
     }
-    /* ---- the box: a challenge to answer, or what to do next */
-    ImVec2 i0(x1, H * 0.655f), i1(x1 + cw, H * 0.895f);
-    {   const float ki = H * 0.03f;
-        hs_slant(dl, ImVec2(i0.x + H * 0.006f, i0.y + H * 0.006f), ImVec2(i1.x + H * 0.006f, i1.y + H * 0.006f), ki, IM_COL32(0, 0, 0, 120), IM_COL32(0, 0, 0, 160));
+    /* ---- the box: a challenge to answer, or what to do next (2026-12-08: in 3 short lines), and under it the chat */
+    ImVec2 i0(x1, H * 0.535f), i1(x1 + cw, H * 0.895f);
+    const float ki = H * 0.03f, sep_y = i0.y + H * 0.118f;
+    float tr = i0.x + cw * 0.96f;                        /* the info lines end here (before the pictures) */
+    {   hs_slant(dl, ImVec2(i0.x + H * 0.006f, i0.y + H * 0.006f), ImVec2(i1.x + H * 0.006f, i1.y + H * 0.006f), ki, IM_COL32(0, 0, 0, 120), IM_COL32(0, 0, 0, 160));
         hs_slant(dl, i0, i1, ki, h.from ? IM_COL32(110, 76, 14, 248) : IM_COL32(30, 32, 66, 245), h.from ? IM_COL32(60, 40, 6, 248) : IM_COL32(12, 13, 30, 245));
         hs_slant(dl, i0, ImVec2(i1.x, i0.y + H * 0.008f), H * 0.002f, h.from ? gold : IM_COL32(236, 54, 62, 255), h.from ? gold : IM_COL32(236, 54, 62, 255));
         hs_slant_edge(dl, i0, i1, ki, h.from ? hs_alpha(gold, 0.7f + 0.3f * hs_pulse(5)) : IM_COL32(90, 100, 170, 200), h.from ? H * 0.005f : H * 0.0025f);
-        if (!h.from) {                                   /* (2026-12-04) the chosen fighter and stage, as pictures */
-            const char *pk = net_hall_pick(), *sk = net_hall_stage();
-            float py0 = H * 0.80f, py1 = H * 0.885f, pw_ = (py1 - py0) * 2.0f, px1 = i1.x - ki - H * 0.012f;
-            if (sk[0] && hs_slant_image(dl, ART_STAGE, sk, ImVec2(px1 - pw_, py0), ImVec2(px1, py1), H * 0.012f, IM_COL32(255, 255, 255, 255)))
-                hs_slant_edge(dl, ImVec2(px1 - pw_, py0), ImVec2(px1, py1), H * 0.012f, IM_COL32(255, 255, 255, 150), H * 0.0018f);
-            float sq = py1 - py0, qx1 = px1 - pw_ - H * 0.012f;
-            if (pk[0] && hs_slant_image(dl, ART_SQUARE, pk, ImVec2(qx1 - sq, py0), ImVec2(qx1, py1), 0, IM_COL32(255, 255, 255, 255)))
-                hs_slant_edge(dl, ImVec2(qx1 - sq, py0), ImVec2(qx1, py1), 0, IM_COL32(255, 200, 70, 160), H * 0.0018f);
+        if (!h.from) {                                   /* (2026-12-04) the chosen fighter as a picture: small, at the info's right (2026-12-08: the stage by name only, for room) */
+            const char *pk = net_hall_pick();
+            float py0 = i0.y + H * 0.02f, py1 = sep_y - H * 0.012f, sq = py1 - py0, qx1 = i1.x - ki - H * 0.012f;
+            if (pk[0] && hs_slant_image(dl, ART_SQUARE, pk, ImVec2(qx1 - sq, py0), ImVec2(qx1, py1), 0, IM_COL32(255, 255, 255, 255))) {
+                hs_slant_edge(dl, ImVec2(qx1 - sq, py0), ImVec2(qx1, py1), 0, IM_COL32(255, 200, 70, 160), H * 0.0018f); tr = qx1 - sq - H * 0.012f; }
         }
+        dl->AddLine(ImVec2(i0.x + ki, sep_y), ImVec2(i1.x - ki, sep_y), IM_COL32(110, 120, 190, 150), H * 0.0018f);
     }
-    float ix = i0.x + cw * 0.04f, iy = i0.y + H * 0.022f, ls = H * 0.03f, ss = H * 0.024f;
+    float ix = i0.x + cw * 0.04f, iy = i0.y + H * 0.016f, ls = H * 0.026f, ss = H * 0.02f, tw_ = tr - ix;
     if (h.from) {
         snprintf(t, sizeof t, "%s challenges you!", h.from_name); hs_fit(cut, sizeof cut, f, ls * 1.15f, cw * 0.92f, t);
         dl->AddText(f, ls * 1.15f, ImVec2(ix, iy), gold, cut);
-        float bx = ix; hs_button(dl, f, ss * 1.1f, &bx, iy + H * 0.11f, "A", "Accept"); hs_button(dl, f, ss * 1.1f, &bx, iy + H * 0.11f, "B", "Decline");
+        float bx = ix; hs_button(dl, f, ss * 1.2f, &bx, iy + H * 0.068f, "A", "Accept"); hs_button(dl, f, ss * 1.2f, &bx, iy + H * 0.068f, "B", "Decline");
     } else {
         const char *l1, *l2 = "", *l3 = "";
         char a[160];
@@ -3559,18 +3640,77 @@ static void draw_hall_screen(void) {
         {   int waiting_ = ready || pilot || (h.ready_me == 1 && h.state != NET_HP_PLAYING) || (h.state == NET_HP_QUEUED);
             float lx_ = ix;
             if (waiting_) { hs_spinner(dl, ImVec2(ix + ls * 0.45f, iy + ls * 0.5f), ls * 0.36f, gold); lx_ += ls * 1.15f; }
-            hs_fit(cut, sizeof cut, f, ls, cw * 0.92f - (lx_ - ix), l1); dl->AddText(f, ls, ImVec2(lx_, iy), h.state == NET_HP_FREE ? white : gold, cut); }
-        hs_fit(cut, sizeof cut, f, ss, cw * 0.92f, l2); dl->AddText(f, ss, ImVec2(ix, iy + H * 0.062f), white, cut);
-        hs_fit(cut, sizeof cut, f, ss, cw * 0.92f, l3); dl->AddText(f, ss, ImVec2(ix, iy + H * 0.1f), white, cut);
-        char fl[96]; const char *pn = hall_pick_name();
-        snprintf(fl, sizeof fl, "Your fighter: %s", pn[0] ? pn : "none yet (X: choose)");
-        hs_fit(cut, sizeof cut, f, ss, cw * 0.92f, fl); dl->AddText(f, ss, ImVec2(ix, iy + H * 0.155f), pn[0] ? gold : dim, cut);
-        const char *sn = hall_stage_name();
-        snprintf(fl, sizeof fl, "Your stage: %s", sn[0] ? sn : "none yet (R: choose)");
-        hs_fit(cut, sizeof cut, f, ss, cw * 0.92f, fl); dl->AddText(f, ss, ImVec2(ix, iy + H * 0.19f), sn[0] ? gold : dim, cut);
-        const char *cn = net_hall_ctl_name();
-        snprintf(fl, sizeof fl, "Your controls: %s", net_hall_ctl() >= 0 ? cn : "the default ones (L: choose)");
-        hs_fit(cut, sizeof cut, f, ss, cw * 0.92f, fl); dl->AddText(f, ss, ImVec2(ix, iy + H * 0.225f), net_hall_ctl() >= 0 ? gold : dim, cut);
+            hs_fit(cut, sizeof cut, f, ls, tw_ - (lx_ - ix), l1); dl->AddText(f, ls, ImVec2(lx_, iy), h.state == NET_HP_FREE ? white : gold, cut); }
+        hs_fit(cut, sizeof cut, f, ss, tw_, l2); dl->AddText(f, ss, ImVec2(ix, iy + H * 0.034f), white, cut);
+        hs_fit(cut, sizeof cut, f, ss, tw_, l3); dl->AddText(f, ss, ImVec2(ix, iy + H * 0.056f), white, cut);
+        {   /* (2026-12-08) the fighter, stage and controls in one line (their keys: X, R, L) */
+            const char *pn = hall_pick_name(), *sn = hall_stage_name(), *cn = net_hall_ctl_name();
+            char fl[200];
+            snprintf(fl, sizeof fl, "%s  -  %s  -  Controls: %s", pn[0] ? pn : "No fighter (X)", sn[0] ? sn : "No stage (R)", net_hall_ctl() >= 0 ? cn : "default (L)");
+            float fs_ = H * 0.019f; hs_fit(cut, sizeof cut, f, fs_, tw_, fl);
+            dl->AddText(f, fs_, ImVec2(ix, iy + H * 0.08f), pn[0] && sn[0] ? gold : dim, cut);
+        }
+    }
+    {   /* ---- (2026-12-08, lobby 3.4) the chat: the newest lines at the bottom, a long one wrapped under its name */
+        static NetChatLine cl[NET_CHAT_KEEP];
+        int n = net_hall_chat_get(cl, NET_CHAT_KEEP);
+        const float cs = H * 0.0205f, step = H * 0.0258f, cwid = i1.x - ki - H * 0.012f - ix, scale = cs / f->FontSize;
+        const float hint_y = i1.y - H * 0.033f, top_ = sep_y + H * 0.01f;
+        int maxl = (int)((hint_y - top_) / step);
+        if (maxl > 24) maxl = 24;
+        struct ChatRow { const char *b, *e; const char *name; float indent; ImU32 col, ncol; };
+        ChatRow rows_[24]; int nr = 0;
+        const char *me_ = net_hall_name(&h, h.me);
+        static char names_[NET_CHAT_KEEP][40];
+        for (int i = n - 1; i >= 0 && nr < maxl; i--) {
+            const NetChatLine *L = &cl[i];
+            ImU32 col = L->kind == 2 ? amber : L->kind == 1 ? green : white;
+            ImU32 ncol = me_ && me_[0] && !strcmp(L->name, me_) ? gold : IM_COL32(120, 200, 255, 255);
+            float ind = 0;
+            if (L->name[0]) { snprintf(names_[i], sizeof names_[i], "%s:", L->name); ind = hs_w(f, cs, names_[i]) + cs * 0.4f; }
+            if (ind > cwid * 0.4f) ind = cwid * 0.4f;
+            const char *segs[8][2]; int ns = 0;
+            const char *p_ = L->text, *end = L->text + strlen(L->text);
+            while (p_ < end && ns < 8) {
+                const char *w_ = f->CalcWordWrapPositionA(scale, p_, end, cwid - ind);
+                if (w_ <= p_) { w_ = p_ + 1; while (w_ < end && ((unsigned char)*w_ & 0xc0) == 0x80) w_++; }      /* (at least one character) */
+                segs[ns][0] = p_; segs[ns][1] = w_; ns++;
+                p_ = w_; while (p_ < end && *p_ == ' ') p_++;
+            }
+            if (!ns) { segs[0][0] = segs[0][1] = end; ns = 1; }
+            for (int k = ns - 1; k >= 0 && nr < maxl; k--) {
+                ChatRow r_ = {segs[k][0], segs[k][1], k == 0 && L->name[0] ? names_[i] : NULL, ind, col, ncol};
+                rows_[nr++] = r_;
+            }
+        }
+        for (int k = 0; k < nr; k++) {
+            const ChatRow *r_ = &rows_[k];
+            float y_ = hint_y - step * (float)(k + 1);
+            if (r_->name) dl->AddText(f, cs, ImVec2(ix, y_), r_->ncol, r_->name);
+            dl->AddText(f, cs, ImVec2(ix + r_->indent, y_), r_->col, r_->b, r_->e);
+        }
+        if (!n) { const char *e_ = "No messages yet. Say hello!"; dl->AddText(f, cs, ImVec2(ix + (cwid - hs_w(f, cs, e_)) * 0.5f, (top_ + hint_y) * 0.5f - cs), dim, e_); }
+        const char *hint = "Chat:  T  write a message     Right stick (C stick)  quick messages";
+        hs_fit(cut, sizeof cut, f, H * 0.018f, cwid, hint);
+        dl->AddText(f, H * 0.018f, ImVec2(ix, hint_y + H * 0.006f), IM_COL32(150, 160, 200, 230), cut);
+    }
+    if (g_chat_panel && !h.from) {                       /* ---- (2026-12-08) the quick messages, over the players' list */
+        const int rows_ = 1 + CHAT_QUICK;
+        const float rh_ = H * 0.031f, pw = cw, ph = rh_ * rows_ + H * 0.075f;
+        ImVec2 p0(x1, i0.y - ph - H * 0.01f), p1(x1 + pw, i0.y - H * 0.01f);
+        hs_slant(dl, ImVec2(p0.x + H * 0.006f, p0.y + H * 0.006f), ImVec2(p1.x + H * 0.006f, p1.y + H * 0.006f), H * 0.025f, IM_COL32(0, 0, 0, 140), IM_COL32(0, 0, 0, 170));
+        hs_slant(dl, p0, p1, H * 0.025f, IM_COL32(36, 40, 92, 252), IM_COL32(14, 15, 38, 252));
+        hs_slant_edge(dl, p0, p1, H * 0.025f, IM_COL32(255, 255, 255, 160), H * 0.003f);
+        dl->AddText(F, H * 0.03f, ImVec2(p0.x + H * 0.03f, p0.y + H * 0.012f), white, "QUICK MESSAGES");
+        for (int r = 0; r < rows_; r++) {
+            float y_ = p0.y + H * 0.055f + rh_ * r;
+            int on = r == g_chat_row;
+            if (on) dl->AddRectFilled(ImVec2(p0.x + H * 0.025f, y_ - H * 0.002f), ImVec2(p1.x - H * 0.025f, y_ + rh_ - H * 0.004f), sel_fill, H * 0.006f);
+            const char *txt = r == 0 ? "Write a message... (on-screen keyboard)" : k_chat_quick[r - 1];
+            dl->AddText(f, H * 0.022f, ImVec2(p0.x + H * 0.04f, y_ + (rh_ - H * 0.022f) * 0.35f), on ? white : r == 0 ? amber : IM_COL32(210, 215, 235, 255), txt);
+        }
+        float bx = p0.x + H * 0.03f, by = p1.y - H * 0.012f, bs = H * 0.02f;
+        hs_button(dl, f, bs, &bx, by, "A", "Send"); hs_button(dl, f, bs, &bx, by, "B", "Close");
     }
     if (g_hs_pick_open && !h.from) {                     /* ---- the fighter grid, over everything (2026-12-04: portraits, like the character select) */
         hs_background(dl, W, H);
@@ -4812,7 +4952,7 @@ static void osk_draw_ui(int width, int height) {
         xd += w;
     }
     osk_text(dl, of, 34 * S, grey, X(160), Y(1020), 1600 * S, 50 * S,
-             L"A type   B delete   Y space   X symbols   L / R cursor   ZL shift   + OK   - cancel", 1);
+             L"A type   B delete   Y space   X symbols   L / R cursor   ZL shift   + OK   - / Z cancel", 1);
 }
 extern "C" int menu_osk_ready(void) { return 1; }
 #endif
@@ -4855,7 +4995,14 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     test_tick();
     rooms_test_tick();
     MFS("test_ticks");
-    uint64_t b = nnhid_menu_buttons(), down = b & ~g_pad_prev;
+    /* (2026-12-08, owner) the keyboard steers the Ranked Room, Tournament and Replays screens too (its own keys); not the
+     * settings menu (F1), which reads the keyboard itself, nor the on-screen keyboard */
+    uint64_t kb = !g_open && !osk_active() ? nnhid_menu_kb_buttons() : 0;
+    uint64_t b = nnhid_menu_buttons() | kb, down = b & ~g_pad_prev;
+    if (down & 0xffff) g_menu_kb = (down & kb & 0xffff) != 0;
+    {   static int osk_was; int osk_now = osk_active();      /* (2026-12-08) the Enter that sent a chat message was not "+ ready" */
+        if (osk_was && !osk_now) down = 0;
+        osk_was = osk_now; }
     MFS("buttons");
     g_pad_prev = b;
     if (!osk_active()) {

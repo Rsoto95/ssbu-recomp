@@ -481,14 +481,94 @@ def run_late(lob):
     time.sleep(0.2)
 
 
-def lobby_up():
+# ---- 3.4 (2026-12-08): the Ranked Room's chat
+def chat_log(x, secs=1.5):
+    """the next HALL_CHAT_LOG: (epoch, latest, [(number, kind, name, text)])"""
+    b = x.rx(L.HALL_CHAT_LOG, secs)
+    ep, latest, n = struct.unpack_from(">IIB", b)
+    o, out = 9, []
+    for _ in range(n):
+        seq, kind, ln = struct.unpack_from(">IBB", b, o)
+        o += 6
+        name = b[o:o + ln].decode()
+        o += ln
+        tl = b[o]
+        text = b[o + 1:o + 1 + tl].decode()
+        o += 1 + tl
+        out.append((seq, kind, name, text))
+    assert o == len(b), (o, len(b))
+    return ep, latest, out
+
+
+def chat_say(x, nonce, text):
+    t = text.encode("utf-8")
+    x.tx(L.HALL_CHAT, struct.pack(">QIB", x.cookie, nonce, len(t)) + t)
+
+
+def chat_stay(x, code, seen, epoch):
+    """a HALL of a game with the chat: + the last line it has and the epoch it knows"""
+    x.tx(L.HALL, struct.pack(">QBI", x.cookie, L.H_STAY, 0) + code.ljust(5, b"\0") + struct.pack(">II", seen, epoch))
+
+
+def none_chat(x, secs=0.5):
+    try:
+        x.rx(L.HALL_CHAT_LOG, secs)
+        return False
+    except AssertionError:
+        return True
+
+
+def run_chat(lob):
+    X, C = b"ssbu-recomp-ldn1-13.0.5", b"public"
+    a, b, c, d, m = (P(lob, n, X, T.mods(), C) for n in ("Ana", "Beto", "Viejo", "Dani", "Malo"))
+    for x in (a, b, c, d, m):
+        x.join()
+    code = a.ask(L.H_MAKE)["code"]
+    for x in (b, c, d, m):
+        x.ask(L.H_STAY, 0, code)
+    chat_stay(a, code, 0, 0)
+    ep, latest, lines = chat_log(a)
+    check("chat: a game with the chat learns the epoch (no lines yet)", ep != 0 and latest == 0 and lines == [], (ep, latest, lines))
+    chat_stay(b, code, 0, ep)
+    check("chat: nothing missing, nothing sent", none_chat(b))
+    chat_stay(m, code, 0, ep)
+    chat_say(a, 11, "  hola   ¿otra? 😀 ")
+    chat_say(a, 11, "  hola   ¿otra? 😀 ")             # (sent 3 times by the game: once only)
+    for x, who in ((a, "Ana"), (b, "Beto")):
+        _, latest, lines = chat_log(x)
+        check("chat: %s gets Ana's line, tidied (spaces, the emoji out)" % who, latest == 1 and lines == [(1, 0, "Ana", "hola ¿otra?")], lines)
+    check("chat: the same nonce again is not a second line", none_chat(b))
+    check("chat: an older game (no chat in its HALL) is sent nothing", none_chat(c))
+    chat_say(a, 12, "otra vez")
+    _, _, lines = chat_log(a)
+    check("chat: a second line within 2 s: only Ana is told, not kept", lines == [(0, 2, "", "Too fast: one message every 2 seconds.")], lines)
+    check("chat: ...and the others see nothing", none_chat(b, 0.3))
+    time.sleep(2.1)
+    chat_say(b, 21, "eres un pendejo jaja")
+    _, latest, lines = chat_log(a)
+    check("chat: a bad word shows as ****; the last 3 lines come with it", latest == 2 and lines[-1] == (2, 0, "Beto", "eres un ******* jaja") and lines[0][0] == 1, lines)
+    chat_stay(d, code, 0, 0)                         # a game that just came: the lines so far
+    _, _, lines = chat_log(d)
+    check("chat: a game that comes in gets the lines so far", [x[0] for x in lines] == [1, 2], lines)
+    chat_stay(a, code, 1, ep ^ 5)                    # (the lobby started again: another epoch) -> everything
+    e2, _, lines = chat_log(a)
+    check("chat: a game with another epoch gets every line again", e2 == ep and [x[0] for x in lines] == [1, 2], lines)
+    time.sleep(2.1)
+    while not none_chat(m, 0.2):                    # (the lines it was sent so far)
+        pass
+    chat_say(m, 31, "soy malo")
+    _, _, lines = chat_log(m)
+    check("chat: a muted player is told so; nobody else sees the line", lines == [(0, 2, "", "You are muted in the chat.")] and none_chat(a, 0.3), lines)
+
+
+def lobby_up(cwd=None):
     """a lobby of its own for one test (the one Custom Room keeps everyone: tests would share it); the match starts as
     soon as both are ready (HALL_GO_AFTER 0)"""
     port = T.free_port()
     proc = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "ssbu_lobby.py"), "--bind", "127.0.0.1", "--port", str(port), "--stats", "0",
                              "--status-port", str(T.free_tcp_port()), "--search-secs", "30", "--match-secs", "60"],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            env=dict(os.environ, SSBU_LOBBY_HALL_READY_FOR="4", SSBU_LOBBY_HALL_GO_AFTER="0"))
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=cwd, encoding="utf-8", errors="replace",
+                            env=dict(os.environ, SSBU_LOBBY_HALL_READY_FOR="4", SSBU_LOBBY_HALL_GO_AFTER="0", PYTHONIOENCODING="utf-8"))
     lines = []
     threading.Thread(target=lambda: lines.extend(iter(proc.stdout.readline, "")), daemon=True).start()
     deadline = time.time() + 10
@@ -500,8 +580,12 @@ def lobby_up():
 def main():
     global fails
     bad = []
-    for t in (run, run_line, run_watch, run_many, run_late):
-        proc, lines, lob = lobby_up()
+    import tempfile
+    tmp = tempfile.mkdtemp()
+    with open(os.path.join(tmp, "chat_muted.json"), "w", encoding="utf-8") as f:
+        f.write('["malo"]')                          # (no ladder here: the lobby keeps the file in its folder)
+    for t in (run_chat, run, run_line, run_watch, run_many, run_late):
+        proc, lines, lob = lobby_up(tmp if t is run_chat else None)
         try:
             t(lob)
         except Exception:
