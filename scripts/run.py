@@ -122,7 +122,7 @@ def ini_get(path, key):
     return None
 
 
-# (fork Rsoto95/ssbu-recomp, 2026-10-28) "Play SSBU.bat" plays as the group plays, with nothing to set up: online play
+# (2026-10-28) "Play SSBU.bat" plays as the group plays, with nothing to set up: online play
 # in the "same network" mode over the Radmin network (the first game started is the lobby by itself, no program to run;
 # the game's Local Wireless rooms: 1-on-1 rooms play with rollback) with rollback on and the settings the tests of
 # 2026-10-28 used. In config\graphics.ini, rollback = off turns all of it off and group_lobby = off keeps the rest but
@@ -718,6 +718,11 @@ def main():
     ap.add_argument('--mac', action='store_true', help='the native macOS build (default build folder build-macos, exe ssbu_native, '
                                                       'saves in ~/Library/Application Support/ssbu-recomp/userdata unless --userdata)')
     a = ap.parse_args()
+    try:                                                  # (2026-12-09) a checkout of the old repository follows the new one (update.py)
+        import update
+        update.migrate_remote()
+    except Exception as e:
+        print('The repository check was skipped (%s).' % e)
     global UPDATE_ASKED
     UPDATE_ASKED = bool(os.environ.get('SSBU_UPDATE_WAIT_PID'))
     wait_for_old_game()
@@ -851,7 +856,7 @@ def main():
             print('note: %s is older than %s and may run an older runtime (--refresh copies it again)' % (a.exe, main_exe))
     # the window's icon and the loading animation's pictures (display.c / loading_anim.c read them beside the exe): newer
     # ones after an update are copied at once (the build copies them only at link)
-    for name in ('opensmash.ico', 'loading_kong.png', 'loading_kong_back.png', 'loading_arm.png'):
+    for name in ('lsc.ico', 'loading_kong.png', 'loading_kong_back.png', 'loading_arm.png'):
         logo = os.path.join(REPO, 'media', name)
         if os.path.isfile(logo) and not (a.linux or a.mac):
             dst = os.path.join(work, name)

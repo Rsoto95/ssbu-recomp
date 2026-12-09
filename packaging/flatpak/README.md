@@ -9,8 +9,8 @@ decompressed).
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-flatpak install --user ./OpenSmashUltimate.flatpak
-flatpak run --user io.github.Rsoto95.OpenSmashUltimate
+flatpak install --user ./LatamSmashClub.flatpak
+flatpak run --user io.github.Rsoto95.LatamSmashClub
 ```
 
 The app needs the `org.freedesktop.Sdk//25.08` runtime (from Flathub), about 611 MB to download. The app's own bundle
@@ -35,7 +35,7 @@ to the game.
 
 Saves, the dump, the build, the shader cache and the logs are all in the storage folder, outside Flatpak's own
 `~/.var/app` data: rebuilding or uninstalling the app never touches them. An older Flatpak storage in
-`~/.var/app/io.github.Rsoto95.OpenSmashUltimate/data/ssbu-recomp` is moved there once at the next start (the newer of
+`~/.var/app/io.github.Rsoto95.LatamSmashClub/data/ssbu-recomp` is moved there once at the next start (the newer of
 the two saves stays active; the other is kept beside it as `userdata.before-flatpak-<date>`). The game's output of the
 last start is `last_run.log` there; F1 > Log shows the current game log.
 
@@ -52,13 +52,13 @@ The quick way, from the repository root:
 
 ```sh
 ./build_flatpak.sh                 # build, install, open the launcher
-./build_flatpak.sh --bundle        # also write OpenSmashUltimate.flatpak
+./build_flatpak.sh --bundle        # also write LatamSmashClub.flatpak
 ./build_flatpak.sh --no-run        # build and install, do not open it
 ./build_flatpak.sh --self-test     # build, install, run the launcher's self-test
 ```
 
 It adds the user Flathub remote, installs the freedesktop SDK runtime and the LLVM20 extension if they are missing,
-builds and installs the app, then starts the launcher. `--bundle` also writes `OpenSmashUltimate.flatpak` (a few
+builds and installs the app, then starts the launcher. `--bundle` also writes `LatamSmashClub.flatpak` (a few
 minutes; the command prints nothing while it compresses).
 
 Or step by step:
@@ -67,9 +67,9 @@ Or step by step:
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 flatpak install --user -y flathub org.freedesktop.Sdk//25.08 org.freedesktop.Sdk.Extension.llvm20//25.08
 flatpak-builder --user --install --force-clean build-flatpak \
-  packaging/flatpak/io.github.Rsoto95.OpenSmashUltimate.yml
-flatpak build-bundle ~/.local/share/flatpak/repo OpenSmashUltimate.flatpak \
-  io.github.Rsoto95.OpenSmashUltimate
+  packaging/flatpak/io.github.Rsoto95.LatamSmashClub.yml
+flatpak build-bundle ~/.local/share/flatpak/repo LatamSmashClub.flatpak \
+  io.github.Rsoto95.LatamSmashClub
 ```
 
 The build runs two checks with no game data: `install_linux.py --check-tools` (clang, pkg-config, the Python packages
@@ -90,7 +90,7 @@ is disabled for now (`flatpak.yml.disabled`); the local script is the supported 
 - The app is pinned to the source in the bundle. A new Flatpak release is the update; pressing Rebuild rebuilds
   what changed. There is no in-app source updater and no Flathub submission yet.
 - `--filesystem=home` is in the manifest so the app can read your packages, keys and a dump folder you choose. Remove it
-  with `flatpak override --user --nofilesystem=home io.github.Rsoto95.OpenSmashUltimate` and use the app's own storage
+  with `flatpak override --user --nofilesystem=home io.github.Rsoto95.LatamSmashClub` and use the app's own storage
   folder if you prefer.
 
 No game data is in the bundle. You must own the game and dump it yourself.

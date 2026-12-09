@@ -1,4 +1,4 @@
-app-id: io.github.Rsoto95.OpenSmashUltimate
+app-id: io.github.Rsoto95.LatamSmashClub
 runtime: org.freedesktop.Sdk
 runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
@@ -119,13 +119,13 @@ modules:
       - cp -a . /app/share/ssbu/
       - install -d /app/bin
       - install -m755 packaging/flatpak/ssbu-launcher /app/bin/ssbu-launcher
-      - install -Dm644 packaging/flatpak/io.github.Rsoto95.OpenSmashUltimate.desktop
-        /app/share/applications/io.github.Rsoto95.OpenSmashUltimate.desktop
-      - install -Dm644 packaging/flatpak/io.github.Rsoto95.OpenSmashUltimate.metainfo.xml
-        /app/share/metainfo/io.github.Rsoto95.OpenSmashUltimate.metainfo.xml
-      - install -Dm644 media/opensmash_icon_512.png
-        /app/share/icons/hicolor/512x512/apps/io.github.Rsoto95.OpenSmashUltimate.png
-      - install -Dm644 LICENSE /app/share/licenses/io.github.Rsoto95.OpenSmashUltimate/LICENSE
+      - install -Dm644 packaging/flatpak/io.github.Rsoto95.LatamSmashClub.desktop
+        /app/share/applications/io.github.Rsoto95.LatamSmashClub.desktop
+      - install -Dm644 packaging/flatpak/io.github.Rsoto95.LatamSmashClub.metainfo.xml
+        /app/share/metainfo/io.github.Rsoto95.LatamSmashClub.metainfo.xml
+      - install -Dm644 media/lsc_icon_512.png
+        /app/share/icons/hicolor/512x512/apps/io.github.Rsoto95.LatamSmashClub.png
+      - install -Dm644 LICENSE /app/share/licenses/io.github.Rsoto95.LatamSmashClub/LICENSE
       # A build-time check of the toolchain the user will run: clang, pkg-config, the Python packages and the headers.
       - PYTHONPATH=/app/lib/python3.13/site-packages PYTHONDONTWRITEBYTECODE=1 python3
         /app/share/ssbu/scripts/linux/install_linux.py --check-tools --storage /tmp/ssbu-check

@@ -1262,7 +1262,7 @@ static void sec_controls(void) {
  * The online code reads its graphics.ini keys once at the start (nnldn_register replaces the game's nn::ldn imports at boot
  * only when online play is on), so every control here is [restart]; "Restart the game now" starts this exe again with the
  * same command line and ends this copy (net_start of the new copy waits for the old one to be gone). */
-#define ONLINE_DEFAULT_LOBBY "opensmash-lobby.duckdns.org:39500"      /* the project's public lobby server (host:port); a domain name can replace it */
+#define ONLINE_DEFAULT_LOBBY "160.34.219.118:39500"      /* the project's public lobby server (host:port); a domain name can replace it */
 static const char *const k_online_mode[] = {"off", "lan", "host", "join", "lobby"};
 static const char *const k_online_name[] = {"Off", "Same network (LAN)", "Host a room (room code)", "Join with a code", "Lobby server (recommended)"};
 static struct { int mode, last_mode; bool upnp, relay_only; int port2; char join[64], server[128]; } O, O0;
@@ -4271,7 +4271,7 @@ static DWORD WINAPI branches_thread(LPVOID unused) {
     (void)unused;
     static char js[96 * 1024];
     HMODULE w = LoadLibraryW(L"winhttp.dll");
-    DWORD n = w ? wh_get(w, L"api.github.com", L"/repos/Rsoto95/ssbu-recomp/branches?per_page=100", L"Accept: application/vnd.github+json\r\n", js, sizeof js) : 0;
+    DWORD n = w ? wh_get(w, L"api.github.com", L"/repos/Rsoto95/latam-smash-club/branches?per_page=100", L"Accept: application/vnd.github+json\r\n", js, sizeof js) : 0;
     int k = 0;
     if (n) {
         const char *q = js;
@@ -4298,8 +4298,8 @@ static DWORD WINAPI update_ask_thread(LPVOID unused) {
     char got[64] = ""; DWORD n = 0;
     HMODULE w = LoadLibraryW(L"winhttp.dll");
     wchar_t path[300], ipath[300];
-    swprintf(path, 300, L"/repos/Rsoto95/ssbu-recomp/commits/%hs", g_chk_branch);
-    swprintf(ipath, 300, L"/Rsoto95/ssbu-recomp/%hs/scripts/install.py", g_chk_branch);
+    swprintf(path, 300, L"/repos/Rsoto95/latam-smash-club/commits/%hs", g_chk_branch);
+    swprintf(ipath, 300, L"/Rsoto95/latam-smash-club/%hs/scripts/install.py", g_chk_branch);
     if (w) n = wh_get(w, L"api.github.com", path, L"Accept: application/vnd.github.sha\r\n", got, sizeof got);
     /* (2026-11-03) the game program too: the release the newest install.py names (runtime-<commit>) against this exe's version
      * ("<date>.<time>-<commit>"). A friend's code was the newest while the program was the old one, and this said "latest". */

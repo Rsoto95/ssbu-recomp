@@ -199,7 +199,7 @@ $settings = @(
        Help = 'Smooth fights at high ping: a late input rolls the game back a few frames instead of slowing both players. Both players need it on and the same game version. off: for the next start only, then it is on again.' }
     @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_mode'; Label = 'Local Wireless rooms'; Kind = 'choice'; Values = @('lobby', 'lan', 'host', 'join', 'off'); Def = 'lobby'
        Help = 'For the game''s Local Wireless menu (Create Room / Rooms List), apart from Battle Arenas. lobby: the lobby below. lan: games on the same network. host: you make a room code (the log and the F1 menu show it). join: you enter a friend''s room code below. off: no Local Wireless network.' }
-    @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_server'; Label = 'Local Wireless lobby'; Kind = 'text'; Def = 'opensmash-lobby.duckdns.org:39500'
+    @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_server'; Label = 'Local Wireless lobby'; Kind = 'text'; Def = '160.34.219.118:39500'
        Help = 'host:port of the lobby for Local Wireless rooms (lobby mode).' }
     @{ Page = 'Online'; F = 'G'; S = ''; K = 'online_join'; Label = 'Room code to join'; Kind = 'text'; Def = ''
        Help = 'The ROOM CODE your friend got as host (for join mode), like XXXXX-XXXXX.' }
@@ -310,7 +310,7 @@ Choose another Install location in the installer window (another drive). It is r
 A setting set as an environment variable (SSBU_...) wins over the file. Most settings are read when the game starts: close the game and start it again. Controller settings are used within a second, also while the game runs.
 '@
 $about = @'
-# OpenSmash-Ultimate
+# Latam Smash Club
 Super Smash Bros. Ultimate (13.0.4 / 13.0.5) as a native PC program: the game's code is recompiled to x64 ahead of time, not emulated. The console's system libraries, graphics, sound, video, input and files are re-implemented by this project, and the picture is drawn with Vulkan.
 
 # Legal
@@ -320,7 +320,7 @@ This project is not affiliated with, endorsed or sponsored by Nintendo, Bandai N
 GNU General Public License, version 3 or later (LICENSE in this folder).
 
 # Credits
-The project's maintainer and contributors, and the open-source projects it learned from: see README.md (Credits).
+Latam Smash Club is built on OpenSmash-Ultimate by Denkishi and its contributors (github.com/OpenSmash-Ultimate/ssbu-recomp): the static recompiler, the runtime and the installer this project grew from are theirs. Thank you. Also the open-source projects it learned from: see README.md (Credits).
 '@
 
 # ---------------------------------------------------------------------------------------------------- UI
@@ -346,8 +346,8 @@ public static class SsbuLauncherNative {
 }
 '@
 [void][SsbuLauncherNative]::SetProcessDPIAware()
-# an app id of its own, so the taskbar shows the launcher with the window's icon (media\opensmash.ico), not under PowerShell's
-[void][SsbuLauncherNative]::SetCurrentProcessExplicitAppUserModelID('OpenSmash.SSBUNative.Launcher')
+# an app id of its own, so the taskbar shows the launcher with the window's icon (media\lsc.ico), not under PowerShell's
+[void][SsbuLauncherNative]::SetCurrentProcessExplicitAppUserModelID('LatamSmashClub.SSBUNative.Launcher')
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # dark mode follows Windows, as the installer window does (SSBU_INSTALLER_THEME=dark / light forces one)
@@ -388,7 +388,7 @@ $form.StartPosition = 'CenterScreen'
 $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $form.ClientSize = New-Object System.Drawing.Size([Math]::Min((S 1040), [int]($wa.Width * 0.95)), [Math]::Min((S 700), [int]($wa.Height * 0.92)))
 $form.MinimumSize = New-Object System.Drawing.Size([Math]::Min((S 820), [int]($wa.Width * 0.95)), [Math]::Min((S 520), [int]($wa.Height * 0.92)))
-$ico = Join-Path $repo 'media\opensmash.ico'
+$ico = Join-Path $repo 'media\lsc.ico'
 if (Test-Path -LiteralPath $ico) { try { $form.Icon = New-Object System.Drawing.Icon($ico) } catch {} }
 
 function New-Label([string]$text, $font = $null, $color = $null) {
@@ -454,17 +454,17 @@ $form.Controls.Add($host_); $form.Controls.Add($bar); $form.Controls.Add($side)
 $sideLine = New-Object System.Windows.Forms.Panel; $sideLine.Dock = 'Right'; $sideLine.Width = 1; $sideLine.BackColor = $cBorder; $side.Controls.Add($sideLine)
 $barLine = New-Object System.Windows.Forms.Panel; $barLine.Dock = 'Top'; $barLine.Height = 1; $barLine.BackColor = $cBorder
 
-# the brand: the project's logo (media\opensmash_icon_512.png), its name, and what this window is
-$logoFile = Join-Path $repo 'media\opensmash_icon_512.png'
+# the brand: the project's logo (media\lsc_icon_512.png), its name, and what this window is
+$logoFile = Join-Path $repo 'media\lsc_icon_512.png'
 if (Test-Path -LiteralPath $logoFile) {
     $logo = New-Object System.Windows.Forms.PictureBox
     $logo.SizeMode = 'Zoom'; $logo.Size = New-Object System.Drawing.Size((S 40), (S 40)); $logo.Location = New-Object System.Drawing.Point((S 18), (S 20))
     try { $logo.Image = [System.Drawing.Image]::FromFile($logoFile) } catch {}
     $side.Controls.Add($logo)
 }
-$brand = New-Label 'OpenSmash' (New-Object System.Drawing.Font('Segoe UI Semibold', 13)) $cFg
+$brand = New-Label 'Latam Smash Club' (New-Object System.Drawing.Font('Segoe UI Semibold', 13)) $cFg
 $brand.Location = New-Object System.Drawing.Point((S 66), (S 17))
-$brandSub = New-Label 'ULTIMATE  -  LAUNCHER' $fontSmall $cAccent
+$brandSub = New-Label 'LAUNCHER' $fontSmall $cAccent
 $brandSub.Location = New-Object System.Drawing.Point((S 68), (S 42))
 $side.Controls.Add($brand); $side.Controls.Add($brandSub)
 $verText = 'not installed yet'
@@ -1332,7 +1332,7 @@ Add-Text $pages['Guide'] $guide
 Add-Text $pages['Trouble'] $trouble
 Add-Text $pages['About'] $about
 $links = New-Object System.Windows.Forms.FlowLayoutPanel; $links.AutoSize = $true; $links.Margin = New-Object System.Windows.Forms.Padding(0, (S 14), 0, 0)
-foreach ($t in @(@('Website', 'https://denkishi.github.io/opensmash-site/'), @('Discord', 'https://discord.gg/RyZpx3u2t4'), @('README', (Join-Path $repo 'README.md')), @('Licence', (Join-Path $repo 'LICENSE')))) {
+foreach ($t in @(@('README', (Join-Path $repo 'README.md')), @('Licence', (Join-Path $repo 'LICENSE')))) {
     $b = New-Button $t[0] 120; $b.Tag = $t[1]; $b.Add_Click({ Start-Process -FilePath $this.Tag }); [void]$links.Controls.Add($b)
 }
 [void]$pages['About'].Controls.Add($links)
