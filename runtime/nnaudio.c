@@ -846,7 +846,8 @@ void nnaudio_set_volume(int percent) {
 #define EGG_RATE 48000
 #define EGG_FADE 36000                                /* 0.75 s */
 #define EGG_DECS 8
-#define EGG_RMS 0.21                                  /* the song's loudness (RMS of full scale) after its gain. (2026-12-08, owner: "it can hardly be heard") was 0.11: four players' logs measured the stage music it replaces at 0.18-0.21; the song (0.134, peak under 17.7k) gets x1.57, no clipping */
+#define EGG_RMS 0.63                                  /* the song's loudness (RMS of full scale) before the limiter. 0.11, then 0.21 (x1.57, "it can hardly be heard"), then x3 (2026-12-08, owner: "it can still be heard quietly, make it x3"): the song (0.134, peak 17.7k) gets x4.7, its peaks go past full scale and a soft limiter (egg_limit) rounds them off instead of clipping */
+#define EGG_KNEE 0.55                                 /* the limiter: straight up to 55% of full scale, then a tanh curve that never reaches it */
 static volatile LONG g_egg_on, g_egg_state;           /* state: 0 not loaded, 1 loading, 2 ready, -1 no file / unreadable */
 static int16_t *g_egg_pcm;                            /* stereo, 48 kHz */
 static long g_egg_frames;
@@ -910,9 +911,12 @@ static DWORD WINAPI egg_load_thread(LPVOID arg) {
     double rms = sqrt(sum / (frames * 2.0)) / 32768.0;
     const char *ge = getenv("SSBU_EGG_GAIN");
     double gain = ge && ge[0] ? atof(ge) : rms > 0 ? EGG_RMS / rms : 1.0;
-    if (gain * peak > 32000.0) gain = 32000.0 / peak;
-    if (gain > 4.0) gain = 4.0;
-    for (long i = 0; i < frames * 2; i++) pcm[i] = (int16_t)(pcm[i] * gain);
+    if (gain > 8.0) gain = 8.0;
+    for (long i = 0; i < frames * 2; i++) {           /* gain, then the soft limiter (louder than the peaks allow without clipping) */
+        double x = pcm[i] * gain / 32767.0, ax = fabs(x);
+        if (ax > EGG_KNEE) ax = EGG_KNEE + (1.0 - EGG_KNEE) * tanh((ax - EGG_KNEE) / (1.0 - EGG_KNEE));
+        pcm[i] = (int16_t)((x < 0 ? -ax : ax) * 32767.0);
+    }
     g_egg_pcm = pcm; g_egg_frames = frames;
     InterlockedExchange(&g_egg_state, 2);
     printf("nn::audio: easter egg: %s ready: %.1f s at %d Hz, loudness %.3f -> gain %.2f\n", path, frames / (double)EGG_RATE, hz, rms, gain);
