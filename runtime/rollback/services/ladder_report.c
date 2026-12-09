@@ -69,14 +69,15 @@ void ladder_pass(long long f) {
 /* (2026-12-09, owner: "if someone leaves with pause and he has one stock left, that takes his points away") the pause
  * as the final pads show it, the same on both games: a + of player k opens it, his next + closes it (the other's + in
  * between is not his to close). A match left from the pause (abandoned) tells the lobby whose pause it was. */
-RbPad rbn_pad(int player, long long f);
+/* (2026-12-09) rb_input_get, NOT rbn_pad: rbn_pad notes the read for the frame's checksum (net_session.c hash_pads), and a read
+ * here, at the finalization, made this game's checksums differ from the other's from frame 4 on (runtime-a2fbb39: every game desynced) */
 static int g_lr_pauser = -1;
 static uint64_t g_lr_prevb[2];
 void ladder_final(long long f) {
     if (f <= 0 || !lr_on()) return;
     if (rbn_started() && !rbn_spectating())
         for (int k = 0; k < 2; k++) {
-            uint64_t b = rbn_pad(k, f).buttons;
+            uint64_t b = rb_input_get(k, (int)f, NULL).buttons;
             if ((b & (1ull << 10)) && !(g_lr_prevb[k] & (1ull << 10))) {
                 if (g_lr_pauser < 0) g_lr_pauser = k;
                 else if (g_lr_pauser == k) g_lr_pauser = -1;
