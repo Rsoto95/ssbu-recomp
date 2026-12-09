@@ -2207,8 +2207,8 @@ static void draw_left_warning(void) {
     if (shown >= LEFT_WARN_S) { if (!told) net_left_notice_seen(cur.gid); memset(&cur, 0, sizeof cur); return; }
     static const char *const es[] = {
         "Te saliste de la partida.",
-        "Te saliste desde la pausa estando en tu \xc3\xbaltima vida.",
-        "Tu juego o tu internet se desconect\xc3\xb3 estando en tu \xc3\xbaltima vida.",
+        "Te saliste desde la pausa estando en tu \xc3\xba" "ltima vida.",
+        "Tu juego o tu internet se desconect\xc3\xb3 estando en tu \xc3\xba" "ltima vida.",
         "Cerraste el juego al perder, antes de que se mandara el resultado.",
         "Te saliste de la partida (desconexi\xc3\xb3n) a mitad de la pelea." };
     static const char *const en[] = {
@@ -2224,7 +2224,7 @@ static void draw_left_warning(void) {
     else if (ago < 120) snprintf(when, sizeof when, " (hace un momento)");
     else if (ago < 3600 * 2) snprintf(when, sizeof when, " (hace %lld min)", ago / 60);
     else if (ago < 86400 * 2) snprintf(when, sizeof when, " (hace %lld horas)", ago / 3600);
-    else snprintf(when, sizeof when, " (hace %lld d\xc3\xadas)", ago / 86400);
+    else snprintf(when, sizeof when, " (hace %lld d\xc3\xad" "as)", ago / 86400);
     char l1[96], l2[256], l3[384], l4[256], l5[96];
     snprintf(l1, sizeof l1, "PENALIZACI\xc3\x93N: %d PUNTOS", cur.delta);
     snprintf(l2, sizeof l2, "Partida de ranking contra %s%s:\n%s", cur.opp[0] ? cur.opp : "tu rival", when, es[k]);
