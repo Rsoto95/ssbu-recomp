@@ -1661,6 +1661,15 @@ void net_left_notice_seen(unsigned gid) {               /* (any thread) */
     for (int i = 0; i < 2; i++) tx_now(p, sizeof p, &g_lobby);      /* (tx_now: this is not the client thread) */
     say("ranked: the warning of game %u was shown", gid);
 }
+/* (2026-12-09) 51 CRASHED game: cookie u64, kind u8 (1 a crash, 2 a fight left for a game error): see net_crash_notice */
+#define T_CRASHED 51
+void net_crash_notice(int kind) {
+    if (!g_joined) return;
+    uint8_t p[13];
+    hdr(p, T_CRASHED); s64(p + 4, g_cookie); p[12] = (uint8_t)kind;
+    for (int i = 0; i < 3; i++) tx_now(p, sizeof p, &g_lobby);
+    printf("[net] the lobby was told this game is ending in an error (kind %d)\n", kind); fflush(stdout);
+}
 /* (2026-11-07, lobby 1.8) the score over online fights: the lobby counts each player's wins and losses of the session (per
  * ladder id or name: the port and the lobby name of a match do not matter) and tells both fighters at the start of their
  * match and after each counted result.

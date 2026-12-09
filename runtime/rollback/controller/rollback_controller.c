@@ -495,6 +495,7 @@ static void rbg_step_body(Ctx *c) {
         if (again) LOG("r1: FAULT RECOVERY: pass %lld faulted again after a recovery: online, the match is left instead of a second reload (it froze the game; SSBU_RB_FAULT_RETRY=1: reload again)\n", i);
         if (again) {
             rb_fault_give_up();                         /* (as a failed reload leaves it: the pending mark dropped, the net off until rb_fault_contain below) */
+            { void net_crash_notice(int kind); net_crash_notice(2); }      /* (2026-12-09) the lobby: not a ranked "leaver" */
             void menu_popup(const char *title, const char *text);
             menu_popup("THIS FIGHT WAS STOPPED (A GAME ERROR)", "A game error happened in this online fight and it could not be repaired.\nThe fight is left so the game does not freeze: you are taken back by yourself.\nPlay the next match normally.");
         }

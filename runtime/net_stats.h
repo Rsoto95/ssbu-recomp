@@ -105,6 +105,10 @@ void net_ladder_get(NetLadder *out);        /* never blocks */
 typedef struct { unsigned gid; int kind, delta, rating; long long at; char opp[33]; } NetLeftNotice;
 int net_left_notice_get(NetLeftNotice *out);   /* 1 = one waiting to be shown */
 void net_left_notice_seen(unsigned gid);
+/* (2026-12-09) this game is ending in an error (a crash; kind 2: an online fight left because a game error could not be
+ * repaired): the lobby is told at once (CRASHED), so the game it does not report is not counted as left. Any thread, from
+ * a crash handler too: no locks, no allocation. */
+void net_crash_notice(int kind);
 /* (2026-12-04) this game's account code ("SSBU-" + base32 of graphics.ini ladder_id / ladder_key with a check), to log in on
  * the lobby's web pages; 0 without an identity (online play or the ladder off). n >= 96. */
 int net_account_code(char *out, int n);
