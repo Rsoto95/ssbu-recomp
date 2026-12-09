@@ -51,7 +51,7 @@ FIGHTERS = {
     "ridley": "Ridley", "simon": "Simon", "richter": "Richter", "krool": "King K. Rool", "shizue": "Isabelle",
     "gaogaen": "Incineroar", "miifighter": "Mii Brawler", "miiswordsman": "Mii Swordfighter", "miigunner": "Mii Gunner",
     "packun": "Piranha Plant", "jack": "Joker", "brave": "Hero", "buddy": "Banjo & Kazooie", "dolly": "Terry",
-    "master": "Byleth", "tantan": "Min Min", "pickel": "Steve", "edge": "Sephiroth", "element": "Pyra / Mythra", "eflame_first": "Pyra", "elight_first": "Mythra",
+    "master": "Byleth", "tantan": "Min Min", "pickel": "Steve", "edge": "Sephiroth", "element": "Pyra / Mythra", "eflame_first": "Pyra", "elight_first": "Mythra", "flame_first": "Pyra", "light_first": "Mythra",
     "demon": "Kazuya", "trail": "Sora", "random": "Random"}
 
 
@@ -202,6 +202,23 @@ class Tournament:
             self.entrants.sort(key=lambda e: e["pid"])
             rnd.shuffle(self.entrants)
 
+    def refresh_ratings(self, rating_of):
+        """(2026-12-09, owner: "the rating seeding is the rating they signed up with, not the current one") every entrant's
+        rating read again (rating_of(pid): the ladder's now, None = unrated) and, in rating mode, the seeds again. Only
+        before the bracket is made. Returns True when anything changed."""
+        if self.state not in ("signup", "checkin"):
+            return False
+        before = [(e["pid"], e["rating"]) for e in self.entrants]
+        for e in self.entrants:
+            r = rating_of(e["pid"])
+            e["rating"] = round(r, 1) if r is not None else None
+        if self.seed_mode == "rating":
+            self.reseed()
+        if [(e["pid"], e["rating"]) for e in self.entrants] == before:
+            return False
+        self.changed()
+        return True
+
     def set_seed_mode(self, mode):
         if self.state not in ("signup", "checkin"):
             raise Error("the bracket is made already")
@@ -227,6 +244,8 @@ class Tournament:
     def start(self):
         if self.state not in ("signup", "checkin"):
             raise Error("already started")
+        if getattr(self, "rating_of", None):           # (2026-12-09) the seeds by the ratings of now (the lobby sets rating_of)
+            self.refresh_ratings(self.rating_of)
         if self.state == "checkin":                   # (the ones who did not check in are left out)
             self.entrants = [e for e in self.entrants if e.get("in")]
         if len(self.entrants) < 2:

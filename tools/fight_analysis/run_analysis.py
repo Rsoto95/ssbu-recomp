@@ -24,13 +24,13 @@ CHARAS = ('mario donkey link samus samusd yoshi kirby fox pikachu luigi ness cap
           'mariod pichu falco marth lucina younglink ganon mewtwo roy chrom gamewatch metaknight pit pitb szerosuit wario snake ike pzenigame '
           'pfushigisou plizardon ptrainer diddy lucas sonic dedede pikmin lucario robot toonlink wolf murabito rockman wiifit rosetta littlemac '
           'gekkouga miifighter miiswordsman miigunner palutena pacman reflet shulk koopajr duckhunt ryu ken cloud kamui bayonetta inkling ridley '
-          'simon richter krool shizue gaogaen packun jack brave buddy dolly master tantan pickel edge eflame elight eflame_first elight_first demon '
+          'simon richter krool shizue gaogaen packun jack brave buddy dolly master tantan pickel edge eflame elight eflame_first elight_first flame_first light_first demon '
           'trail element random').split()
 NICE = {'gamewatch': 'Game & Watch', 'gaogaen': 'Incineroar', 'samusd': 'Dark Samus', 'mariod': 'Dr. Mario', 'purin': 'Jigglypuff', 'koopa': 'Bowser',
         'captain': 'Captain Falcon', 'szerosuit': 'Zero Suit Samus', 'pitb': 'Dark Pit', 'murabito': 'Villager', 'rockman': 'Mega Man', 'rosetta': 'Rosalina',
         'gekkouga': 'Greninja', 'reflet': 'Robin', 'kamui': 'Corrin', 'krool': 'King K. Rool', 'shizue': 'Isabelle', 'packun': 'Piranha Plant', 'jack': 'Joker',
         'brave': 'Hero', 'buddy': 'Banjo', 'dolly': 'Terry', 'master': 'Byleth', 'tantan': 'Min Min', 'pickel': 'Steve', 'edge': 'Sephiroth', 'eflame': 'Pyra',
-        'elight': 'Mythra', 'demon': 'Kazuya', 'trail': 'Sora', 'robot': 'R.O.B.', 'metaknight': 'Meta Knight', 'koopajr': 'Bowser Jr.', 'pikmin': 'Olimar',
+        'elight': 'Mythra', 'flame_first': 'Pyra', 'light_first': 'Mythra', 'demon': 'Kazuya', 'trail': 'Sora', 'robot': 'R.O.B.', 'metaknight': 'Meta Knight', 'koopajr': 'Bowser Jr.', 'pikmin': 'Olimar',
         'ptrainer': 'Pokemon Trainer', 'pzenigame': 'Squirtle', 'pfushigisou': 'Ivysaur', 'plizardon': 'Charizard', 'younglink': 'Young Link',
         'toonlink': 'Toon Link', 'diddy': 'Diddy Kong', 'donkey': 'Donkey Kong', 'littlemac': 'Little Mac', 'wiifit': 'Wii Fit Trainer', 'duckhunt': 'Duck Hunt',
         'ice_climber': 'Ice Climbers', 'popo': 'Ice Climbers', 'ganon': 'Ganondorf', 'dedede': 'King Dedede', 'pacman': 'Pac-Man', 'element': 'Pyra/Mythra'}
