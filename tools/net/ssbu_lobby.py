@@ -3526,6 +3526,36 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .nav { position: absolute; top: 12px; left: 16px; display: flex; gap: 6px; }
 .nav a { color: #fff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 3px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); opacity: .8; }
 .nav a.on, .nav a:hover { background: rgba(255,255,255,.25); opacity: 1; }
+/* (2026-12-08, owner) the player's profile: its own view of /ladder (#<name>) */
+body.pmode main > :not(.hero):not(#hist) { display: none !important; }
+.pback { display: inline-block; margin-top: 18px; font-weight: 700; text-decoration: none; }
+.pfil { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin: 14px 0 2px; }
+.pfil label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-top: 12px; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.kpi span { display: block; color: var(--muted); font-size: 12.5px; }
+.kpi b { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.25; } .kpi small { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.pgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } @media (max-width: 720px) { .pgrid { grid-template-columns: 1fr; } }
+.pgrid > .card, .card.pc { margin-top: 12px; min-width: 0; }
+.card h3 { margin: 0 0 10px; font-size: 15px; } .card h3 small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.chart { position: relative; } .chart svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.tip { position: absolute; pointer-events: none; background: var(--fg); color: var(--bg); font-size: 12.5px; padding: 6px 9px; border-radius: 8px; white-space: nowrap;
+       transform: translate(-50%, calc(-100% - 10px)); box-shadow: var(--shadow); z-index: 2; }
+.brow { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(50px, 1fr) auto; gap: 10px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.brow:last-child { border-bottom: 0; }
+.brow .nm { display: flex; gap: 8px; align-items: center; min-width: 0; } .brow .nm > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.track { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; } .track i { display: block; height: 100%; border-radius: 4px; }
+.brow .v { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); text-align: right; white-space: nowrap; } .brow .v b { color: var(--fg); }
+.form { display: flex; gap: 4px; flex-wrap: wrap; }
+.form i { width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-style: normal; font-size: 11px; font-weight: 800; color: #fff; }
+.form i.fw { background: var(--win); } .form i.fl { background: var(--loss); }
+.heat { display: grid; grid-template-columns: 30px repeat(24, minmax(0, 1fr)); gap: 2px; font-size: 10.5px; color: var(--muted); }
+.heat i { aspect-ratio: 1; border-radius: 3px; background: var(--card2); } .heat span { align-self: center; } .heat .hh { text-align: left; }
+.badge { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, var(--card)); color: var(--accent); margin-left: 6px; white-space: nowrap; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+.fact { background: var(--card2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; font-size: 13.5px; } .fact > span:first-child { display: block; color: var(--muted); font-size: 12px; }
+.pn { cursor: pointer; color: var(--accent); font-weight: 650; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 </style></head><body><main>
 <header class="hero"><nav class="nav"><a href="ladder" class="on" data-i="navLadder"></a><a href="live" data-i="navLive"></a></nav>
 <div class="lang" role="group" aria-label="Idioma / Language"><button data-lang="es">ES</button><button data-lang="en">EN</button></div>
@@ -3681,25 +3711,215 @@ function rankColor(c) {
   return "";
 }
 async function show(name) {
-  const r = await fetch("player/" + encodeURIComponent(name) + ".json"); if (!r.ok) return;
-  const h = await r.json(), el = document.getElementById("hist");
-  const n = h.wins + h.losses, pct = n ? Math.round(100 * h.wins / n) : 0;
-  const former = h.former_names && h.former_names.length ? "<span class=chip>" + T.before + ": " + h.former_names.map(esc).join(", ") + "</span>" : "";
-  const seasons = (h.seasons || []).map(s => "<span class=chip>" + esc(s.season) + " " + emblem(s.rank, 16) + " " + esc(rankName(s.rank)) + " (#" + s.place + ")</span>").join("");
-  const rc = rankColor(h.rank);
-  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class='card prof' style='--rc:" + (rc || "var(--accent)") + "'>" + emblem(h.rank, 76) + "<div><div class=big>" + esc(rankName(h.rank) || T.unranked) +
-    "</div><div class=chips><span class=chip>Rating <b>" + h.rating + "</b></span><span class=chip><b class=w>" + h.wins + "</b> " + T.W + " &middot; <b class=l>" + h.losses + "</b> " + T.L + "</span>" +
-    (n ? "<span class=chip>" + pct + T.winPct + "</span>" : "") + former + seasons + "</div></div></div>" +
-    "<div class=games>" + (h.games.map(g => {
-      const cls = g.won === true ? "gw" : g.won === false ? "gl" : "gn", rated = g.state === "ok" || g.state === "left";
-      const note = esc(ST[g.state] || "") + (g.why ? " " + esc(WHY[g.why] || "") : "");
-      return "<div class='game " + cls + "'><span class=s></span><div style='min-width:0'><b>" + (g.won === true ? T.won : g.won === false ? T.lost : "-") + "</b> vs " + esc(g.opponent) +
-        " <span class=rd>" + when(g.at) + (g.stocks && g.stocks.length ? " &middot; stocks " + g.stocks.join("-") : "") + (note.trim() ? " &middot; " + note : "") + "</span></div>" +
-        "<span>" + (g.chara ? fi({key: g.chara_key, name: g.chara_name}) : "") + "</span>" +
-        "<span class='d " + (rated ? (g.delta >= 0 ? "w" : "l") : "rd") + "'>" + (rated ? (g.delta >= 0 ? "+" : "") + g.delta : "") + "</span></div>";
-    }).join("") || "<div class=empty>" + T.noRanked + "</div>") + "</div>";
-  el.scrollIntoView({behavior: "smooth"});
+  let h;
+  try { const r = await fetch("player/" + encodeURIComponent(name) + ".json"); if (!r.ok) return; h = await r.json(); } catch (e) { return; }
+  PROF = h; PF_CHARA = "";
+  PF_SEASON = h.season_now != null && (h.log || []).some(g => g.se === h.season_now) ? String(h.season_now) : "all";
+  document.body.classList.add("pmode");
+  renderProfile();
+  window.scrollTo(0, 0);
 }
+// ---- (2026-12-08, owner: "a player's profile with their wins and losses, the fighter they use most, the stage they win most
+// on, and every other stat you can think of") /ladder#<name>: computed here from player/<name>.json's "log" (every counted
+// game); the season and the fighter are filters
+const PF = {
+  es: {back: "&larr; Volver al ranking", season: "Temporada", all: "Todas", fighter: "Personaje", allF: "Todos", none: "Sin datos con estos filtros.",
+    games: "Games", winrate: "Victorias", streak: "Racha actual", best: "Mejor racha", peak: "Rating máximo", net: "Puntos ganados", perfect: "Ganados sin perder stock",
+    clutch: "Ganados en el último stock", avgLen: "Duración media", upsets: "Le ganó a alguien de más nivel", place: "Lugar", of: "de", main: "Main",
+    ratingT: "Rating game a game", formT: "Últimos 10 games", fightersT: "Sus personajes", vsBest: "Le va mejor contra", vsWorst: "Le cuesta contra", vsAll: "Contra cada personaje",
+    stagesT: "Escenarios", rivalsT: "Rivales", whenT: "Cuándo juega", whenS: "(hora de tu computadora)", factsT: "Datos curiosos", latestT: "Últimos games",
+    min3: "(mínimo 3 games)", rival: "Rival", pts: "Puntos", nemesis: "Némesis", victim: "Víctima favorita", fewGames: "Todavía pocos games para la gráfica.",
+    fastest: "Victoria más rápida", longest: "Game más largo", bigUpset: "Mayor sorpresa", bigUpsetV: (o, n) => "le ganó a " + o + " con " + n + " puntos más",
+    bigGain: "Más puntos en un game", bigLoss: "Más puntos perdidos en un game", oppLeft: "Rivales que se salieron", youLeft: "Veces que se salió",
+    topRival: "Rival más frecuente", winStage: "Escenario donde más gana", bestStage: "Mejor escenario", first: "Primer game", busiest: "Día con más games",
+    perDay: "Games por día que juega", hour: "Hora favorita", wins: "victorias", gamesW: "games", ofGames: "de sus games",
+    days: ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"], wl: (w, l) => w + "G " + l + "P", streakW: "G", streakL: "P"},
+  en: {back: "&larr; Back to the ranking", season: "Season", all: "All", fighter: "Fighter", allF: "All", none: "No data with these filters.",
+    games: "Games", winrate: "Wins", streak: "Current streak", best: "Best streak", peak: "Peak rating", net: "Points won", perfect: "Wins without losing a stock",
+    clutch: "Wins on the last stock", avgLen: "Average length", upsets: "Wins over higher-rated players", place: "Place", of: "of", main: "Main",
+    ratingT: "Rating game by game", formT: "Last 10 games", fightersT: "Fighters", vsBest: "Does best against", vsWorst: "Struggles against", vsAll: "Against each fighter",
+    stagesT: "Stages", rivalsT: "Rivals", whenT: "When they play", whenS: "(your computer's time)", factsT: "Fun facts", latestT: "Latest games",
+    min3: "(3 games or more)", rival: "Rival", pts: "Points", nemesis: "Nemesis", victim: "Favourite victim", fewGames: "Not enough games for the chart yet.",
+    fastest: "Fastest win", longest: "Longest game", bigUpset: "Biggest upset", bigUpsetV: (o, n) => "beat " + o + ", " + n + " points higher",
+    bigGain: "Most points in one game", bigLoss: "Most points lost in one game", oppLeft: "Opponents who left", youLeft: "Times they left",
+    topRival: "Most frequent rival", winStage: "Stage with the most wins", bestStage: "Best stage", first: "First game", busiest: "Busiest day",
+    perDay: "Games per day played", hour: "Favourite hour", wins: "wins", gamesW: "games", ofGames: "of their games",
+    days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], wl: (w, l) => w + "W " + l + "L", streakW: "W", streakL: "L"}
+};
+const PT = PF[LANG];
+let PROF = null, PF_SEASON = "all", PF_CHARA = "", PCH = null;
+const pct = (w, n) => n ? Math.round(100 * w / n) : 0;
+const secs = f => { const t = Math.round(f / 60); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
+const day = t => new Date(t * 1000).toLocaleDateString(T.locale, {day: "numeric", month: "short"});
+const sgn = v => (v >= 0 ? "+" : "") + Math.round(v);
+function agg(list, key) {
+  const m = new Map();
+  for (const g of list) {
+    const k = key(g); if (k == null || k === "") continue;
+    let a = m.get(k); if (!a) m.set(k, a = {k, n: 0, w: 0, d: 0});
+    a.n++; a.w += g.w; a.d += g.d;
+  }
+  return [...m.values()];
+}
+function bars(rows, label) {
+  if (!rows.length) return "<div class=rd>" + PT.none + "</div>";
+  return rows.map(a => {
+    const p = pct(a.w, a.n);
+    return `<div class=brow title="${esc(a.n + " " + PT.gamesW + " · " + p + "%")}"><div class=nm>${label(a)}</div>` +
+      `<div class=track><i style="width:${p}%;background:${p >= 50 ? "var(--win)" : "var(--loss)"}"></i></div>` +
+      `<div class=v><b>${p}%</b> · ${PT.wl(a.w, a.n - a.w)}</div></div>`;
+  }).join("");
+}
+function ratingChart(pts) {
+  PCH = null;
+  if (pts.length < 2) return "<div class=rd>" + PT.fewGames + "</div>";
+  const W = 640, H = 200, l = 44, r = 12, t = 22, b = 22;
+  const vs = pts.map(p => p.v), lo0 = Math.min(...vs), hi0 = Math.max(...vs), pad = Math.max(10, (hi0 - lo0) * 0.08), lo = lo0 - pad, hi = hi0 + pad;
+  const X = i => l + (W - l - r) * i / (pts.length - 1), Y = v => t + (H - t - b) * (1 - (v - lo) / (hi - lo));
+  PCH = {pts, X, Y, W, H, l, r};
+  let grid = "";
+  for (let k = 0; k <= 3; k++) {
+    const v = lo + (hi - lo) * k / 3, y = Y(v).toFixed(1);
+    grid += `<line x1=${l} x2=${W - r} y1=${y} y2=${y} stroke="var(--line)" stroke-width=1 /><text x=${l - 6} y=${(+y + 4).toFixed(1)} text-anchor=end font-size=11 fill="var(--muted)">${Math.round(v)}</text>`;
+  }
+  const d = pts.map((p, i) => (i ? "L" : "M") + X(i).toFixed(1) + " " + Y(p.v).toFixed(1)).join(" ");
+  const ip = vs.lastIndexOf(hi0);
+  return `<div class=chart id=pch><svg viewBox="0 0 ${W} ${H}" role=img aria-label="${esc(PT.ratingT)}">` +
+    `<defs><linearGradient id=pgr x1=0 x2=0 y1=0 y2=1><stop offset=0 stop-color="var(--accent)" stop-opacity=.22 /><stop offset=1 stop-color="var(--accent)" stop-opacity=0 /></linearGradient></defs>` +
+    grid + `<path d="${d} L${X(pts.length - 1).toFixed(1)} ${H - b} L${l} ${H - b} Z" fill="url(#pgr)" />` +
+    `<path d="${d}" fill=none stroke="var(--accent)" stroke-width=2 stroke-linejoin=round stroke-linecap=round />` +
+    `<circle cx=${X(ip).toFixed(1)} cy=${Y(hi0).toFixed(1)} r=4 fill="var(--accent)" stroke="var(--card)" stroke-width=2 />` +
+    `<text x=${X(ip).toFixed(1)} y=${(Y(hi0) - 9).toFixed(1)} text-anchor=${ip > pts.length * 0.85 ? "end" : ip < pts.length * 0.15 ? "start" : "middle"} font-size=11 font-weight=700 fill="var(--fg)">${PT.peak} ${Math.round(hi0)}</text>` +
+    `<text x=${l} y=${H - 5} font-size=11 fill="var(--muted)">${esc(day(pts[0].t))}</text>` +
+    `<text x=${W - r} y=${H - 5} text-anchor=end font-size=11 fill="var(--muted)">${esc(day(pts[pts.length - 1].t))}</text>` +
+    `<line id=pcx y1=${t} y2=${H - b} stroke="var(--muted)" stroke-width=1 stroke-dasharray="3 3" visibility=hidden />` +
+    `<circle id=pcd r=5 fill="var(--accent)" stroke="var(--card)" stroke-width=2 visibility=hidden />` +
+    `<rect x=${l} y=0 width=${W - l - r} height=${H} fill=transparent /></svg><div class=tip id=pct hidden></div></div>`;
+}
+function chartHover() {
+  const box = document.getElementById("pch"); if (!box || !PCH) return;
+  const svg = box.querySelector("svg"), tip = document.getElementById("pct"), cx = document.getElementById("pcx"), dot = document.getElementById("pcd");
+  const hide = () => { tip.hidden = true; cx.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); };
+  const move = e => {
+    const rc = svg.getBoundingClientRect(), x = (e.clientX - rc.left) * PCH.W / rc.width, n = PCH.pts.length;
+    const i = Math.max(0, Math.min(n - 1, Math.round((x - PCH.l) / (PCH.W - PCH.l - PCH.r) * (n - 1))));
+    const p = PCH.pts[i], px = PCH.X(i), py = PCH.Y(p.v);
+    cx.setAttribute("x1", px); cx.setAttribute("x2", px); cx.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", px); dot.setAttribute("cy", py); dot.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>${Math.round(p.v)}</b> (${sgn(p.g.d)}) · ${p.g.w ? T.won : T.lost} vs ${esc(p.g.o)}<br>${esc(when(p.g.t))}`;
+    tip.style.left = Math.min(Math.max(px * rc.width / PCH.W, 80), rc.width - 80) + "px"; tip.style.top = (py * rc.height / PCH.H) + "px"; tip.hidden = false;
+  };
+  svg.addEventListener("pointermove", move); svg.addEventListener("pointerdown", move); svg.addEventListener("pointerleave", hide);
+}
+function renderProfile() {
+  const h = PROF, el = document.getElementById("hist"), FN = h.fighter_names || {}, SN = h.stage_names || {};
+  const fo = k => ({key: k, name: FN[k] || k}), fname = k => FN[k] || k, sname = k => SN[k] || k;
+  const log = h.log || [];
+  const inSeason = log.filter(g => PF_SEASON === "all" || String(g.se) === PF_SEASON);
+  const L = inSeason.filter(g => !PF_CHARA || g.c === PF_CHARA), n = L.length, w = L.reduce((a, g) => a + g.w, 0);
+  let run = 0, best = 0, worst = 0;
+  for (const g of L) { run = g.w ? (run > 0 ? run + 1 : 1) : (run < 0 ? run - 1 : -1); best = Math.max(best, run); worst = Math.min(worst, run); }
+  const pts = inSeason.map(g => ({t: g.t, v: g.r + g.d, g}));
+  const peak = pts.length ? Math.max(...pts.map(p => p.v)) : null;
+  const net = L.reduce((a, g) => a + g.d, 0), perfect = L.filter(g => g.w && g.k && g.s === g.k).length, clutch = L.filter(g => g.w && g.k > 1 && g.s === 1).length;
+  const avgF = n ? L.reduce((a, g) => a + g.f, 0) / n : 0, upsets = L.filter(g => g.w && g.orr > g.r);
+  const fighters = agg(inSeason, g => g.c).sort((a, b) => b.n - a.n);
+  const main = fighters[0];
+  const vs = agg(L, g => g.oc), vs3 = vs.filter(a => a.n >= 3);
+  const byP = (a, b) => pct(b.w, b.n) - pct(a.w, a.n) || b.n - a.n;
+  const stages = agg(L, g => g.st).sort((a, b) => b.n - a.n);
+  const rivals = agg(L, g => g.o).sort((a, b) => b.n - a.n), riv3 = rivals.filter(a => a.n >= 3);
+  const nem = riv3.filter(a => a.w < a.n - a.w).sort((a, b) => (b.n - b.w) - (a.n - a.w))[0];
+  const vic = riv3.filter(a => a.w > a.n - a.w).sort((a, b) => b.w - a.w)[0];
+  // the header: the rank card of before, the place and the main
+  const tot = h.wins + h.losses, rc = rankColor(h.rank);
+  const former = h.former_names && h.former_names.length ? "<span class=chip>" + T.before + ": " + h.former_names.map(esc).join(", ") + "</span>" : "";
+  const seasons = (h.seasons || []).map(x => "<span class=chip>" + esc(x.season) + " " + emblem(x.rank, 16) + " " + esc(rankName(x.rank)) + " (#" + x.place + ")</span>").join("");
+  let html = `<a class=pback href="#">${PT.back}</a><h2>${esc(h.name)}</h2><div class='card prof' style='--rc:${rc || "var(--accent)"}'>${emblem(h.rank, 76)}<div>` +
+    `<div class=big>${esc(rankName(h.rank) || T.unranked)}</div><div class=chips><span class=chip>Rating <b>${h.rating}</b></span>` +
+    (h.place ? `<span class=chip>${PT.place} <b>#${h.place}</b> ${PT.of} ${h.of}</span>` : "") +
+    `<span class=chip><b class=w>${h.wins}</b> ${T.W} &middot; <b class=l>${h.losses}</b> ${T.L}</span>` + (tot ? `<span class=chip>${pct(h.wins, tot)}${T.winPct}</span>` : "") +
+    (main ? `<span class=chip>${PT.main} ${fi(fo(main.k))} ${esc(fname(main.k))}</span>` : "") + former + seasons + "</div></div></div>";
+  // the filters
+  const sopts = (h.season_list || []).filter(x => log.some(g => g.se === x.id)).map(x => `<option value="${x.id}"${String(x.id) === PF_SEASON ? " selected" : ""}>${esc(x.name)}</option>`).join("");
+  const fopts = fighters.map(a => `<option value="${esc(a.k)}"${a.k === PF_CHARA ? " selected" : ""}>${esc(fname(a.k))}</option>`).join("");
+  html += `<div class=pfil><label>${PT.season} <select id=pfs><option value=all>${PT.all}</option>${sopts}</select></label>` +
+    `<label>${PT.fighter} <select id=pff><option value="">${PT.allF}</option>${fopts}</select></label></div>`;
+  if (!n) {
+    html += "<div class=empty style='margin-top:12px'>" + PT.none + "</div>";
+  } else {
+    const kpi = (label, val, small) => `<div class=kpi><span>${label}</span><b>${val}</b>${small ? "<small>" + small + "</small>" : ""}</div>`;
+    const streak = run > 0 ? run + " " + PT.streakW : run < 0 ? -run + " " + PT.streakL : "-";
+    html += "<div class=kpis>" + kpi(PT.games, n, PT.wl(w, n - w)) + kpi(PT.winrate, pct(w, n) + "%") + kpi(PT.streak, streak) +
+      kpi(PT.best, best + " " + PT.streakW, worst < 0 ? "· " + -worst + " " + PT.streakL : "") + (peak != null ? kpi(PT.peak, Math.round(peak)) : "") +
+      kpi(PT.net, sgn(net)) + kpi(PT.perfect, perfect, pct(perfect, w) + "% " + PT.wins) + kpi(PT.clutch, clutch) + kpi(PT.avgLen, secs(avgF)) +
+      kpi(PT.upsets, upsets.length) + "</div>";
+    html += `<div class='card pc'><h3>${PT.ratingT}</h3>${ratingChart(pts)}</div>`;
+    html += `<div class=pgrid><div class=card><h3>${PT.formT}</h3><div class=form>` +
+      L.slice(-10).map(g => `<i class=${g.w ? "fw" : "fl"} title="${esc((g.w ? T.won : T.lost) + " vs " + g.o + " · " + when(g.t))}">${g.w ? PT.streakW : PT.streakL}</i>`).join("") + "</div></div>";
+    // when: day of the week x hour, in this computer's time
+    const cell = Array.from({length: 7}, () => Array(24).fill(0)), cw = Array.from({length: 7}, () => Array(24).fill(0));
+    for (const g of L) { const d = new Date(g.t * 1000); cell[d.getDay()][d.getHours()]++; cw[d.getDay()][d.getHours()] += g.w; }
+    const mx = Math.max(1, ...cell.flat());
+    let heat = "<span></span>" + Array.from({length: 24}, (_, i) => `<span class=hh>${i % 6 ? "" : i}</span>`).join("");
+    for (const di of [1, 2, 3, 4, 5, 6, 0]) {
+      heat += `<span>${PT.days[di]}</span>` + cell[di].map((c, hr) => c ? `<i style="background:color-mix(in srgb, var(--accent) ${Math.round(18 + 82 * c / mx)}%, var(--card2))" title="${PT.days[di]} ${hr}:00 · ${c} ${PT.gamesW} · ${pct(cw[di][hr], c)}%"></i>` :
+        `<i title="${PT.days[di]} ${hr}:00 · 0"></i>`).join("");
+    }
+    html += `<div class=card><h3>${PT.whenT} <small>${PT.whenS}</small></h3><div class=heat>${heat}</div></div></div>`;
+    html += `<div class=pgrid><div class=card><h3>${PT.fightersT}</h3>` + bars(agg(L, g => g.c).sort((a, b) => b.n - a.n),
+      a => fi(fo(a.k)) + `<span>${esc(fname(a.k))} <small class=rd>${pct(a.n, n)}%</small></span>`) + "</div>" +
+      `<div class=card><h3>${PT.stagesT}</h3>` + bars(stages, a => `<span>${esc(sname(a.k))} <small class=rd>${a.n} ${PT.gamesW}</small></span>`) + "</div></div>";
+    const vlab = a => fi(fo(a.k)) + `<span>${esc(fname(a.k))} <small class=rd>${a.n} ${PT.gamesW}</small></span>`;
+    html += `<div class=pgrid><div class=card><h3>${PT.vsBest} <small>${PT.min3}</small></h3>` + bars(vs3.slice().sort(byP).slice(0, 5), vlab) + "</div>" +
+      `<div class=card><h3>${PT.vsWorst} <small>${PT.min3}</small></h3>` + bars(vs3.slice().sort(byP).reverse().slice(0, 5), vlab) + "</div></div>";
+    html += `<details class='card pc'><summary>${PT.vsAll} (${vs.length})</summary><div>` + bars(vs.sort((a, b) => b.n - a.n), vlab) + "</div></details>";
+    html += `<div class='card pc'><h3>${PT.rivalsT}</h3><div class=wrap><table><thead><tr><th>${PT.rival}</th><th class=r>${PT.games}</th><th class=r>${T.W}-${T.L}</th><th class=r>%</th><th class=r>${PT.pts}</th></tr></thead><tbody>` +
+      rivals.map(a => `<tr><td><span class=pn data-n="${esc(a.k)}">${esc(a.k)}</span>${a === nem ? `<span class=badge>${PT.nemesis}</span>` : ""}${a === vic ? `<span class=badge>${PT.victim}</span>` : ""}</td>` +
+        `<td class=r>${a.n}</td><td class=r><span class=w>${a.w}</span>-<span class=l>${a.n - a.w}</span></td><td class=r>${pct(a.w, a.n)}%</td>` +
+        `<td class=r><span class=${a.d >= 0 ? "w" : "l"}>${sgn(a.d)}</span></td></tr>`).join("") + "</tbody></table></div></div>";
+    // fun facts
+    const wins = L.filter(g => g.w && g.f > 0), facts = [];
+    const fact = (k, v) => facts.push(`<div class=fact><span>${k}</span>${v}</div>`);
+    const vsd = g => ` vs <span class=pn data-n="${esc(g.o)}">${esc(g.o)}</span>` + (g.st ? " · " + esc(sname(g.st)) : "");
+    if (wins.length) { const g = wins.reduce((a, b) => b.f < a.f ? b : a); fact(PT.fastest, "<b>" + secs(g.f) + "</b>" + vsd(g)); }
+    const lg = L.filter(g => g.f > 0).reduce((a, b) => !a || b.f > a.f ? b : a, null); if (lg) fact(PT.longest, "<b>" + secs(lg.f) + "</b>" + vsd(lg));
+    if (upsets.length) { const g = upsets.reduce((a, b) => (b.orr - b.r) > (a.orr - a.r) ? b : a); fact(PT.bigUpset, PT.bigUpsetV(`<span class=pn data-n="${esc(g.o)}">${esc(g.o)}</span>`, "<b>" + (g.orr - g.r) + "</b>") + " · " + esc(day(g.t))); }
+    const gg = L.reduce((a, b) => b.d > a.d ? b : a), gl = L.reduce((a, b) => b.d < a.d ? b : a);
+    if (gg.d > 0) fact(PT.bigGain, "<b class=w>" + sgn(gg.d) + "</b>" + vsd(gg));
+    if (gl.d < 0) fact(PT.bigLoss, "<b class=l>" + sgn(gl.d) + "</b>" + vsd(gl));
+    if (rivals.length) fact(PT.topRival, `<span class=pn data-n="${esc(rivals[0].k)}">${esc(rivals[0].k)}</span> · <b>${rivals[0].n}</b> ${PT.gamesW} (${PT.wl(rivals[0].w, rivals[0].n - rivals[0].w)})`);
+    const sw = stages.slice().sort((a, b) => b.w - a.w || byP(a, b))[0]; if (sw && sw.w) fact(PT.winStage, "<b>" + esc(sname(sw.k)) + "</b> · " + sw.w + " " + PT.wins);
+    const sb = stages.filter(a => a.n >= 3).sort(byP)[0]; if (sb) fact(PT.bestStage, "<b>" + esc(sname(sb.k)) + "</b> · " + pct(sb.w, sb.n) + "% (" + sb.n + " " + PT.gamesW + ")");
+    const left1 = L.filter(g => g.x && g.w).length, left2 = L.filter(g => g.x && !g.w).length;
+    if (left1) fact(PT.oppLeft, "<b>" + left1 + "</b>"); if (left2) fact(PT.youLeft, "<b>" + left2 + "</b>");
+    const byDay = agg(L, g => new Date(g.t * 1000).toDateString()).sort((a, b) => b.n - a.n);
+    fact(PT.first, esc(when(L[0].t)));
+    if (byDay.length) fact(PT.busiest, "<b>" + byDay[0].n + "</b> " + PT.gamesW + " · " + esc(new Date(byDay[0].k).toLocaleDateString(T.locale, {weekday: "long", day: "numeric", month: "long"})));
+    if (byDay.length) fact(PT.perDay, "<b>" + (n / byDay.length).toFixed(1) + "</b>");
+    const hrs = agg(L, g => String(new Date(g.t * 1000).getHours())).sort((a, b) => b.n - a.n)[0];
+    if (hrs) fact(PT.hour, "<b>" + hrs.k + ":00</b> · " + hrs.n + " " + PT.gamesW);
+    html += `<div class='card pc'><h3>${PT.factsT}</h3><div class=facts>${facts.join("")}</div></div>`;
+  }
+  // the latest games (as before)
+  html += `<h2>${PT.latestT}</h2><div class=games>` + ((h.games || []).slice(0, 30).map(g => {
+    const cls = g.won === true ? "gw" : g.won === false ? "gl" : "gn", rated = g.state === "ok" || g.state === "left";
+    const note = esc(ST[g.state] || "") + (g.why ? " " + esc(WHY[g.why] || "") : "");
+    return "<div class='game " + cls + "'><span class=s></span><div style='min-width:0'><b>" + (g.won === true ? T.won : g.won === false ? T.lost : "-") + "</b> vs <span class=pn data-n=\\"" + esc(g.opponent) + "\\">" + esc(g.opponent) + "</span>" +
+      " <span class=rd>" + when(g.at) + (g.stocks && g.stocks.length ? " &middot; stocks " + g.stocks.join("-") : "") + (note.trim() ? " &middot; " + note : "") + "</span></div>" +
+      "<span>" + (g.chara ? fi({key: g.chara_key, name: g.chara_name}) : "") + "</span>" +
+      "<span class='d " + (rated ? (g.delta >= 0 ? "w" : "l") : "rd") + "'>" + (rated ? (g.delta >= 0 ? "+" : "") + g.delta : "") + "</span></div>";
+  }).join("") || "<div class=empty>" + T.noRanked + "</div>") + "</div>";
+  el.innerHTML = html;
+  el.querySelector(".pback").onclick = e => { e.preventDefault(); history.pushState("", "", location.pathname + location.search); closeProfile(); };
+  el.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); });
+  const fs = document.getElementById("pfs"), ff = document.getElementById("pff");
+  if (fs) fs.onchange = () => { PF_SEASON = fs.value; renderProfile(); };
+  if (ff) ff.onchange = () => { PF_CHARA = ff.value; renderProfile(); };
+  chartHover();
+}
+function closeProfile() { document.body.classList.remove("pmode"); document.getElementById("hist").innerHTML = ""; PROF = null; }
+window.addEventListener("hashchange", () => { const q = location.hash.slice(1); if (q) show(decodeURIComponent(q)); else closeProfile(); });
 // ---- the admin panel (the lobby's admin key: the browser signs a nonce with it; the key is never sent)
 /*SHA_JS*/
 const hex = b => b.map(x => x.toString(16).padStart(2, "0")).join("");
@@ -3796,7 +4016,7 @@ live(); setInterval(live, 15000);
       "<div class=num><b>" + (p.ranked ? p.rating : "&ndash;") + "</b><span><span class=w>" + p.wins + "</span>-<span class=l>" + p.losses + "</span></span>" +
       "<div class=bar><i style='width:" + rec(p) + "%'></i></div></div></div>";
   }).join("") || "<div class=empty>" + T.nobody + "</div>";
-  document.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); show(x.dataset.n); });
+  document.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); });     // (the hash change opens the profile)
   try {
     const gs = await (await fetch("ladder_games.json")).json();
     const side = (g, i) => (g.fighters ? fi(g.fighters[i]) + " " : "") + "<b class=" + (g.winner === i ? "w" : "") + ">" + esc(g.players[i]) + "</b>" +
@@ -4540,6 +4760,11 @@ def replay_chara_name(c):
 
 _STAGE_BY_HASH = None
 
+# (2026-12-08) the stage of a ladder game (the game's RESULT: match block +0x420, the stage kind) -> its internal name;
+# read off the 2132 rated games that have a replay (the replay's ui_stage id), one name for each number
+LADDER_STAGE_KIND = {0: "battle_field", 3: "end", 95: "animal_village", 107: "poke_stadium2", 242: "poke_kalos", 257: "animal_city",
+                     347: "battle_field_s", 361: "trail_castle"}
+
 
 def replay_stage_name(st):
     """(2026-12-05) a stage's name from its ui_stage id (the replay's stage choice entry), "" when not known"""
@@ -4813,7 +5038,21 @@ def start_status_server(lobby, bind, port, started):
                         if isinstance(c, int) and tournament_mod is not None:
                             g["chara_key"], g["chara_name"] = tournament_mod.chara_key(c), tournament_mod.chara_name(c)
                         g["chara"] = bool(g.get("chara_name"))
-                    return 200, json.dumps(h).encode(), "application/json"
+                    # (2026-12-08) the profile's log: fighters and stages by name (the ids are 64-bit: a browser rounds them)
+                    fighters, stages = {}, {}
+                    for g in h.get("log", []):
+                        for f in ("c", "oc"):
+                            c = g.get(f)
+                            key = tournament_mod.chara_key(c) if isinstance(c, int) and c and tournament_mod is not None else ""
+                            if key:
+                                fighters[key] = tournament_mod.chara_name(c)
+                            g[f] = key
+                        st = LADDER_STAGE_KIND.get(g.get("st"))
+                        g["st"] = st or ""
+                        if st:
+                            stages[st] = tournament_mod.STAGE_NAMES.get(st, st) if tournament_mod is not None else st
+                    h["fighter_names"], h["stage_names"] = fighters, stages
+                    return 200, json.dumps(h, separators=(",", ":")).encode(), "application/json"
             return 404, b'{"error":"not found"}', "application/json"
 
         def do_GET(self):
