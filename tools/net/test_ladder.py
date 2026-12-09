@@ -202,6 +202,21 @@ class LadderTest(unittest.TestCase):
             self.clock.t += LD.REPORT_WAIT + 1
             self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "disputed", n)
 
+    def test_left_from_the_pause_on_the_last_stock(self):
+        # (2026-12-09) Futabatata 2 stocks, Porky 1: Porky's pause, the match left: Porky loses (both reports)
+        kw = dict(flags=LD.F_ABANDON | LD.F_STOCKS_FALLS | LD.F_PAUSED_P2)
+        self.ld.report(self.a, self.b, report(1, 0, (2, 1), **kw))
+        out = self.ld.report(self.b, self.a, report(1, 1, (2, 1), **kw))
+        self.assertEqual((out[self.a]["state"], out[self.a]["why"], out[self.b]["why"]), ("left", LD.WHY_OPP_LEFT, LD.WHY_YOU_LEFT))
+        self.assertLess(self.ld.player(self.b)[1], 1500)
+        # only one report (the other closed the game): the same
+        self.ld.report(self.a, self.b, report(2, 0, (2, 1), **kw))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.assertEqual(self.ld.sweep()[0][1][self.b]["why"], LD.WHY_YOU_LEFT)
+        # his pause with 2 stocks, or the pause of the one ahead: not counted, as before
+        for n, st, fl in ((3, (2, 2), LD.F_PAUSED_P2), (4, (1, 2), LD.F_PAUSED_P2), (5, (2, 1), LD.F_PAUSED_P1), (6, (2, 1), 0)):
+            self.assertEqual(self.play(n, stocks=st, flags=LD.F_ABANDON | LD.F_STOCKS_FALLS | fl)[self.a]["state"], "disputed", n)
+
     def test_resent_report_after_settle(self):
         out = self.play(1, 0)
         self.assertIs(self.ld.report(self.a, self.b, report(1, 0)), out)

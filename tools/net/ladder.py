@@ -53,6 +53,7 @@ NAME_MIN, NAME_MAX = 2, 24        # an account name: printable, no spaces at its
 PLACEHOLDER = re.compile(r"^Player-[0-9a-fA-F]{4}$")   # (net_relay.c: the name of a game without one, new at each start)
 VARIANT = re.compile(r"^(.*\S) (\d+)$")                # "Name 2": free_variant's name for a taken one
 F_ABANDON, F_DISCONNECT, F_STOCKS_FALLS = 1, 2, 4      # RESULT flags
+F_PAUSED_P1, F_PAUSED_P2 = 32, 64                    # (2026-12-09) an abandoned game: whose pause it was left from
 
 # (2026-12-01) ranks and the rules against boosting (see the top of this file)
 PLACEMENT_GAMES = 10
@@ -202,6 +203,16 @@ def variety_cap(beaten):
 
 
 # ---- one game's result
+def pause_quit_loser(r, flags):
+    """(2026-12-09, owner: "if someone leaves with pause and he has one stock left, that takes his points away") the slot
+    that left an abandoned stock match from his own pause while on his last stock (the other still had stocks), or None"""
+    q = (0 if flags & F_PAUSED_P1 else 1) if (flags & (F_PAUSED_P1 | F_PAUSED_P2)) in (F_PAUSED_P1, F_PAUSED_P2) else None
+    if (q is None or not flags & F_ABANDON or not flags & F_STOCKS_FALLS or r.get("rule_kind") != 1
+            or r["frames"] < LEAVE_MIN_FRAMES or r["stocks"][q] != 1 or r["stocks"][1 - q] < 1):
+        return None
+    return q
+
+
 def game_winner(stocks, dmg):
     """0 / 1: the slot that won (more stocks; equal stocks, time out: less damage), None: a draw (it does not count)."""
     if stocks[0] != stocks[1]:
@@ -792,6 +803,9 @@ class Ladder:
                 by_slot = (a, b) if ra["slot"] == 0 else (b, a)
             if by_slot and ra["flags"] & F_DISCONNECT and ra["frames"] >= LEAVE_MIN_FRAMES and not ra["desyncs"]:
                 return "left", "the other game left", by_slot, ra, ra["slot"]
+            q = pause_quit_loser(ra, ra["flags"])
+            if by_slot and not ra["desyncs"] and q is not None:
+                return "left", "left from the pause on the last stock", by_slot, ra, 1 - q
             # (2026-12-09, owner: "people ragequit so as not to lose points": GLOW ON closed his game as he lost his last
             # stock, so only Porky's report came and the game was not counted) a game played to its end (a stock match with
             # one side at 0 stocks, the falls counted, nothing abandoned or cut, no desync) counts with the one report: the
@@ -814,6 +828,9 @@ class Ladder:
             ra = dict(ra, chara=[0, 0])                  # two reports that differ there keep none
         if ra["desyncs"] or rb["desyncs"]:
             return "disputed", "desync", by_slot, ra, None
+        q = pause_quit_loser(ra, ra["flags"] | rb["flags"])
+        if q is not None and not (ra["flags"] | rb["flags"]) & F_DISCONNECT:
+            return "left", "left from the pause on the last stock", by_slot, ra, 1 - q
         if (ra["flags"] | rb["flags"]) & (F_ABANDON | F_DISCONNECT):
             return "disputed", "abandoned", by_slot, ra, None
         if self.legal_stages is not None and ra["stage"] not in self.legal_stages:

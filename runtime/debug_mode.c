@@ -1056,12 +1056,6 @@ void debug_mode_init(void) {
 
 /* (lobby 1.5) ladder_report.c: what a ranked result needs of this match. 1 = an online match agreed by the handshake: its rule
  * kind and stocks, the two characters (the agreed ui_chara ids) and the stage played (match block + 0x420); 0 = none */
-/* (2026-12-09) the agreed match's rule, quietly (ladder_report.c ladder_on_last_stock, every real pass) */
-int dm_match_rule(int *rule_kind, int *stock) {
-    if (!g_hs_ok || g_hs_local) return 0;
-    *rule_kind = g_hs_m.rule_kind; *stock = g_hs_m.stock;
-    return 1;
-}
 int dm_ladder_match(int *rule_kind, int *stock, uint64_t chara[2], uint32_t *stage) {
     if (!g_hs_ok || g_hs_local) return 0;
     *rule_kind = g_hs_m.rule_kind; *stock = g_hs_m.stock;
