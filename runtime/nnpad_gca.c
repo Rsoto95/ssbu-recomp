@@ -25,7 +25,8 @@
  * SSBU_GCA=0 turns the whole thing off. SSBU_GCA_STATS=1 logs every 2 s the report rate, the delay from a finished read to
  * the SDL state (apply) and the age of the state at the moment the game samples it. */
 #ifndef _WIN32
-/* Linux build (plat/): no WinUSB here; SDL3 on Linux reads the adapter itself when it has libusb. Nothing to do. */
+/* Linux build (plat/): no WinUSB here; SDL3 reads the Switch-mode adapter itself over libusb (it needs the 057e:0337
+ * udev rule in BUILDING_LINUX.md). PC mode comes in through SDL's evdev joysticks. */
 #include <SDL3/SDL.h>
 #include "nnpad.h"
 int gca_start(void) { return 0; }

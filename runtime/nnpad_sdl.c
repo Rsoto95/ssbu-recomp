@@ -43,7 +43,7 @@ typedef struct {
 typedef struct {
     int used, ignored;
     SDL_JoystickID id; SDL_Gamepad *gp; SDL_Joystick *js;
-    int slot, wireless, dropped, nbtn, naxes, nhats, gtype, has_accel, has_gyro, virt, gca;      /* gca: a port of the GameCube adapter (nnpad_gca.c) */
+    int slot, wireless, dropped, nbtn, naxes, nhats, gtype, has_accel, has_gyro, virt, gca, gc_style;      /* gca: a port of the GameCube adapter (nnpad_gca.c); gc_style: the game gets the GameCube style */
     char guid[40], name[80];
     Uint16 rl, rh; ULONGLONG rsent;
     /* (2026-12-07) the rumble to send (rumble_thread: SDL is called there, never under the pad lock), and when the game's
@@ -156,8 +156,9 @@ static const char *const g_default_ini =
 "; Vibration: on / off and a strength factor (0..2)\r\n"
 "rumble = on\r\n"
 "rumble_strength = 1.0\r\n"
-"; GameCube controllers on the GameCube adapter (Nintendo WUP-028, Mayflash in Switch mode; needs the adapter's WinUSB driver,\r\n"
-"; see nnpad_gca.c): native = the game sees real GameCube controllers (as on the console); pro = the game sees Pro Controllers.\r\n"
+"; GameCube controllers on the GameCube adapter (Nintendo WUP-028 / Mayflash): native = the game sees real GameCube\r\n"
+"; controllers (as on the console); pro = the game sees Pro Controllers. Windows Switch mode needs the adapter's WinUSB\r\n"
+"; driver (see nnpad_gca.c); Linux Switch mode needs the 057e:0337 udev rule in BUILDING_LINUX.md.\r\n"
 "gamecube_style = native\r\n"
 "; Devices that must never be used (GUIDs from --pad-test; e.g. a keyboard receiver that presents itself as a joystick). One line per device:\r\n"
 "; ignore = 03000000efbe00006d04000000000000\r\n"
@@ -438,7 +439,9 @@ static void dev_add(SDL_JoystickID id) {
     memset(d, 0, sizeof *d);
     d->used = 1; d->id = id; d->slot = -1;
     d->virt = SDL_IsJoystickVirtual(id);
-    d->gca = d->virt && SDL_GetJoystickVendorForID(id) == 0x057E && SDL_GetJoystickProductForID(id) == 0x0337;
+    Uint16 vid = SDL_GetJoystickVendorForID(id), pid = SDL_GetJoystickProductForID(id);
+    d->gca = d->virt && vid == 0x057E && pid == 0x0337;
+    d->gc_style = d->gca;
     SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), d->guid, sizeof d->guid);
     snprintf(d->name, sizeof d->name, "%s", SDL_GetJoystickNameForID(id) ? SDL_GetJoystickNameForID(id) : "?");
     if (g_only_virtual && !d->virt) { d->ignored = 1; return; }
@@ -451,6 +454,9 @@ static void dev_add(SDL_JoystickID id) {
     if (d->gp) {
         d->gtype = SDL_GetGamepadType(d->gp);
         if (d->gca) d->gtype = SDL_GAMEPAD_TYPE_GAMECUBE;
+        /* the Switch-mode adapter comes from SDL as a real gamepad (057e:0337); the game gets the GameCube style,
+         * and def_map below maps its L / R clicks and Z (the face buttons keep their labels) */
+        if (d->gtype == SDL_GAMEPAD_TYPE_GAMECUBE && vid == 0x057E && pid == 0x0337) d->gc_style = 1;
         d->has_accel = SDL_GamepadHasSensor(d->gp, SDL_SENSOR_ACCEL); d->has_gyro = SDL_GamepadHasSensor(d->gp, SDL_SENSOR_GYRO);
         if (d->has_accel) SDL_SetGamepadSensorEnabled(d->gp, SDL_SENSOR_ACCEL, true);
         if (d->has_gyro) SDL_SetGamepadSensorEnabled(d->gp, SDL_SENSOR_GYRO, true);
@@ -629,6 +635,32 @@ static float src_val(const Dev *d, Src s) {
 static Src mk(int kind, int idx, int raw) { Src s; s.kind = (unsigned char)kind; s.raw = (unsigned char)raw; s.idx = (short)idx; return s; }
 static int def_map(const Dev *d, int labels, int b, Src *o) {          /* the built-in default sources of a Pro button */
     int n = 0;
+    if (d->gc_style && d->gp && !d->gca) {
+        /* The Switch-mode adapter is a real SDL gamepad (057e:0337). Keep its face buttons exactly as the normal
+         * path maps them (they already work), and give the GameCube's L / R clicks and Z their buttons: the Pro
+         * path sees the analog triggers as ZL / ZR. Its analog L / R triggers are read by dev_state below. */
+        static const int face[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH};
+        static const int pos[4] = {1, 0, 3, 2};
+        for (int i = 0; i < 4; i++) {
+            int target = pos[i];
+            if (labels) {
+                SDL_GamepadButtonLabel l = SDL_GetGamepadButtonLabel(d->gp, (SDL_GamepadButton)face[i]);
+                target = l == SDL_GAMEPAD_BUTTON_LABEL_A ? 0 : l == SDL_GAMEPAD_BUTTON_LABEL_B ? 1 : l == SDL_GAMEPAD_BUTTON_LABEL_X ? 2 : l == SDL_GAMEPAD_BUTTON_LABEL_Y ? 3 : pos[i];
+            }
+            if (target == b) o[n++] = mk(SK_BTN, face[i], 0);
+        }
+        switch (b) {
+        case 6: o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_MISC3, 0); break;              /* L click */
+        case 7: o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_MISC4, 0); break;              /* R click */
+        case 9: o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 0); break;     /* Z */
+        case 10: o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_START, 0); break;
+        case 12: o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0); break;
+        case 13: o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_DPAD_UP, 0); break;
+        case 14: o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 0); break;
+        case 15: o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0); break;
+        }
+        return n;
+    }
     if (d->gp) {
         static const int face[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH};
         static const int pos[4] = {1, 0, 3, 2};                         /* south -> B, east -> A, west -> Y, north -> X */
@@ -827,7 +859,7 @@ static void dev_state(const Dev *d, NnPadState *o) {      /* lock held */
         *px = (int)(x * k * 32767.0f + (x * k >= 0 ? 0.5f : -0.5f)); *py = (int)(y * k * 32767.0f + (y * k >= 0 ? 0.5f : -0.5f));
     }
     sensors(d, o);
-    if (d->gca) {
+    if (d->gc_style) {
         o->gc = 1;
         o->trig_l = (int)(src_val(d, mk(SK_AXP, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0)) * 32767.0f + 0.5f);
         o->trig_r = (int)(src_val(d, mk(SK_AXP, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0)) * 32767.0f + 0.5f);
@@ -839,7 +871,7 @@ int nnpad_is_gc(int player) {
     if (!g_sdl_ok || player < 0 || player > 7) return 0;
     lock();
     Dev *d = dev_of(player);
-    r = d && d->gca;
+    r = d && d->gc_style;
     unlock();
     return r;
 }
@@ -1329,6 +1361,20 @@ int nnpad_selftest(const NnHidHooks *h) {
         SDL_DetachVirtualJoystick(gid);
         settle();
         check(!nnpad_is_gc(2) && h->style(2) == 0, "GameCube adapter: unplugged port: player 3 is gone");
+    }
+
+    {   /* a real SDL GameCube gamepad (the Switch-mode adapter 057e:0337): its L / R clicks and Z differ from the virtual ports above */
+        Dev d; Src s[4]; int n;
+        memset(&d, 0, sizeof d);
+        d.gc_style = 1; d.gp = (SDL_Gamepad *)(intptr_t)1;
+        n = def_map(&d, 0, 9, s);
+        check(n == 1 && s[0].kind == SK_BTN && s[0].idx == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, "Switch-mode GameCube gamepad: Z is ZR (right shoulder)");
+        n = def_map(&d, 0, 6, s);
+        check(n == 1 && s[0].kind == SK_BTN && s[0].idx == SDL_GAMEPAD_BUTTON_MISC3, "Switch-mode GameCube gamepad: L click is L (misc3)");
+        n = def_map(&d, 0, 7, s);
+        check(n == 1 && s[0].kind == SK_BTN && s[0].idx == SDL_GAMEPAD_BUTTON_MISC4, "Switch-mode GameCube gamepad: R click is R (misc4)");
+        n = def_map(&d, 0, 10, s);
+        check(n == 1 && s[0].kind == SK_BTN && s[0].idx == SDL_GAMEPAD_BUTTON_START, "Switch-mode GameCube gamepad: start is Plus");
     }
 
     /* ---- buttons, positional layout */

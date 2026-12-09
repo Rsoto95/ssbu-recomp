@@ -215,6 +215,17 @@ and `--exe <name>` for a separate experimental executable. First-time installati
 Controllers: any pad SDL3 knows (Xbox, PlayStation, Switch Pro / Joy-Con, 8BitDo, GameCube adapters, ...), up to 8
 players, hot-plug. The keyboard is one more player:
 
+A GameCube adapter in **Switch / Wii U mode** is read by SDL over libusb and needs a udev rule for USB `057e:0337`, the
+same rule Dolphin uses (the game shows it as a native GameCube controller, analog L/R and Z = grab):
+
+```sh
+echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="0337", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/51-gcadapter.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=057e
+```
+
+Replug the adapter after that. A Mayflash-style adapter in **PC mode** goes through evdev instead and needs no rule.
+
 | Keys | Button |
 |---|---|
 | Arrow keys | left stick |

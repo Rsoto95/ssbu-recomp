@@ -89,6 +89,9 @@ self-test and uploads `OpenSmashUltimate.flatpak` as an artifact. Run it on `mai
 - `adw-gtk3` is a GTK3 theme, not libadwaita itself: the buttons, header bar, lists and entries get the libadwaita
   look, but the exact GTK4 widget behaviour (and GTK4's automatic dark mode) needs the GNOME runtime; that is not in
   this build.
+- A GameCube adapter in Switch / Wii U mode needs the host udev rule for USB `057e:0337` (the same rule Dolphin uses;
+  see [BUILDING_LINUX.md](../../BUILDING_LINUX.md#controls)). `--device=all` alone does not grant raw USB access. A
+  Mayflash-style adapter in PC mode uses evdev and needs no rule.
 - Rollback needs `userfaultfd` write protection (kernel 6.7+); the Flatpak allows it, but it is still Linux rollback and
   keeps the limits in `BUILDING_LINUX.md`.
 - Linux against Linux online play is not tested yet.
