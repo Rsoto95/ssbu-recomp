@@ -27,6 +27,7 @@
 #include <math.h>
 #include <ctype.h>
 #include <float.h>
+#include <time.h>
 #ifdef _WIN32
 #include <shellapi.h>
 #include <psapi.h>
@@ -2180,6 +2181,80 @@ static void draw_score(void) {
  * centre: the emblem, "Oro II -> Oro I", the rating change, and why when the game did not count fully. A new rank (up)
  * gets a bigger emblem that pulses and "RANK UP!"; down says so plainly. Not while the settings menu is open. */
 #define RANK_TOAST_S 7.0
+/* (2026-12-09, owner: "que quiten 40 pts esos casos y que salga un warning grande al jugador que se le quitaron y dandole la
+ * razon del porque se le quitaron para que no pregunte que paso despues") a ranked game this player lost by leaving it
+ * (net_left_notice_get): a big red box in the middle for LEFT_WARN_S of shown time (never during a fight: it waits), in
+ * Spanish with an English line; after LEFT_WARN_SEEN_S shown the lobby is told (it stops sending it). Takes no input. */
+#define LEFT_WARN_S 20.0
+#define LEFT_WARN_SEEN_S 6.0
+static void draw_left_warning(void) {
+    static NetLeftNotice cur;
+    static double shown, last;
+    static int told;
+    double now = ImGui::GetTime(), dt = now - last;
+    last = now;
+    if (!cur.gid) {
+        NetLeftNotice n;
+        if (!net_left_notice_get(&n) || dm_fight_on()) return;
+        cur = n; shown = 0; told = 0;
+        printf("menu: warning shown: game %u lost by leaving (kind %d, %+d, against %s)\n", cur.gid, cur.kind, cur.delta, cur.opp);
+        fflush(stdout);
+        dt = 0;
+    }
+    if (dm_fight_on()) return;                           /* (a fight started: it waits, the time does not run) */
+    if (dt > 0 && dt < 1.0) shown += dt;
+    if (!told && shown >= LEFT_WARN_SEEN_S) { told = 1; net_left_notice_seen(cur.gid); }
+    if (shown >= LEFT_WARN_S) { if (!told) net_left_notice_seen(cur.gid); memset(&cur, 0, sizeof cur); return; }
+    static const char *const es[] = {
+        "Te saliste de la partida.",
+        "Te saliste desde la pausa estando en tu \xc3\xbaltima vida.",
+        "Tu juego o tu internet se desconect\xc3\xb3 estando en tu \xc3\xbaltima vida.",
+        "Cerraste el juego al perder, antes de que se mandara el resultado.",
+        "Te saliste de la partida (desconexi\xc3\xb3n) a mitad de la pelea." };
+    static const char *const en[] = {
+        "You left the game.",
+        "You quit from the pause on your last stock.",
+        "Your game or internet dropped on your last stock.",
+        "You closed the game after losing, before the result was sent.",
+        "You left the match (disconnected) in the middle of the fight." };
+    int k = cur.kind >= 0 && cur.kind <= 4 ? cur.kind : 0;
+    long long ago = (long long)time(NULL) - cur.at;
+    char when[48];
+    if (cur.at <= 0 || ago < 0) when[0] = 0;
+    else if (ago < 120) snprintf(when, sizeof when, " (hace un momento)");
+    else if (ago < 3600 * 2) snprintf(when, sizeof when, " (hace %lld min)", ago / 60);
+    else if (ago < 86400 * 2) snprintf(when, sizeof when, " (hace %lld horas)", ago / 3600);
+    else snprintf(when, sizeof when, " (hace %lld d\xc3\xadas)", ago / 86400);
+    char l1[96], l2[256], l3[384], l4[256], l5[96];
+    snprintf(l1, sizeof l1, "PENALIZACI\xc3\x93N: %d PUNTOS", cur.delta);
+    snprintf(l2, sizeof l2, "Partida de ranking contra %s%s:\n%s", cur.opp[0] ? cur.opp : "tu rival", when, es[k]);
+    snprintf(l3, sizeof l3, "Salirse o desconectarse de una partida de ranking cuenta como derrota y quita al menos 40 puntos.\n"
+             "Tu rating ahora: %d. Si fue un error de conexi\xc3\xb3n, avisa al admin.", cur.rating);
+    snprintf(l4, sizeof l4, "Penalty: %d points. %s Leaving a ranked game is a loss of at least 40 points.", cur.delta, en[k]);
+    snprintf(l5, sizeof l5, "Este aviso se cierra solo en %d s", (int)(LEFT_WARN_S - shown + 0.99));
+    ImGuiIO &io = ImGui::GetIO();
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *f = ImGui::GetFont();
+    float W = io.DisplaySize.x, H = io.DisplaySize.y, base = ImGui::GetFontSize();
+    float fs1 = base * 2.2f, fs2 = base * 1.25f, fs3 = base * 1.05f, fs4 = base * 0.9f, wrap = W * 0.56f;
+    const char *txt[5] = {l1, l2, l3, l4, l5};
+    float fs[5] = {fs1, fs2, fs3, fs4, fs4};
+    ImVec2 sz[5];
+    float tw = 0, th = 0, pad = H * 0.03f, gap = H * 0.018f;
+    for (int i = 0; i < 5; i++) { sz[i] = f->CalcTextSizeA(fs[i], FLT_MAX, wrap, txt[i]); if (sz[i].x > tw) tw = sz[i].x; th += sz[i].y + (i ? gap : 0); }
+    float bw = tw + pad * 2, bh = th + pad * 2, x0 = (W - bw) * 0.5f, y0 = (H - bh) * 0.5f;
+    float pulse = 0.75f + 0.25f * sinf((float)now * 5.0f);
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(0, 0, 0, 110));
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), IM_COL32(40, 6, 6, 245), H * 0.012f);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), IM_COL32(235, 40, 40, (int)(255 * pulse)), H * 0.012f, 0, H * 0.006f);
+    ImU32 col[5] = {IM_COL32(255, 80, 70, 255), IM_COL32(255, 255, 255, 255), IM_COL32(255, 215, 120, 255), IM_COL32(200, 200, 200, 255), IM_COL32(160, 160, 160, 255)};
+    float y = y0 + pad;
+    for (int i = 0; i < 5; i++) {
+        float x = i == 0 || i == 4 ? x0 + (bw - sz[i].x) * 0.5f : x0 + pad;
+        dl->AddText(f, fs[i], ImVec2(x, y), col[i], txt[i], NULL, wrap);
+        y += sz[i].y + gap;
+    }
+}
 static void draw_rank_toast(void) {
     static int seen_seq = -1;
     static double shown_at = -100.0;
@@ -4887,6 +4962,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     draw_replay_screen(); MFS("replay_screen");
     if (S.stats) draw_stats();
     MFS("stats");
+    draw_left_warning(); MFS("left_warning");            /* (2026-12-09) over the screens above */
     if (g_notice_on && !g_hall_open && !g_t_open && !g_rs_open) {                   /* R3: the online match's message, in the middle (the hall's screen says it itself) */
         char text[512];
         AcquireSRWLockShared(&g_notice_lock); snprintf(text, sizeof text, "%s", g_notice); ReleaseSRWLockShared(&g_notice_lock);

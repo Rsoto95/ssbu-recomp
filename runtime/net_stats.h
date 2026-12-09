@@ -98,6 +98,13 @@ enum { NET_RANK_NONE = 0, NET_RANK_PLACEMENT = 1, NET_RANK_FIRST = 2, NET_RANK_L
 enum { NET_WHY_COUNTED = 0, NET_WHY_SAME_NET, NET_WHY_PAIR_CAP, NET_WHY_REVIEW, NET_WHY_DISPUTED, NET_WHY_DRAW, NET_WHY_UNRANKED,
        NET_WHY_OPP_LEFT, NET_WHY_YOU_LEFT, NET_WHY_REDUCED, NET_WHY_VOID, NET_WHY_PLACEMENT_OPP /* (2026-12-01) */ };
 void net_ladder_get(NetLadder *out);        /* never blocks */
+/* (2026-12-09, owner: "que quiten 40 pts esos casos y que salga un warning grande al jugador ... dandole la razon") a ranked
+ * game this player lost by leaving it (tools/net/ladder.py LEAVE_PENALTY): the lobby sends it (LEFT_NOTICE) until the game
+ * says it showed it (net_left_notice_seen). kind: 1 quit from the pause on the last stock, 2 the game / internet dropped on
+ * the last stock, 3 closed the game after losing, 4 left the match (disconnected) in the fight, 0 other */
+typedef struct { unsigned gid; int kind, delta, rating; long long at; char opp[33]; } NetLeftNotice;
+int net_left_notice_get(NetLeftNotice *out);   /* 1 = one waiting to be shown */
+void net_left_notice_seen(unsigned gid);
 /* (2026-12-04) this game's account code ("SSBU-" + base32 of graphics.ini ladder_id / ladder_key with a check), to log in on
  * the lobby's web pages; 0 without an identity (online play or the ladder off). n >= 96. */
 int net_account_code(char *out, int n);
