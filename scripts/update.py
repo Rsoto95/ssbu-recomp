@@ -41,7 +41,8 @@ import urllib.request
 import zipfile
 
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_REPO = 'Rsoto95/ssbu-recomp'           # (fork: the installer and Update follow this fork, not Denkishi/ssbu-recomp)
+DEFAULT_REPO = 'Rsoto95/latam-smash-club'      # (2026-12-09: the project's own repository, Latam Smash Club)
+MOVED_FROM = ('rsoto95/ssbu-recomp',)          # (2026-12-09) the repository's old names: a checkout cloned from one follows the new one (migrate_remote)
 DEFAULT_BRANCH = 'main'
 MANIFEST = os.path.join('build', 'update_manifest.json')
 BACKUP = os.path.join('build', 'update_backup')
@@ -149,6 +150,23 @@ def git(*args, check=False):
 def norm_url(u):
     m = re.search(r'github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/?$', u.strip(), re.I)
     return (m.group(1) + '/' + m.group(2)).lower() if m else None
+
+
+def migrate_remote():
+    """(2026-12-09) The project moved from Rsoto95/ssbu-recomp (a fork of OpenSmash-Ultimate) to its own repository,
+    Rsoto95/latam-smash-club. A git checkout whose remote still points at the old one is pointed at the new one, so
+    its updates keep coming (the old repository stays, archived, with the same commits). run.py calls this at every
+    start; nothing happens when there is no git, no .git folder or no such remote. Never raises."""
+    try:
+        if not (os.path.exists(os.path.join(REPO_DIR, '.git')) and shutil.which('git')):
+            return
+        for line in git('remote', '-v').stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[-1] == '(fetch)' and norm_url(parts[1]) in MOVED_FROM:
+                r = git('remote', 'set-url', parts[0], 'https://github.com/%s.git' % DEFAULT_REPO)
+                say('The project moved to github.com/%s: remote "%s" now points there%s.' % (DEFAULT_REPO, parts[0], '' if r.returncode == 0 else ' (FAILED: %s)' % r.stderr.strip()))
+    except Exception as e:                      # (an update must never fail because of this)
+        say('Note: the remote could not be checked (%s).' % e)
 
 
 def tracked_source():
@@ -446,6 +464,7 @@ def main():
     ap.add_argument('--branch', help='default: a git checkout\'s tracked branch, else %s' % DEFAULT_BRANCH)
     ap.add_argument('--force', action='store_true', help='ZIP mode: also overwrite/delete files you edited yourself (backed up first)')
     a = ap.parse_args()
+    migrate_remote()
     is_git = os.path.exists(os.path.join(REPO_DIR, '.git')) and shutil.which('git')
     tracked = tracked_source() if is_git and not (a.repo and a.branch) else None
     a.repo = a.repo or (tracked and tracked[0]) or DEFAULT_REPO

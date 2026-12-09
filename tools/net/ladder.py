@@ -308,6 +308,7 @@ class Ladder:
         self.pending = {}         # match seed -> {"at": time, "reports": {account: report}, "pair": the two accounts, "ips": {account: address}}
         self.settled = {}         # match seed -> outcome (a game sends its RESULT again until it is acknowledged)
         self.last = {}            # account -> the outcome of its last game for it (RESULT_ACK's 'G''M' block): see apply()
+        self.crashed = {}         # (2026-12-09) account -> when its game said it is ending in an error (note_crash)
 
     def season(self):
         return self.db.execute("SELECT id FROM seasons WHERE ended IS NULL ORDER BY id DESC").fetchone()[0]
@@ -800,6 +801,17 @@ class Ladder:
                 out.append((seed, self.settle(seed, p)))
         return out
 
+    def note_crash(self, acc):
+        """(2026-12-09, owner: a game that ends in OUR error must not cost its player the leaver's 40) acc's game said it is
+        ending in an error (a crash, or a fight left because a game error could not be repaired): a game it does not
+        report now is not "left" (check)"""
+        self.crashed[acc] = self.now()
+
+    def crashed_in(self, acc, r):
+        """acc's game ended in an error during the game of report r (or after it, before it was settled)"""
+        t = self.crashed.get(acc)
+        return t is not None and t >= self.now() - (r.get("frames", 0) / 60.0 + REPORT_WAIT + 120.0)
+
     def check(self, reports, pair=None):
         """(state, why text, accounts by slot, the agreed report, winner slot). state: "ok", "left", "draw", "disputed"."""
         if len(reports) != 2:
@@ -808,6 +820,14 @@ class Ladder:
             if pair is not None and len(pair) == 2 and ra["slot"] in (0, 1):
                 b = next(x for x in pair if x != a)
                 by_slot = (a, b) if ra["slot"] == 0 else (b, a)
+                if self.crashed_in(b, ra) and not ra["desyncs"]:
+                    # (2026-12-09) the other game ended in an error: not a leaver. A game played to its end counts as
+                    # played (an ordinary result, no LEAVE_PENALTY); one cut in the fight is not counted
+                    if (not ra["flags"] & (F_ABANDON | F_DISCONNECT) and ra["flags"] & F_STOCKS_FALLS and ra.get("rule_kind") == 1
+                            and ra["frames"] >= LEAVE_MIN_FRAMES and min(ra["stocks"]) == 0 and max(ra["stocks"]) > 0
+                            and game_winner(ra["stocks"], ra["dmg"]) is not None):
+                        return "ok", "finished; the other game ended in an error after it", by_slot, ra, game_winner(ra["stocks"], ra["dmg"])
+                    return "disputed", "the other game ended in an error", by_slot, ra, None
             if by_slot and ra["flags"] & F_DISCONNECT and ra["frames"] >= LEAVE_MIN_FRAMES and not ra["desyncs"]:
                 return "left", "the other game left", by_slot, ra, ra["slot"]
             q = pause_quit_loser(ra, ra["flags"])

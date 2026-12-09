@@ -29,12 +29,13 @@ fi
 # 2) código: espejo completo de git (todas las ramas y etiquetas) de tu repositorio y del original
 espejo() {   # espejo <url> <carpeta>
     if [ -d "$2" ]; then
+        git -C "$2" remote set-url origin "$1"      # (2026-12-09: el repositorio se mudó a latam-smash-club)
         git -C "$2" remote update --prune >/dev/null
     else
         git clone --quiet --mirror "$1" "$2"
     fi
 }
-espejo https://github.com/Rsoto95/ssbu-recomp.git "$B/codigo/ssbu-recomp.git" || fallos="$fallos codigo"
+espejo https://github.com/Rsoto95/latam-smash-club.git "$B/codigo/ssbu-recomp.git" || fallos="$fallos codigo"
 espejo https://github.com/OpenSmash-Ultimate/ssbu-recomp.git "$B/codigo/opensmash-original.git" || fallos="$fallos original"
 case "$fallos" in *codigo*) ;; *) echo "código ok: $(git -C "$B/codigo/ssbu-recomp.git" log -1 --format='%h %cd' --date=short main 2>/dev/null)" ;; esac
 
@@ -45,7 +46,7 @@ dst = sys.argv[1]
 nuevas = 0
 page = 1
 while True:
-    req = urllib.request.Request("https://api.github.com/repos/Rsoto95/ssbu-recomp/releases?per_page=100&page=%d" % page,
+    req = urllib.request.Request("https://api.github.com/repos/Rsoto95/latam-smash-club/releases?per_page=100&page=%d" % page,
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "respaldo"})
     rels = json.load(urllib.request.urlopen(req, timeout=60))
     if not rels:

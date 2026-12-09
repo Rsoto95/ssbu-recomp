@@ -21,7 +21,7 @@ void os_signal_event(uint64_t key);
 
 static HWND g_hwnd;
 #ifdef _WIN32
-static HICON g_icon_small, g_icon_big;                /* the title bar's small icon (opensmash.ico), set after the window is made */
+static HICON g_icon_small, g_icon_big;                /* the title bar's small icon (lsc.ico), set after the window is made */
 #endif
 static volatile LONG g_ready;
 static volatile LONG64 g_frames;
@@ -472,11 +472,11 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     wc.lpszClassName = "ssbu_native_window";
     wc.style = CS_OWNDC;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    {   /* the project's logo (media/opensmash.ico, copied beside the exe by scripts/setup.py): the window's and taskbar's icon */
+    {   /* the project's logo (media/lsc.ico, copied beside the exe by scripts/setup.py): the window's and taskbar's icon */
         char ico[MAX_PATH]; DWORD n = GetModuleFileNameA(NULL, ico, MAX_PATH);
         while (n && ico[n - 1] != '\\' && ico[n - 1] != '/') n--;
         if (n && n + 16 < MAX_PATH) {
-            strcpy(ico + n, "opensmash.ico");
+            strcpy(ico + n, "lsc.ico");
             wc.hIcon = (HICON)LoadImageA(NULL, ico, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
             g_icon_small = (HICON)LoadImageA(NULL, ico, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
             g_icon_big = (HICON)LoadImageA(NULL, ico, IMAGE_ICON, 256, 256, LR_LOADFROMFILE);

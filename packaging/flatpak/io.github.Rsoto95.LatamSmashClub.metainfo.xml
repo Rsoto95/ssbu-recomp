@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.Rsoto95.OpenSmashUltimate</id>
+  <id>io.github.Rsoto95.LatamSmashClub</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
-  <name>OpenSmash Ultimate</name>
+  <name>Latam Smash Club</name>
   <summary>Build and play Super Smash Bros. Ultimate from your own dump</summary>
   <description>
     <p>
-      OpenSmash Ultimate is a native PC port of Super Smash Bros. Ultimate made by static recompilation. The game's
+      Latam Smash Club is a native PC port of Super Smash Bros. Ultimate made by static recompilation. The game's
       AArch64 code is translated to C and compiled for your PC on first install, from your own legally obtained dump.
     </p>
     <p>
@@ -20,10 +20,10 @@
       and continued. Saves live in the app's data folder.
     </p>
   </description>
-  <launchable type="desktop-id">io.github.Rsoto95.OpenSmashUltimate.desktop</launchable>
-  <url type="homepage">https://denkishi.github.io/opensmash-site/</url>
+  <launchable type="desktop-id">io.github.Rsoto95.LatamSmashClub.desktop</launchable>
+  <url type="homepage">https://github.com/Rsoto95/latam-smash-club</url>
   <developer id="io.github.rsoto95">
-    <name>OpenSmash Ultimate contributors</name>
+    <name>Latam Smash Club contributors</name>
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>

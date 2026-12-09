@@ -244,6 +244,30 @@ class LadderTest(unittest.TestCase):
         self.assertIsNone(self.ld.void(n["gid"]))
         self.assertEqual(self.ld.left_notices(self.b), [])
 
+    def test_a_game_that_ended_in_an_error_is_not_a_leaver(self):
+        # (2026-12-09) b's game crashed (it said so): no "left", no penalty, no warning
+        ab = LD.F_ABANDON | LD.F_STOCKS_FALLS
+        self.ld.note_crash(self.b)
+        self.ld.report(self.a, self.b, report(1, 0, (1, 1), flags=ab))
+        self.clock.t += LD.REPORT_WAIT + 1
+        (_, out), = self.ld.sweep()
+        self.assertEqual(out[self.a]["state"], "disputed")
+        self.ld.report(self.a, self.b, report(2, 0, (2, 1), flags=LD.F_DISCONNECT | LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "disputed")
+        # it crashed on the results screen of a game it lost: an ordinary loss
+        self.ld.note_crash(self.b)
+        self.ld.report(self.a, self.b, report(3, 0, (1, 0), flags=LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        out = self.ld.sweep()[0][1]
+        self.assertEqual((out[self.b]["state"], out[self.b]["why"]), ("ok", LD.WHY_COUNTED))
+        self.assertEqual(self.ld.left_notices(self.b), [])
+        # an old crash does not cover a later game
+        self.clock.t += 3600
+        self.ld.report(self.a, self.b, report(4, 0, (1, 1), flags=ab))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "left")
+
     def test_dropped_on_the_last_stock(self):
         # (2026-12-09) b's game dropped (no report) while b was on his last stock: a, who stayed, wins
         ab = LD.F_ABANDON | LD.F_STOCKS_FALLS

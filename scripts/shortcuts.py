@@ -53,7 +53,7 @@ def plan(repo=REPO):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import build_location
     exe = os.path.join(build_location.get(repo), 'work', 'ssbu_native.exe')
-    logo = os.path.join(repo, 'media', 'opensmash.ico')           # the project's logo (media/emblem.svg)
+    logo = os.path.join(repo, 'media', 'lsc.ico')                 # the project's logo (media/lsc_icon_512.png)
     icon = logo + ',0' if os.path.isfile(logo) else exe + ',0' if os.path.isfile(exe) else ''
     play = {'name': PLAY_NAME, 'target': os.path.join(repo, 'Play SSBU.bat'), 'cwd': repo,
             'desc': 'Super Smash Bros. Ultimate, native PC build', 'icon': icon}

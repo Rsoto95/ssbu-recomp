@@ -236,6 +236,9 @@ SCORE_IDLE = 3600.0                          # a player's score starts again at 
 # LEFT_KINDS), rating change i16, when u32 (unix s), rating now u16, the opponent's name[32]; sent every LEFT_NOTICE_EVERY s
 # while not shown. LEFT_SEEN game -> lobby: cookie u64, game id u32 (shown: not sent again). An older game ignores it.
 LEFT_NOTICE, LEFT_SEEN, LEFT_NOTICE_EVERY = 49, 50, 5.0
+# (2026-12-09) CRASHED game -> lobby: cookie u64, kind u8 (1 a crash, 2 a fight left for a game error): the game it does not
+# report is not "left" (ladder.py note_crash): our errors never cost a player the leaver's points
+CRASHED = 51
 ROOM_SCORE = 43                              # (2026-11-22) a Battle Arena's table: every player of the room with its wins / losses there
 ROOM_SCORE_FOR = 1200.0                      # s: a player is of a room this long after its last search or group message there
 F_STOCKS_FALLS = 4                           # RESULT flag: stocks left = the rule's stocks less the falls (a newer game: its winner is right)
@@ -2087,6 +2090,11 @@ class Lobby(TourneyMixin):
                         self.send(out, x.at)
             if key and joined and key in self.rb_match and self.rb_match[key][1] == c.part and now - self.rb_match[key][2] < 900:
                 self.send(self.rb_match[key][0], c.at)      # 3.2: a game that joins a match's group late gets its MATCH at once (older fighters send it only at the start)
+        elif kind == CRASHED and len(p) >= 13 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
+            if self.ladder is not None and c.ladder_id is not None and time.time() - self.ladder.crashed.get(c.ladder_id, 0) > 5:
+                self.ladder.note_crash(c.ladder_id)
+                self.say("ranked: %s's game is ending in an error (%s): its game now is not counted as left"
+                         % (c.ladder_why or c.name, "a crash" if p[12] == 1 else "a fight left for a game error" if p[12] == 2 else "kind %d" % p[12]))
         elif kind == LEFT_SEEN and len(p) >= 16 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             gid = struct.unpack_from(">I", p, 12)[0]
             if self.ladder is not None and c.ladder_id is not None and self.ladder.left_seen(c.ladder_id, gid):

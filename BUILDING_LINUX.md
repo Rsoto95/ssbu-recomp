@@ -26,13 +26,13 @@ the same 1.5–2.5 hours as above and needs about 30 GB free (45 GB while a `.ns
 continued. The launcher uses the `adw-gtk3` GTK3 theme (libadwaita-like controls, system dark/light); it keeps the
 current freedesktop runtime, so the install size stays about 2.3 GB.
 
-- Install: `flatpak install --user ./OpenSmashUltimate.flatpak` (Flathub must be added; see
+- Install: `flatpak install --user ./LatamSmashClub.flatpak` (Flathub must be added; see
   [packaging/flatpak/README.md](packaging/flatpak/README.md)). From a checkout, `./build_flatpak.sh` does the app
   build for you: it installs the runtime if needed, builds and installs the app, and opens the launcher (`--no-run`
-  stops before opening it; `--bundle` also writes `OpenSmashUltimate.flatpak`).
+  stops before opening it; `--bundle` also writes `LatamSmashClub.flatpak`).
 - Everything writable is in `~/.local/share/ssbu-recomp`, outside Flatpak's own `~/.var/app` data, so rebuilding or
   uninstalling the app never removes it: `dump/`, `build-linux/`, `userdata/`, the `.nsz` cache and the logs. An older
-  Flatpak storage in `~/.var/app/io.github.Rsoto95.OpenSmashUltimate/data/ssbu-recomp` is moved there once at the next
+  Flatpak storage in `~/.var/app/io.github.Rsoto95.LatamSmashClub/data/ssbu-recomp` is moved there once at the next
   start; the newer of the two saves stays active and the other is kept as `userdata.before-flatpak-<date>`.
 - DLC: only the add-on content ids in the file names are read and written to `build-linux/config/dlc.txt`; the content
   itself is in the update. The launcher's DLC list can be changed and Rebuild run again.
