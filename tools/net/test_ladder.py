@@ -217,6 +217,33 @@ class LadderTest(unittest.TestCase):
         for n, st, fl in ((3, (2, 2), LD.F_PAUSED_P2), (4, (1, 2), LD.F_PAUSED_P2), (5, (2, 1), LD.F_PAUSED_P1), (6, (2, 1), 0)):
             self.assertEqual(self.play(n, stocks=st, flags=LD.F_ABANDON | LD.F_STOCKS_FALLS | fl)[self.a]["state"], "disputed", n)
 
+    def test_the_leaver_loses_40_and_is_warned(self):
+        # (2026-12-09, owner) the one who left loses 40 points at least, and his game is told why until it says it showed it
+        kw = dict(flags=LD.F_ABANDON | LD.F_STOCKS_FALLS | LD.F_PAUSED_P2)
+        self.ld.report(self.a, self.b, report(1, 0, (2, 1), **kw))
+        out = self.ld.report(self.b, self.a, report(1, 1, (2, 1), **kw))
+        self.assertLessEqual(out[self.b]["delta"], -LD.LEAVE_PENALTY)
+        self.assertGreater(out[self.a]["delta"], 0)
+        self.assertAlmostEqual(self.ld.player(self.b)[1], 1500 + out[self.b]["delta"])
+        self.assertEqual(self.ld.left_notices(self.a), [])
+        (n,) = self.ld.left_notices(self.b)
+        self.assertEqual((n["kind"], round(n["delta"], 3), n["opp"]), (1, round(out[self.b]["delta"], 3), self.ld.player(self.a)[0]))
+        self.assertFalse(self.ld.left_seen(self.a, n["gid"]))      # (not his to see)
+        self.assertTrue(self.ld.left_seen(self.b, n["gid"]))
+        self.assertEqual(self.ld.left_notices(self.b), [])
+        # an ordinary loss: no penalty, no warning
+        out = self.play(2, stocks=(1, 0))
+        self.assertEqual(out[self.b]["state"], "ok")
+        self.assertEqual(self.ld.left_notices(self.b) + self.ld.left_notices(self.a), [])
+        # closing after losing (only the winner reported): kind 3; a game taken back by the admin: no warning
+        self.ld.report(self.a, self.b, report(3, 0, (1, 0), flags=LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.ld.sweep()
+        (n,) = self.ld.left_notices(self.b)
+        self.assertEqual(n["kind"], 3)
+        self.assertIsNone(self.ld.void(n["gid"]))
+        self.assertEqual(self.ld.left_notices(self.b), [])
+
     def test_dropped_on_the_last_stock(self):
         # (2026-12-09) b's game dropped (no report) while b was on his last stock: a, who stayed, wins
         ab = LD.F_ABANDON | LD.F_STOCKS_FALLS

@@ -42,6 +42,8 @@ int net_account_code(char *out, int n) { if (n > 0) out[0] = 0; return 0; }     
 void net_ladder_get(NetLadder *o) { memset(o, 0, sizeof *o); o->state = NET_LADDER_OFF; o->last_outcome = -1; }   /* (ladder: off without online play) */
 void net_open_arenas_get(NetOpenArenas *o) { memset(o, 0, sizeof *o); o->age_ms = 1 << 30; }      /* (2026-12-01: no lobby without online play) */
 void net_ladder_result(const NetLadderResult *r) { (void)r; }
+int net_left_notice_get(NetLeftNotice *o) { memset(o, 0, sizeof *o); return 0; }
+void net_left_notice_seen(unsigned gid) { (void)gid; }
 void net_arena_get(NetArena *o) { memset(o, 0, sizeof *o); }            /* (arena: nothing without online play) */
 void net_arena_join(int in) { (void)in; }
 int net_arena_turn(void) { return 0; }

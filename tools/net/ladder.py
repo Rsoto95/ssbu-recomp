@@ -73,6 +73,12 @@ PAIR_NET_CAP_PLACEMENT = 0.0
 PLACEMENT_OPP_WEIGHT = 0.5
 SUSPECT_FRAMES = 15 * 60          # frames per stock taken: faster, with no stock lost, is a game to review
 LEAVE_MIN_FRAMES = 60 * 60        # a game left after this much fight is lost by the one who left
+# (2026-12-09, owner: "que quiten 40 pts esos casos y que salga un warning grande al jugador que se le quitaron y dandole la
+# razon") the one who left a game ("left": a disconnection, a ragequit) loses at least LEAVE_PENALTY points, and his game
+# shows a big warning with the reason the next time it is on the lobby (games.told: 0 = not shown yet, 1 = shown)
+LEAVE_PENALTY = 40.0
+LEFT_KINDS = {"left from the pause on the last stock": 1, "dropped on the last stock": 2,
+              "finished, the other game sent no result": 3, "the other game left": 4}
 WEEK = 7 * 24 * 3600.0
 
 # why a game counted the way it did, per player (RESULT_ACK 'G''M' block; the game shows a sentence for each)
@@ -270,6 +276,7 @@ ADD_COLUMNS = (
     ("players", "active", "REAL"),          # (2026-12-03) the last counted game against its level (rule 1; NULL: `played`)
     # (2026-12-04) live streams (live.py): the account's stream on this server (its path, public, and its key, secret) and
     # its YouTube channel (the id UC..., and the channel's title as YouTube shows it)
+    ("games", "told", "INTEGER"),          # (2026-12-09) the leaver's warning: 0 = not shown yet, 1 = shown (NULL: none)
     ("players", "stream_id", "TEXT"), ("players", "stream_key", "TEXT"), ("players", "yt_channel", "TEXT"), ("players", "yt_title", "TEXT"),
 )
 
@@ -904,6 +911,8 @@ class Ladder:
         gid = cur.lastrowid
         if state in ("ok", "left"):
             deltas, weights, why_side = self.rate(gid, a, b, winner, state)
+            if state == "left":
+                self.db.execute("UPDATE games SET told = 0 WHERE id = ?", (gid,))
         self.db.commit()
         out = {}
         for acc, opp in ((a, b), (b, a)):
@@ -946,6 +955,8 @@ class Ladder:
                 d, capped = max(0.0, cap - net), True
             elif d < 0 and -d > cap + net:
                 d, capped = -max(0.0, cap + net), True
+            if state == "left" and not s:               # (2026-12-09) the one who left: LEAVE_PENALTY at least
+                d = min(d, -LEAVE_PENALTY)
             deltas[x], weights[x] = d, w
             why[x] = (WHY_OPP_LEFT if s else WHY_YOU_LEFT) if state == "left" else WHY_PAIR_CAP if capped else WHY_REDUCED if pair_w < 1.0 \
                 else WHY_PLACEMENT_OPP if w < 1.0 else WHY_COUNTED
@@ -997,7 +1008,7 @@ class Ladder:
                 if acc is not None:
                     self.db.execute("UPDATE players SET rating = rating - ?, wins = MAX(0, wins - ?), losses = MAX(0, losses - ?) WHERE id = ?",
                                     (d or 0.0, int(won), int(not won), acc))
-        self.db.execute("UPDATE games SET state = 'void', why = 'taken back by the admin' WHERE id = ?", (gid,))
+        self.db.execute("UPDATE games SET state = 'void', why = 'taken back by the admin', told = NULL WHERE id = ?", (gid,))
         for acc in (row[1], row[2]):
             if acc is not None:
                 self.update_rank(bytes(acc))
@@ -1036,6 +1047,26 @@ class Ladder:
         cur = self.db.execute("INSERT INTO sets (season, p1, p2, opened) VALUES (?, ?, ?, ?)", (self.season(), p1, p2, self.now()))
         self.db.commit()
         return cur.lastrowid
+
+    # ---- (2026-12-09) the leaver's warning
+    def left_notices(self, acc):
+        """acc's games lost by leaving that his game has not shown yet: [{gid, at, kind (LEFT_KINDS, 0 other), delta, opp}]"""
+        rows = self.db.execute("SELECT id, at, why, p1, p2, d1, d2, winner FROM games WHERE state = 'left' AND told = 0 AND"
+                               " ((p1 = ? AND winner = 1) OR (p2 = ? AND winner = 0)) ORDER BY id", (acc, acc)).fetchall()
+        out = []
+        for gid, at, why, p1, p2, d1, d2, w in rows:
+            mine = w == 1                                # (p1 left: player 2 won)
+            opp = bytes(p2 if mine else p1) if (p2 if mine else p1) is not None else None
+            out.append({"gid": gid, "at": at, "kind": LEFT_KINDS.get(why, 0), "delta": (d1 if mine else d2) or 0.0,
+                        "opp": (self.player(opp) or ("",))[0] if opp else ""})
+        return out
+
+    def left_seen(self, acc, gid):
+        """acc's game showed the warning of game gid"""
+        n = self.db.execute("UPDATE games SET told = 1 WHERE id = ? AND told = 0 AND state = 'left' AND"
+                            " ((p1 = ? AND winner = 1) OR (p2 = ? AND winner = 0))", (gid, acc, acc)).rowcount
+        self.db.commit()
+        return n > 0
 
     def void_sets(self, pid, why="left"):
         n = self.db.execute("UPDATE sets SET state = 'void', closed = ? WHERE state = 'open' AND (p1 = ? OR p2 = ?)",

@@ -232,6 +232,10 @@ OPEN_ARENAS_SENT = 4                         # waiting arenas at the end of a PO
 ROOM_LEFT = 40                               # 1.8 (29..33: the tournaments and the relay): from nex_server.py on this host (127.0.0.1 only): a player left a Battle Arena
 SCORE = 28                                   # 1.8 (2026-11-07): the session's wins / losses of the two fighters of a rollback match
 SCORE_IDLE = 3600.0                          # a player's score starts again at 0-0 after an hour without a match
+# (2026-12-09) the leaver's warning (ladder.py LEAVE_PENALTY): LEFT_NOTICE lobby -> game: game id u32, kind u8 (ladder.py
+# LEFT_KINDS), rating change i16, when u32 (unix s), rating now u16, the opponent's name[32]; sent every LEFT_NOTICE_EVERY s
+# while not shown. LEFT_SEEN game -> lobby: cookie u64, game id u32 (shown: not sent again). An older game ignores it.
+LEFT_NOTICE, LEFT_SEEN, LEFT_NOTICE_EVERY = 49, 50, 5.0
 ROOM_SCORE = 43                              # (2026-11-22) a Battle Arena's table: every player of the room with its wins / losses there
 ROOM_SCORE_FOR = 1200.0                      # s: a player is of a room this long after its last search or group message there
 F_STOCKS_FALLS = 4                           # RESULT flag: stocks left = the rule's stocks less the falls (a newer game: its winner is right)
@@ -2083,6 +2087,10 @@ class Lobby(TourneyMixin):
                         self.send(out, x.at)
             if key and joined and key in self.rb_match and self.rb_match[key][1] == c.part and now - self.rb_match[key][2] < 900:
                 self.send(self.rb_match[key][0], c.at)      # 3.2: a game that joins a match's group late gets its MATCH at once (older fighters send it only at the start)
+        elif kind == LEFT_SEEN and len(p) >= 16 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
+            gid = struct.unpack_from(">I", p, 12)[0]
+            if self.ladder is not None and c.ladder_id is not None and self.ladder.left_seen(c.ladder_id, gid):
+                self.say("ranked: %s saw the warning of game %d (lost by leaving)" % (c.ladder_why or c.name, gid))
         elif kind == RESULT and len(p) >= RESULT_LEN and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             # (2026-11-03) ratings change only with a whole set of the ladder queue (or of a rated tournament: t_rate);
             # a casual rollback match (Smash, a Battle Arena) is never ranked. The ack ends the game's resending.
@@ -2737,6 +2745,16 @@ class Lobby(TourneyMixin):
         if self.ladder is not None:                  # (2026-12-01) games whose second report never came: left, or disputed
             for seed, out in self.ladder.sweep():
                 self.rate_told(seed, out)
+        if self.ladder is not None and now - getattr(self, "_left_notice_at", 0.0) >= LEFT_NOTICE_EVERY:
+            self._left_notice_at = now                   # (2026-12-09) the leavers' warnings, until their games show them
+            for c in list(self.by_at.values()):
+                if c.ladder_id is None:
+                    continue
+                for n in self.ladder.left_notices(c.ladder_id)[:1]:
+                    row = self.ladder.player(c.ladder_id)
+                    self.send(hdr(LEFT_NOTICE) + struct.pack(">IBhIH", n["gid"] & 0xFFFFFFFF, n["kind"], max(-32768, min(32767, int(round(n["delta"])))),
+                                                              int(n["at"]) & 0xFFFFFFFF, max(0, min(65535, int(round(row[1])))) if row else 0)
+                              + n["opp"].encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0"), c.at)
         for a in list(self.arenas.values()):
             if a.pair and not a.playing and now - a.at > ARENA_TURN_FOR:
                 # (a turn not started in time: whoever did not even search is away and leaves the arena; the other keeps its place)

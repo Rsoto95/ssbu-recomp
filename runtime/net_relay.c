@@ -1623,6 +1623,44 @@ static void ladder_ack(const uint8_t *p, int n) {       /* (client thread) a RES
     if (was != o) say("ladder: match %016llx: %s; set %d-%d", (unsigned long long)g64(p), out[o], p[19], p[20]);
     if (gm) say("ranked: match %016llx: rank %d -> %d, rating %+d, why %d", (unsigned long long)g64(p), rb, ra, d, why);
 }
+/* (2026-12-09) the leaver's warning (tools/net/ssbu_lobby.py LEFT_NOTICE / LEFT_SEEN):
+ *   49 LEFT_NOTICE lobby: game id u32, kind u8, rating change i16, when u32 (unix s), rating now u16, the opponent's name[32]
+ *   50 LEFT_SEEN   game:  cookie u64, game id u32 (the warning was shown: the lobby stops sending it)
+ * The lobby sends it every 5 s until LEFT_SEEN; the games already shown are kept here so a late copy is not shown again. */
+#define T_LEFT_NOTICE 49
+#define T_LEFT_SEEN 50
+static NetLeftNotice g_left;                            /* (g_ld_lock) gid 0: none waiting */
+static unsigned g_left_done[8];                         /* (g_ld_lock) the last ones shown */
+static void left_notice_rx(const uint8_t *p, int n) {   /* (client thread) a LEFT_NOTICE body */
+    if (n < 13 + 32) return;
+    unsigned gid = g32(p);
+    AcquireSRWLockExclusive(&g_ld_lock);
+    int done = !gid;
+    for (int i = 0; i < 8; i++) if (g_left_done[i] == gid) done = 1;
+    if (!done && g_left.gid != gid) {
+        memset(&g_left, 0, sizeof g_left);
+        g_left.gid = gid; g_left.kind = p[4]; g_left.delta = (int16_t)g16(p + 5); g_left.at = g32(p + 7); g_left.rating = g16(p + 11);
+        for (int i = 0; i < 32; i++) g_left.opp[i] = p[13 + i] && p[13 + i] < 0x20 ? '?' : (char)p[13 + i];
+        say("ranked: game %u lost by leaving (kind %d, rating %+d, against %s): the warning is shown", gid, g_left.kind, g_left.delta, g_left.opp);
+    }
+    ReleaseSRWLockExclusive(&g_ld_lock);
+}
+int net_left_notice_get(NetLeftNotice *o) {
+    AcquireSRWLockShared(&g_ld_lock); *o = g_left; ReleaseSRWLockShared(&g_ld_lock);
+    return o->gid != 0;
+}
+void net_left_notice_seen(unsigned gid) {               /* (any thread) */
+    static int k;
+    AcquireSRWLockExclusive(&g_ld_lock);
+    g_left_done[k++ & 7] = gid;
+    if (g_left.gid == gid) g_left.gid = 0;
+    ReleaseSRWLockExclusive(&g_ld_lock);
+    if (!g_joined) return;
+    uint8_t p[16];
+    hdr(p, T_LEFT_SEEN); s64(p + 4, g_cookie); s32(p + 12, gid);
+    for (int i = 0; i < 2; i++) tx_now(p, sizeof p, &g_lobby);      /* (tx_now: this is not the client thread) */
+    say("ranked: the warning of game %u was shown", gid);
+}
 /* (2026-11-07, lobby 1.8) the score over online fights: the lobby counts each player's wins and losses of the session (per
  * ladder id or name: the port and the lobby name of a match do not matter) and tells both fighters at the start of their
  * match and after each counted result.
@@ -3999,6 +4037,9 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_RESULT_ACK:
             if (g_joined) ladder_ack(buf + 4, n - 4);
+            break;
+        case T_LEFT_NOTICE:                              /* (2026-12-09) a game this player lost by leaving it */
+            if (g_joined) left_notice_rx(buf + 4, n - 4);
             break;
         case T_SCORE:                                    /* (lobby 1.8) the score of this match's two fighters */
             if (g_joined) score_rx(buf + 4, n - 4);
