@@ -955,7 +955,8 @@ class TourneyMixin:
     # ---- 2.7 (2026-12-05) watching a tournament set, the Ranked Room line's way (the spectators fed by the fighters through
     # the group RB_GROUP of the game's key). A watcher's game goes to the fight when the set's next game starts ("wt" go: both
     # players ready); the set's player 1 waits a few seconds for the watchers' HELLO ("sp": the key and how many watch), never
-    # longer (a tournament is not held for a spectator). A game already on is not joined (late watching desynced: off).
+    # longer (a tournament is not held for a spectator). (2026-12-09, runtime with late tournament watching) a game already
+    # on ("wt" on) is joined by the watcher's game at once: the fighters always feed the group, rb_match (3.2) keeps its MATCH.
     def t_watch_gid(self, t, sid):
         """the group key of set sid's current game (a new one for each game)"""
         game = (t.procs.get(str(sid)) or {}).get("game", 1)

@@ -286,7 +286,7 @@ static void tourney_screen_tick(uint64_t b, uint64_t down) {
     }
     if (g_t_open && (g_open || fight || g_hall_open)) tourney_screen_show(0, g_open ? "F1 opened" : fight ? "a fight began" : "the Ranked Room opened");
     if (t.w_tid && t.set < 0) net_tourney_watch_ready(!fight && !g_open && !g_hall_open && !rbn_hs_waiting() && !net_tourney_in_match() && !nnhid_pilot_on() && match_start_on_main_menu());   /* (lobby 2.9) */
-    if (t.w_tid && t.w_go && t.set < 0 && !fight && !g_open && !g_hall_open && !rbn_hs_waiting() && !net_tourney_in_match() && match_start_on_main_menu()) {      /* (lobby 2.7) the watched set's game starts: off to watch it */
+    if (t.w_tid && (t.w_go || t.w_on) && t.set < 0 && !fight && !g_open && !g_hall_open && !rbn_hs_waiting() && !net_tourney_in_match() && match_start_on_main_menu()) {      /* (lobby 2.7) the watched set's game starts: off to watch it */
         if (net_tourney_watch_start()) { if (g_t_open) tourney_screen_show(0, "the watched set's game starts: off to watch it"); return; }
     }
     if (!g_t_open) return;
@@ -956,7 +956,7 @@ static void draw_tourney_screen(void) {
             dl->AddText(f, H * 0.03f, ImVec2((W - hs_w(f, H * 0.03f, m)) * 0.5f, H * 0.5f), dim, m);
         } else tt_draw_bracket(dl, f, F, &t, W, H, v0, v1);
         if (t.w_tid && t.w_tid == t.focus) {             /* (lobby 2.7) the set this player watches */
-            snprintf(tx, sizeof tx, "WATCHING %s%s", t.w_names, t.w_on ? "  -  from their next game" : "  -  your game goes to their game by itself");
+            snprintf(tx, sizeof tx, "WATCHING %s%s", t.w_names, t.w_on ? "  -  their game is on: your game joins it (or their next one)" : "  -  your game goes to their game by itself");
             dl->AddText(f, H * 0.024f, ImVec2(v0.x, v1.y - H * 0.005f), green, tx);
         }
         if (t.nsets) { hs_button(dl, f, bs, &bx, by, "A", "Set details"); hs_button(dl, f, bs, &bx, by, "X", "Light a path"); hs_button(dl, f, bs, &bx, by, "ZL/ZR", "Zoom"); }
@@ -1038,7 +1038,7 @@ static void draw_tourney_screen(void) {
         if (!ng) dl->AddText(f, H * 0.024f, ImVec2(p0.x + W * 0.03f, y), dim, s->live ? "Game 1 is being played." : s->p[0] < 0 || s->p[1] < 0 ? "Waiting for its players (from earlier sets)." : "No game played yet.");
         if (s->live) { snprintf(tx, sizeof tx, "LIVE: game %d, %s%s%s", s->live_game, s->live_phase, s->live_stage[0] ? ", " : "", s->live_stage[0] ? net_tourney_stage_name(s->live_stage) : ""); dl->AddText(f, H * 0.024f, ImVec2(p0.x + W * 0.03f, p1.y - H * 0.09f), red, tx); }
         if (s->flag) dl->AddText(f, H * 0.024f, ImVec2(p0.x + W * 0.03f, p1.y - H * 0.06f), amber, "This set waits for the organizer.");
-        else if (tt_watching(&t, s)) dl->AddText(f, H * 0.024f, ImVec2(p0.x + W * 0.03f, p1.y - H * 0.06f), green, t.w_on ? "You are watching this set: from their next game." : "You are watching this set: your game goes to their next game by itself.");
+        else if (tt_watching(&t, s)) dl->AddText(f, H * 0.024f, ImVec2(p0.x + W * 0.03f, p1.y - H * 0.06f), green, t.w_on ? "You are watching this set: your game joins the game in progress (or their next one)." : "You are watching this set: your game goes to their next game by itself.");
         float bx2 = p0.x + W * 0.03f, by2 = p1.y - H * 0.04f; hs_button(dl, f, bs, &bx2, by2, "B", "Close");
         if ((s->live || tt_watching(&t, s)) && t.set < 0 && !tb_has(s, t.me)) hs_button(dl, f, bs, &bx2, by2, "Y", tt_watching(&t, s) ? "Stop watching" : "Spectate");      /* (lobby 2.7) */
     }

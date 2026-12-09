@@ -709,7 +709,7 @@ hs_loop:
                     printf("[rbnet] handshake %ld: hall: %d player(s) in this station's line watch the match (match id %08x)%s\n", (long)round, watch_nq, watch_gid, g_local == 0 ? ": player 1 waits for their HELLO while they are in the line" : ""); fflush(stdout);
                 } else if (g_hs_tq) {                    /* (2026-12-05, lobby 2.7) a tournament set: the players watching it from the bracket get the game too */
                     uint32_t tg = 0; int tn = 0;
-                    if (net_tourney_spec(&tg, &tn) && tg && tn > 0) {      /* (nobody watching: no group, no extra traffic) */
+                    if (net_tourney_spec(&tg, &tn) && tg) {      /* (2026-12-09, owner: "join a set's game already on, as in the ranked matches") the group even with nobody watching yet: a watcher who comes late gets the MATCH (the lobby's copy) and the pads from frame 1 (NACKs to the history) */
                         AcquireSRWLockExclusive(&g_rbs_lock);
                         g_rbs_gid = tg; g_rbs_sor[0] = 0; g_rbs_sor[1] = 1; g_rbs_seats = 0; g_rbs_bad = 0; g_rbs_bad_why[0] = 0;
                         memset(&g_rbs_expect, 0, sizeof g_rbs_expect); rbs_head(&g_rbs_expect, RBS_HELLO); g_rbs_expect.mask = 3;
@@ -1769,8 +1769,9 @@ static void rbs_native(const char *why, int spectator_seat) {
  * or the time limit, or Esc / B). MATCH: this game plays the agreed match as a local match fed by both fighters (1, *out =
  * the match, as a fighter's handshake gives it); otherwise nothing is changed and the game's own netcode shows the match (0). */
 static int rbs_spectate(long round, uint32_t gid, int players, int seat, const int sor[2], const RbhMatch *mine, RbhMatch *out) {
-    uint32_t net_hall_late_gid(void); int late = g_spec_hall && !g_spec_tq && gid && gid == net_hall_late_gid();      /* (2026-12-08) a match already on: its MATCH comes within ~1 s (the fighters, or the lobby's copy) */
-    double limit = getenv("SSBU_RB_NET_SPEC_WAIT") ? atof(getenv("SSBU_RB_NET_SPEC_WAIT")) * 1000.0 : (g_spec_tq ? 120000.0 : late ? 15000.0 : g_spec_hall ? 320000.0 : 20000.0);      /* (lobby 2.7, a tournament set's watcher: 2 min, the fighters' own start included) */      /* (2026-12-04, a hall: the fighters wait for everyone in the line, slow PCs too: so does this one) */
+    uint32_t net_hall_late_gid(void), net_tourney_late_gid(void);
+    int late = g_spec_hall && gid && gid == (g_spec_tq ? net_tourney_late_gid() : net_hall_late_gid());      /* (2026-12-08) a match already on: its MATCH comes within ~1 s (the fighters, or the lobby's copy); (2026-12-09) a tournament set's game too */
+    double limit = getenv("SSBU_RB_NET_SPEC_WAIT") ? atof(getenv("SSBU_RB_NET_SPEC_WAIT")) * 1000.0 : (late ? 15000.0 : g_spec_tq ? 120000.0 : g_spec_hall ? 320000.0 : 20000.0);      /* (lobby 2.7, a tournament set's watcher: 2 min, the fighters' own start included) */      /* (2026-12-04, a hall: the fighters wait for everyone in the line, slow PCs too: so does this one) */
     RbsHello h; memset(&h, 0, sizeof h);
     AcquireSRWLockExclusive(&g_rbs_lock);
     g_rbs_gid = gid; g_rbs_sor[0] = sor[0]; g_rbs_sor[1] = sor[1]; g_rbs_native_why[0] = 0;
@@ -1789,7 +1790,8 @@ static int rbs_spectate(long round, uint32_t gid, int players, int seat, const i
             if (hs_stop_pressed((double)(now - t0))) { stopped = 1; left_room = lv; break; } }
         if (now - last_tx >= 100) { last_tx = now; rbs_send(&h, sizeof h); hellos++; }
         if (now - last_note >= 250) { last_note = now; char t[400];
-            if (g_spec_tq) snprintf(t, sizeof t, "Tournament: you are watching this set.\nWaiting for its players to start their game (%.0f s).\nHold B to stop watching.", (now - t0) / 1000.0);
+            if (g_spec_tq && late) snprintf(t, sizeof t, "Tournament: joining this set's game in progress (%.0f s)...\nIt plays fast until it reaches the players.\nHold B to stop watching.", (now - t0) / 1000.0);
+            else if (g_spec_tq) snprintf(t, sizeof t, "Tournament: you are watching this set.\nWaiting for its players to start their game (%.0f s).\nHold B to stop watching.", (now - t0) / 1000.0);
             else if (late) snprintf(t, sizeof t, "Joining the match in progress (%.0f s)...\nIt plays fast until it reaches the fighters.\nPress Esc or hold B to stop.", (now - t0) / 1000.0);
             else if (g_spec_hall) snprintf(t, sizeof t, "You are in line: you watch this match.\nWaiting for the fighters to start it (%.0f s).\nPress Esc or hold B to stop waiting.", (now - t0) / 1000.0);
             else snprintf(t, sizeof t, "Battle Arena: you are watching this match.\nWaiting for the fighters to start it (%.0f s; after %.0f s the game shows it its own way).\nPress Esc or hold B to stop waiting.", (now - t0) / 1000.0, limit / 1000.0);
@@ -1815,6 +1817,7 @@ static int rbs_spectate(long round, uint32_t gid, int players, int seat, const i
         AcquireSRWLockExclusive(&g_hs_lock); snprintf(g_hs_why, sizeof g_hs_why, "%s", why); g_hs_cancelled = 1; g_hs_waiting = 0; ReleaseSRWLockExclusive(&g_hs_lock);
         {   char t[400];
             if (stopped) snprintf(t, sizeof t, "You stopped watching.\nBack to the main menu.");
+            else if (late) snprintf(t, sizeof t, "This set's game in progress could not be joined (%s;\none of its players may have an older version of the game).\nBack to the main menu: you still watch the set, from its next game.", why);
             else snprintf(t, sizeof t, "This game of the set could not be shown (%s).\nBack to the main menu: you still watch the set (its next game).", why);
             menu_notice(t); }
         printf("[rbnet] spectator: handshake %ld: tournament: %s after %.1f s: this fight is left at once, back to the main menu%s\n", round, why, (GetTickCount64() - t0) / 1000.0, stopped ? " (no more watching)" : ""); fflush(stdout);

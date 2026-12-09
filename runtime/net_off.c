@@ -76,6 +76,7 @@ void net_tourney_watch(int tid, int set) { (void)tid; (void)set; }
 void net_tourney_watch_ready(int ready) { (void)ready; }
 void net_tourney_cut(int tid, int choice) { (void)tid; (void)choice; }
 int net_tourney_watch_start(void) { return 0; }
+uint32_t net_tourney_late_gid(void) { return 0; }
 int net_tourney_watch_pending(uint32_t *gid, int *seat) { (void)gid; (void)seat; return 0; }
 int net_tourney_spec(uint32_t *gid, int *n) { (void)gid; (void)n; return 0; }
 void net_hall_op(int op, uint32_t arg, const char *code) { (void)op; (void)arg; (void)code; }
