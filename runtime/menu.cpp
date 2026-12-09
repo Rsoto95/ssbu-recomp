@@ -2540,7 +2540,9 @@ static void hall_leave_all(const char *code) {          /* (2026-12-05, owner: "
 }                             /* (2026-12-05, owner) "are you sure you want to leave the Custom Room?" shown */
 /* the fighters one can choose in the hall's screen: internal name (ui_chara_<name>), shown name. Not here: the Mii
  * fighters and Random (how the match's set-up takes them is not known) and the Pokemon Trainer's three alone. The last
- * ones are add-on fighters: only with that content installed. (2026-12-05) Pyra and Mythra are two entries, ui_chara_eflame_first
+ * ones are add-on fighters: only with that content installed. (2026-12-05) Pyra and Mythra are two entries; (2026-12-09) ui_chara_flame_first
+ * and ui_chara_light_first, read off the records of the game's own select screen (fighter kinds 90 / 91). The eflame_first /
+ * elight_first of 12-05 are no ui_chara_db entry: the record got fighter kind 0, Mario (Porky's Mythra, 2026-12-09). Before that:
  * and ui_chara_elight_first: "element" is only the select screen's panel, no fighter of ui_chara_db (the match got Mario). */
 static const struct { const char *id, *name; } k_hall_fighters[] = {
     {"mario", "Mario"}, {"donkey", "Donkey Kong"}, {"link", "Link"}, {"samus", "Samus"}, {"samusd", "Dark Samus"}, {"yoshi", "Yoshi"}, {"kirby", "Kirby"}, {"fox", "Fox"},
@@ -2553,7 +2555,7 @@ static const struct { const char *id, *name; } k_hall_fighters[] = {
     {"shulk", "Shulk"}, {"koopajr", "Bowser Jr."}, {"duckhunt", "Duck Hunt"}, {"ryu", "Ryu"}, {"ken", "Ken"}, {"cloud", "Cloud"}, {"kamui", "Corrin"}, {"bayonetta", "Bayonetta"},
     {"inkling", "Inkling"}, {"ridley", "Ridley"}, {"simon", "Simon"}, {"richter", "Richter"}, {"krool", "King K. Rool"}, {"shizue", "Isabelle"}, {"gaogaen", "Incineroar"},
     {"packun", "Piranha Plant *"}, {"jack", "Joker *"}, {"brave", "Hero *"}, {"buddy", "Banjo & Kazooie *"}, {"dolly", "Terry *"}, {"master", "Byleth *"}, {"tantan", "Min Min *"},
-    {"pickel", "Steve *"}, {"edge", "Sephiroth *"}, {"eflame_first", "Pyra *"}, {"elight_first", "Mythra *"}, {"demon", "Kazuya *"}, {"trail", "Sora *"}};
+    {"pickel", "Steve *"}, {"edge", "Sephiroth *"}, {"flame_first", "Pyra *"}, {"light_first", "Mythra *"}, {"demon", "Kazuya *"}, {"trail", "Sora *"}};
 enum { HALL_FIGHTERS = (int)(sizeof k_hall_fighters / sizeof k_hall_fighters[0]), HALL_PICK_COLS = 12 };
 static const char *hs_fighter_of_crc(uint32_t crc) {   /* (lobby 2.8) a station player's fighter (CRC-32 of "ui_chara_<id>") -> its id, "" unknown */
     static uint32_t crcs[HALL_FIGHTERS]; static int done;
@@ -2567,7 +2569,8 @@ static const char *hs_fighter_of_crc(uint32_t crc) {   /* (lobby 2.8) a station 
         done = 1;
     }
     for (int i = 0; i < HALL_FIGHTERS; i++) if (crcs[i] == crc) return k_hall_fighters[i].id;
-    if (crc == 0xe9e44d4cu) return "eflame_first";      /* ("element": an older game's Pyra / Mythra) */
+    if (crc == 0xe9e44d4cu || crc == 0x035cd1c6u) return "flame_first";      /* ("element", "eflame_first": an older game's Pyra / Mythra) */
+    if (crc == 0xfd89a292u) return "light_first";       /* ("elight_first") */
     {   static uint32_t pz; if (!pz) { const char *q = "ui_chara_pzenigame"; uint32_t c = 0xffffffffu; for (; *q; q++) { c ^= (uint8_t)*q; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1))); } pz = ~c; }
         if (crc == pz) return "ptrainer"; }              /* (2026-12-06) Pokemon Trainer is sent as the trainer who starts with Squirtle (net_hall_pick_set) */
     return "";

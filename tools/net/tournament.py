@@ -51,7 +51,7 @@ FIGHTERS = {
     "ridley": "Ridley", "simon": "Simon", "richter": "Richter", "krool": "King K. Rool", "shizue": "Isabelle",
     "gaogaen": "Incineroar", "miifighter": "Mii Brawler", "miiswordsman": "Mii Swordfighter", "miigunner": "Mii Gunner",
     "packun": "Piranha Plant", "jack": "Joker", "brave": "Hero", "buddy": "Banjo & Kazooie", "dolly": "Terry",
-    "master": "Byleth", "tantan": "Min Min", "pickel": "Steve", "edge": "Sephiroth", "element": "Pyra / Mythra", "eflame_first": "Pyra", "elight_first": "Mythra",
+    "master": "Byleth", "tantan": "Min Min", "pickel": "Steve", "edge": "Sephiroth", "element": "Pyra / Mythra", "eflame_first": "Pyra", "elight_first": "Mythra", "flame_first": "Pyra", "light_first": "Mythra",
     "demon": "Kazuya", "trail": "Sora", "random": "Random"}
 
 

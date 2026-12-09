@@ -2314,7 +2314,8 @@ static volatile LONG64 g_hall_pick_chara;
 void net_hall_pick_set(const char *internal) {
     uint64_t v = 0;
     char nm[48];
-    if (internal && !strcmp(internal, "element")) internal = "eflame_first";      /* (2026-12-05) the panel is no fighter: Pyra (the match got Mario) */
+    if (internal && (!strcmp(internal, "element") || !strcmp(internal, "eflame_first"))) internal = "flame_first";      /* (2026-12-05) the panel is no fighter: Pyra (the match got Mario); (2026-12-09) the game's names are flame_first / light_first (eflame_first got Mario too) */
+    if (internal && !strcmp(internal, "elight_first")) internal = "light_first";
     if (internal && !strcmp(internal, "ptrainer")) internal = "pzenigame";        /* (2026-12-06, Laslow) the same with Pokemon Trainer: the trainer who starts with Squirtle (the game's own order) */
     AcquireSRWLockExclusive(&g_hall_lock);
     snprintf(g_hall_pick, sizeof g_hall_pick, "%s", internal ? internal : "");

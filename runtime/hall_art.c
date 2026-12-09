@@ -24,7 +24,7 @@ static volatile LONG g_init, g_init_first, g_loaded, g_missing;
 static ULONGLONG g_t0;
 
 static const char *fighter_file(const char *id) {      /* the hall's id -> the name of its pictures */
-    if (!strcmp(id, "element")) return "eflame_first";  /* Pyra / Mythra: Pyra's pictures */
+    if (!strcmp(id, "element")) return "flame_first";   /* Pyra / Mythra: Pyra's pictures */
     return id;
 }
 static const char *stage_file(const char *id) {
@@ -53,9 +53,13 @@ static int art_load(Art *a) {
     }
     static const char *const dirs[2] = {"replace", "replace_patch"};
     uint8_t *d = NULL; size_t n = 0;
-    for (int k = 0; k < 2 && !d; k++) {
-        if (a->kind == ART_STAGE) snprintf(p, sizeof p, "ui/%s/stage/stage_2/stage_2_%s.bntx", dirs[k], stage_file(a->id));
-        else { int c = a->kind == ART_WIDE ? 6 : 4; snprintf(p, sizeof p, "ui/%s/chara/chara_%d/chara_%d_%s_00.bntx", dirs[k], c, c, fighter_file(a->id)); }
+    char alt[32] = "";                                  /* (2026-12-09) Pyra / Mythra: the pictures may carry the "e" the ui_chara names do not */
+    if (a->kind != ART_STAGE && (!strcmp(fighter_file(a->id), "flame_first") || !strcmp(fighter_file(a->id), "light_first"))) snprintf(alt, sizeof alt, "e%s", fighter_file(a->id));
+    for (int k = 0; k < 4 && !d; k++) {
+        const char *fid = k < 2 ? fighter_file(a->id) : alt;
+        if (k >= 2 && !alt[0]) break;
+        if (a->kind == ART_STAGE) snprintf(p, sizeof p, "ui/%s/stage/stage_2/stage_2_%s.bntx", dirs[k & 1], stage_file(a->id));
+        else { int c = a->kind == ART_WIDE ? 6 : 4; snprintf(p, sizeof p, "ui/%s/chara/chara_%d/chara_%d_%s_00.bntx", dirs[k & 1], c, c, fid); }
         if (!arc_read(p, &d, &n)) d = NULL;
     }
     if (!d) return 0;
