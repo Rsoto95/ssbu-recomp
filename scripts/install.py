@@ -106,7 +106,7 @@ TOOLS = {   # checked 2026-10-19: SDL3 and glslang equal GitHub's own asset dige
 # The prebuilt runtime package of the GitHub Release of this version (scripts/make_release.py): (URL, SHA-256 of the zip).
 # (None, None) until the maintainer has uploaded the package made from this commit and written its hash here; the
 # download is refused when the hash does not match, and setup.py uses the package only with the tree it was built from.
-RUNTIME_RELEASE = ('https://github.com/Rsoto95/latam-smash-club/releases/download/runtime-c819ea9/ssbu-runtime-c819ea9120.zip', 'd6d6d6dfd26f1e3cad21365964d1f4d6581892b3d88b4ebf056f53355f3c768b')
+RUNTIME_RELEASE = ('https://github.com/Rsoto95/latam-smash-club/releases/download/runtime-8b09376/ssbu-runtime-8b09376575.zip', '89a8c1c83d8f2b2e80a715e68fb47f5e83c5f61969ce80c836146163750be596')
 
 SETUP_STEPS = ['deps', 'stage', 'convert', 'modules', 'tables', 'lift', 'sdk', 'compile', 'nro', 'link', 'check']
 # expected seconds, measured 2026-10-19 on a PC with 12 jobs and 32 threads (compile and nro scale with 12 / jobs)
