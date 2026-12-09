@@ -3331,9 +3331,27 @@ def online_json(lobby, now):
         fighting = c.rb_to and now - c.rb_at <= FIGHT_SEEN
         opp = lobby.by_ip.get(c.rb_to) if fighting else None
         in_arena = c.room_gid and now - c.room_seen <= ROOM_SCORE_FOR
-        who.append({"name": shown_name(c), "rank": lobby.rank_of(c), "state": "fight" if fighting else "arena" if in_arena else "online",
+        state, stn = "fight" if fighting else "arena" if in_arena else "online", 0
+        h = c.hall
+        if not fighting and h is not None:          # (2026-12-08, owner: "there are no arenas now, they are stations") the Ranked Room
+            st, ln = h.station_of(c), h.line_of(c)
+            if st is not None:
+                state, stn = "station", st.n
+            elif ln is not None:
+                state, stn = ("watch" if c in ln.watchers else "line"), ln.n
+            else:
+                state = "room"
+        who.append({"name": shown_name(c), "rank": lobby.rank_of(c), "state": state, "station": stn,
                     "vs": shown_name(opp) if opp is not None else ""})
-    who.sort(key=lambda w: ({"fight": 0, "arena": 1}.get(w["state"], 2), -w["rank"], w["name"].lower()))
+    who.sort(key=lambda w: ({"fight": 0, "station": 1, "line": 2, "watch": 3, "room": 4, "arena": 5}.get(w["state"], 6), -w["rank"], w["name"].lower()))
+    stations = []                                   # (2026-12-08) every Ranked Room station with someone at it
+    for h in list(lobby.halls.values()):
+        for st in sorted(h.stations.values(), key=lambda x: x.n):
+            if not st.players:
+                continue
+            stations.append({"n": st.n, "playing": bool(st.playing and st.full()),
+                             "players": [{"name": shown_name(x), "rank": lobby.rank_of(x), "wins": st.wins.get(x, 0)} for x in st.players],
+                             "line": [shown_name(x) for x in st.line()], "watchers": len(st.watchers)})
     arenas = []
     for r in rows:
         names = [shown_name(x) for x in clients if x.room_gid == r["gid"] and now - x.room_seen <= ROOM_SCORE_FOR and x.at[0] != r["ip"]]
@@ -3344,7 +3362,7 @@ def online_json(lobby, now):
                                    for r in rows if r["members"] == 1],
                        "playing": sum(1 for r in rows if r["members"] >= 2),
                        "fighting": sum(1 for w in who if w["state"] == "fight"),
-                       "arenas": arenas, "who": who})
+                       "arenas": arenas, "who": who, "stations": stations})
 
 
 def live_json(lobby, now):
@@ -3513,6 +3531,7 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .how { margin-top: 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: color-mix(in srgb, var(--accent2) 14%, var(--card));
        border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--line)); border-radius: 12px; padding: 10px 14px; font-size: 14px; }
 .how .rival { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 800; letter-spacing: 3px; color: var(--accent); }
+.wait .stp b { display: inline; } .wait .stp small { color: var(--muted); } .wait .stp span { color: var(--muted); font-size: 12.5px; margin: 0 4px; }
 .wait.full { opacity: .92; } .wait .ppl { display: block; color: var(--fg); font-size: 13px; margin-top: 2px; }
 .who { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .who .p { display: flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px 3px 4px; font-size: 13.5px; }
@@ -3534,7 +3553,7 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 <p class="rd" id="livec"></p>
 <div class="live" id="live"></div>
 <div class="who" id="who"></div>
-<div class="how"><span data-i="rivalHow"></span><span class="rival">RIVAL</span></div>
+<div class="how"><span data-i="rivalHow"></span></div>
 <div class="podium" id="podium"></div>
 <h2 data-i="table"></h2>
 <div class="list" id="t"></div>
@@ -3555,7 +3574,10 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp
 // ---- (2026-12-01) the page's language: Spanish or English (the ES | EN switch; kept in the browser; else the browser's own)
 const TX = {
   es: {
-    navLadder: "Ranking", navLive: "&#128308; En vivo", live: "Ahora en línea", rivalHow: "Para jugar con quien espera: en el juego <b>Online &gt; Battle Arenas &gt; buscar por Arena ID</b> y escribe",
+    navLadder: "Ranking", navLive: "&#128308; En vivo", live: "Ahora en línea", rivalHow: "Para jugar: en el juego abre la <b>Ranked Room</b> (el botón verde de abajo a la izquierda) y siéntate en una estación o en la de quien espera.",
+    noStation: "Nadie está en una estación ahora. Abre la Ranked Room en el juego y siéntate en una: a todos los que están en línea les sale tu nombre y tu rango.", stName: "Estación", stWaitR: "esperando rival", stPlay: "peleando", stReady: "entre peleas", stLineW: "en fila", stWatchW: "mirando",
+    stStation: "en la estación", stLine: "en fila en la estación", stWatch: "mirando la estación", stRoom: "en la Ranked Room",
+    liveCount3: (p, a, f) => "<span class=dot></span>" + p + " en línea · " + a + " estaci" + (a === 1 ? "ón" : "ones") + " · " + f + " pelea" + (f === 1 ? "" : "s") + " ahora",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " en línea · " + w + " esperando rival · " + g + " arena" + (g === 1 ? "" : "s") + " jugando",
     waiting: "esperando", noWait: "Nadie espera ahora. Crea una arena en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
     noArena: "No hay arenas abiertas ahora. Crea una en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
@@ -3563,7 +3585,7 @@ const TX = {
     liveCount2: (p, a, f) => "<span class=dot></span>" + p + " en línea · " + a + " arena" + (a === 1 ? "" : "s") + " abierta" + (a === 1 ? "" : "s") + " · " + f + " peleando ahora",
     title: "Ranking SSBU", table: "Tabla", latest: "Últimos games", ranks: "Rangos", rules: "Reglas", sets: "Últimos sets de la cola",
     how: "&#128214; Cómo funciona", fair: "&#129309; Juego limpio",
-    howList: "<li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>" +
+    howList: "<li><b>Cuenta cada game 1 contra 1 online</b>: la Ranked Room y los torneos. Nada que hacer: juega normal.</li>" +
       "<li>Tu rango es <b>tu PC</b>. Si reinstalas el juego o cambias de nombre, conservas tu rango.</li>" +
       "<li>Primero juegas <b>10 games de clasificación</b> (\\"Sin rango 4/10\\"); después aparece tu rango.</li>" +
       "<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>" +
@@ -3591,7 +3613,10 @@ const TX = {
     voidT: "Anular un game ya contado", gameNo: "# del game", voidB: "Anular", account: "Cuenta", ban: "Banear", unban: "Quitar ban", logout: "salir"
   },
   en: {
-    navLadder: "Ranking", navLive: "&#128308; Live", live: "Online now", rivalHow: "To play whoever is waiting: in the game <b>Online &gt; Battle Arenas &gt; search by Arena ID</b> and type",
+    navLadder: "Ranking", navLive: "&#128308; Live", live: "Online now", rivalHow: "To play: in the game open the <b>Ranked Room</b> (the green button at the bottom left) and sit at a station, or at the one where someone waits.",
+    noStation: "Nobody is at a station now. Open the Ranked Room in the game and sit at one: everyone online sees your name and rank.", stName: "Station", stWaitR: "waiting for a rival", stPlay: "fighting", stReady: "between games", stLineW: "in line", stWatchW: "watching",
+    stStation: "at station", stLine: "in line at station", stWatch: "watching station", stRoom: "in the Ranked Room",
+    liveCount3: (p, a, f) => "<span class=dot></span>" + p + " online · " + a + " station" + (a === 1 ? "" : "s") + " · " + f + " fight" + (f === 1 ? "" : "s") + " now",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " online · " + w + " waiting for a rival · " + g + " arena" + (g === 1 ? "" : "s") + " being played",
     waiting: "waiting", noWait: "Nobody is waiting now. Create an arena in the game: everyone online sees your name and rank.",
     noArena: "No arenas open now. Create one in the game: everyone online sees your name and rank.",
@@ -3599,7 +3624,7 @@ const TX = {
     liveCount2: (p, a, f) => "<span class=dot></span>" + p + " online · " + a + " open arena" + (a === 1 ? "" : "s") + " · " + f + " fighting now",
     title: "SSBU Ranking", table: "Table", latest: "Latest games", ranks: "Ranks", rules: "Rules", sets: "Latest queue sets",
     how: "&#128214; How it works", fair: "&#129309; Fair play",
-    howList: "<li><b>Every online 1-on-1 game counts</b>: Battle Arenas, Smash online, the ladder queue and tournaments. Nothing to turn on: just play.</li>" +
+    howList: "<li><b>Every online 1-on-1 game counts</b>: the Ranked Room and tournaments. Nothing to turn on: just play.</li>" +
       "<li>Your rank belongs to <b>your PC</b>. A reinstalled game or a new name keeps it.</li>" +
       "<li>You first play <b>10 placement games</b> (\\"Unranked 4/10\\"); then your rank shows.</li>" +
       "<li>Winning raises your rating and losing lowers it. Beating a stronger player gives more points.</li>" +
@@ -3754,6 +3779,34 @@ async function live() {
     // (a lobby before "arenas": the waiting ones only)
     const all = o.arenas || (o.waiting || []).map(a => Object.assign({members: 1, players: [a.host]}, a));
     const who = o.who || [];
+    if (o.stations) {                    // (2026-12-08) the Ranked Room's stations (a lobby before them: the arenas below)
+      const sts = o.stations;
+      const nf = new Set(who.filter(p => p.state === "fight").map(p => [p.name, p.vs].sort().join("|"))).size;
+      document.getElementById("livec").innerHTML = T.liveCount3(o.players, sts.length, nf);
+      document.getElementById("live").innerHTML = sts.map(st => {
+        const ps = st.players, two = ps.length > 1, top = ps.reduce((m, p) => Math.max(m, p.rank || 0), 0);
+        const who2 = ps.map(p => "<b>" + esc(p.name) + "</b>" + (two ? " <small>(" + p.wins + ")</small>" : "")).join(" <span>" + T.vs + "</span> ");
+        const st2 = !two ? T.stWaitR : st.playing ? T.stPlay : T.stReady;
+        const extra = (st.line.length ? " · " + T.stLineW + ": " + st.line.map(esc).join(", ") : "") + (st.watchers ? " · " + st.watchers + " " + T.stWatchW : "");
+        return "<div class='wait" + (two ? " full" : "") + "' style='--rc:" + (rankColor(top) || "var(--line)") + "'>" + emblem(top >= 2 ? top : 1, 40) +
+          "<div><div class=stp>" + who2 + "</div><span>" + T.stName + " " + st.n + " · " + st2 + extra + "</span></div></div>";
+      }).join("") || "<div class=empty>" + T.noStation + "</div>";
+      const shown = new Set();
+      document.getElementById("who").innerHTML = who.filter(p => {
+        if (p.state !== "fight" || !p.vs) return true;
+        const k = [p.name, p.vs].sort().join("|");
+        if (shown.has(k)) return false;
+        shown.add(k); return true;
+      }).map(p => {
+        const o2 = p.state === "fight" && p.vs ? who.find(q => q.name === p.vs) : null;
+        const lab = p.state === "fight" ? (p.vs ? "" : T.fight) : p.state === "station" ? T.stStation + " " + p.station : p.state === "line" ? T.stLine + " " + p.station :
+          p.state === "watch" ? T.stWatch + " " + p.station : p.state === "room" ? T.stRoom : p.state === "arena" ? T.stArena : T.stOnline;
+        return "<span class='p " + p.state + "'>" + emblem(p.rank >= 2 ? p.rank : 1, 24) + "<b>" + esc(p.name) + "</b>" +
+          (o2 || (p.state === "fight" && p.vs) ? "<small>" + T.vs + "</small>" + (o2 ? emblem(o2.rank >= 2 ? o2.rank : 1, 24) : "") + "<b>" + esc(p.vs) + "</b>" : "") +
+          (lab ? "<small>" + lab + "</small>" : "") + "</span>";
+      }).join("");
+      return;
+    }
     document.getElementById("livec").innerHTML = T.liveCount2(o.players, all.length, o.fighting != null ? o.fighting : 2 * (o.playing || 0));
     document.getElementById("live").innerHTML = all.map(a => {
       const m = Math.floor(a.waited / 60), sec = String(a.waited % 60).padStart(2, "0");
