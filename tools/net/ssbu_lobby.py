@@ -1434,11 +1434,27 @@ class TourneyMixin:
             raise tournament_mod.Error("no account named %r on this lobby" % name)
         return bytes(row[0]).hex(), row[1]
 
+    def t_rating_of(self, pid):
+        """an entrant's ladder rating now (None: unrated, as at sign-up: no game counted yet)"""
+        try:
+            row = self.ladder.player(bytes.fromhex(pid))
+        except ValueError:
+            return None
+        return row[1] if row is not None and row[4] + row[5] > 0 else None
+
     def t_sweep(self, now):
         """the tournaments' clocks (stage steps, no-shows: tournament.py sweep); a game with one report only after
         T_REPORT_WAIT s: it counts when the other player's game is gone (it closed), else the game is played again"""
         if self.tourneys is None:
             return
+        refresh = now - getattr(self, "_t_rating_at", 0) >= 30.0      # (2026-12-09) the seeds follow the ratings of now (every 30 s)
+        if refresh:
+            self._t_rating_at = now
+        for t in list(self.tourneys.all.values()):
+            if self.ladder is not None and not t.is_ladder() and t.state in ("signup", "checkin"):
+                t.rating_of = self.t_rating_of
+                if refresh:
+                    t.refresh_ratings(self.t_rating_of)
         for t in list(self.tourneys.all.values()):      # (2026-12-05) a tournament with a start time: it starts by itself then
             at = t.rules.get("start_at") or 0
             if at and t.state in ("signup", "checkin") and not t.is_ladder() and time.time() >= at:

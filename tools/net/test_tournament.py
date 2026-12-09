@@ -73,6 +73,22 @@ class OwnerRulesTest(unittest.TestCase):
         self.assertEqual(t.best_of([s for s in t.sets if s["br"] == "W" and s["round"] == 1][0]), 3)
 
 
+class SeedRatingNowTest(unittest.TestCase):
+    def test_seeds_follow_the_ratings_of_now(self):
+        # (2026-12-09, owner) the seeds are the ratings of now, not of the sign-up
+        t = make(3, ratings=True)
+        self.assertEqual([e["pid"] for e in t.entrants], ["p00", "p01", "p02"])
+        now = {"p00": 1500.0, "p01": 1900.0, "p02": None}
+        self.assertTrue(t.refresh_ratings(now.get))
+        self.assertEqual([e["pid"] for e in t.entrants], ["p01", "p00", "p02"])
+        self.assertFalse(t.refresh_ratings(now.get))
+        now["p00"] = 2500.0
+        t.rating_of = now.get
+        t.start()                                       # (start reads them once more)
+        self.assertEqual(t.entrants[0]["pid"], "p00")
+        self.assertFalse(t.refresh_ratings(now.get))    # (the bracket is made: no more)
+
+
 class BracketTest(unittest.TestCase):
     def test_every_size_to_the_end(self):
         for n in range(2, 65):
