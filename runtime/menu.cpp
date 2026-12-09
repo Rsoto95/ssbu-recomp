@@ -161,11 +161,17 @@ static void popup_for(const char *title, const char *text, int ms) {
 extern "C" int match_start_on_main_menu(void);           /* match_start.c */
 static int online_mode_open(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_ONLINE_MODE_OPEN"); v = e && e[0] == '1'; } return v; }
 extern "C" int menu_online_mode_closed(void) { return !online_mode_open(); }
+extern "C" unsigned long long nnhid_idle_ms(void);     /* nnhid.c: since the last button or stick touch */
+extern "C" int menu_custom_room_open(void);
+static int rr_env_off(const char *name);
 static int online_mode_closed_tell(void) {      /* 1 = closed (the message on the main menu, at most every 15 s) */
     if (!online_mode_open()) {
         static ULONGLONG told; static int n;
         ULONGLONG t = GetTickCount64();
-        if (match_start_on_main_menu() && t - told > 15000) {
+        if (match_start_on_main_menu() && t - told > 15000 && nnhid_idle_ms() < 3000 && !rr_env_off("SSBU_RR_ONLINE_BUTTON") && menu_custom_room_open()) {
+            told = t;      /* (2026-12-09, owner: the Ranked Room easier to find) the Online button just pressed: the Ranked Room itself */
+            printf("menu: the game's Online button: the Ranked Room instead%c", 10); fflush(stdout);
+        } else if (match_start_on_main_menu() && t - told > 15000) {
             told = t;
             popup_for("ONLINE IS CLOSED: PLAY IN THE RANKED ROOM",
                 "The game's Online mode is not used any more: everybody plays in the Ranked Room.\n"
@@ -2786,6 +2792,32 @@ static int g_room_row, g_room_list, g_room_list_row;    /* the choice; (2026-12-
 static ULONGLONG g_room_look_t;                         /* when the list was last asked for */
 static char g_room_code[8];
 static ULONGLONG g_room_asked_t;                        /* when Create / Join was sent (the lobby's answer is waited for) */
+/* (2026-12-09, owner: "haz mas intuitivo para los jugadores llegar a la ranked room porque esta como escondido ... alguien
+ * nuevo puede que no la encuentre") three ways in besides the main menu's "Ranked Room" button:
+ *   - a WELCOME page (this page, before joining) the first time the main menu shows in a session, until this PC has been
+ *     in the Ranked Room once (config\ranked_room_joined.txt is written then): A enters, B "not now" (till the next start);
+ *   - a card at the top left of the main menu (draw_rr_hint) while not in the Ranked Room: Y held for 1 s enters;
+ *   - the game's Online button (its Online mode is closed) opens this page instead of only a message.
+ * SSBU_RR_WELCOME=0: no welcome page; SSBU_RR_HINT=0: no card and no Y shortcut. */
+static int g_room_welcome;                              /* the page shows the welcome (nothing asked from the lobby yet) */
+static int rr_env_off(const char *name) { const char *e = getenv(name); return e && e[0] == '0'; }
+static const char *rr_flag_path(void) {
+    static char path[MAX_PATH + 64];
+    if (!path[0]) { char exe[MAX_PATH], tmp[MAX_PATH + 48]; GetModuleFileNameA(NULL, exe, MAX_PATH); char *sl = strrchr(exe, '\\'); if (sl) *sl = 0; snprintf(tmp, sizeof tmp, "%s\\..\\config\\ranked_room_joined.txt", exe); if (!_fullpath(path, tmp, MAX_PATH)) snprintf(path, sizeof path, "%s", tmp); }
+    return path;
+}
+static int g_rr_joined = -1;                            /* this PC has been in the Ranked Room (-1: not read yet) */
+static int rr_joined_before(void) {
+    if (g_rr_joined < 0) { FILE *f = fopen(rr_flag_path(), "r"); g_rr_joined = f != NULL; if (f) fclose(f); }
+    return g_rr_joined;
+}
+static void rr_mark_joined(void) {
+    if (rr_joined_before()) return;
+    g_rr_joined = 1;
+    FILE *f = fopen(rr_flag_path(), "w");
+    if (f) { fputs("This PC has been in the Ranked Room: the welcome page is not shown any more.\n", f); fclose(f); }
+    printf("menu: first time in the Ranked Room on this PC: the welcome page is done (%s%s)\n", rr_flag_path(), f ? "" : ": NOT written"); fflush(stdout);
+}
 extern "C" int menu_custom_room_open(void) {            /* any thread: 1 = the page (or the hall's screen) opens; 0 = no menu */
     if (g_enabled <= 0) return 0;
     InterlockedIncrement(&g_room_req);
@@ -2811,7 +2843,14 @@ static volatile LONG g_hall_open_ask;                   /* (2026-12-04) the hall
 static volatile LONG g_t_open_ask;                      /* (2026-12-05) the Tournament screen asked open by another thread */
 extern "C" void menu_tourney_open_now(void) { InterlockedExchange(&g_t_open_ask, 1); }
 extern "C" void menu_hall_screen_open_now(void) { InterlockedExchange(&g_hall_open_ask, 1); net_hall_op(NET_HALL_BACK, 0, ""); }      /* (a watch left early: back too, lobby 2.3) */
-static void room_page_tick(const NetHall *h, uint64_t down) {
+static ULONGLONG g_rr_y_t0;                             /* (2026-12-09) Y held on the main menu since (0: not held) */
+static int rr_hint_on(const NetHall *h) {               /* the main menu's Ranked Room card (and its Y shortcut) is up */
+    if (rr_env_off("SSBU_RR_HINT") || g_enabled <= 0) return 0;
+    if (h->known && h->status == NET_HALL_IN) return 0;
+    if (g_open || g_hall_open || g_room_open || g_t_open || g_rs_open || osk_active() || popup_on()) return 0;
+    return match_start_on_main_menu() && !dm_fight_on() && !net_tourney_in_match() && net_online() > 0;
+}
+static void room_page_tick(const NetHall *h, uint64_t b, uint64_t down) {
     int in = h->known && h->status == NET_HALL_IN;
     if (InterlockedExchange(&g_hall_open_ask, 0) && in) hall_screen_show(1, "a spectator's view differed from the fight: back to the hall");
     if (InterlockedExchange(&g_room_req, 0) > 0) {
@@ -2819,6 +2858,7 @@ static void room_page_tick(const NetHall *h, uint64_t down) {
         if (!in && ver_rr_blocked()) return;
         if (in) hall_screen_show(1, "the Ranked Room button");
         else if (!g_open) {
+            g_room_welcome = 0;
             if (!gfx_hall()) { gfx_set_hall(1); printf("menu: custom room: halls turned on for this session\n"); fflush(stdout); }
             g_room_row = 0; g_room_list = 0; g_room_asked_t = 0; room_page_show(1, "the Ranked Room button"); down = 0;
             /* (2026-12-05, owner: "one Custom Room for everyone, always open: Join Custom Room puts you in it at once") lobby 2.4
@@ -2826,9 +2866,40 @@ static void room_page_tick(const NetHall *h, uint64_t down) {
             net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: custom room: joining the Ranked Room%c", 10); fflush(stdout);
         }
     }
+    if (in) rr_mark_joined();
+    {   /* (2026-12-09) the welcome page: once a session, on the main menu, until this PC has been in the Ranked Room */
+        static int welcomed; static ULONGLONG menu_since;
+        int ok = !welcomed && !in && !g_open && !g_room_open && !g_hall_open && !g_t_open && !g_rs_open && !osk_active() && !popup_on()
+              && match_start_on_main_menu() && !dm_fight_on() && net_online() > 0 && !rr_env_off("SSBU_RR_WELCOME") && !rr_joined_before();
+        ULONGLONG now = GetTickCount64();
+        if (!ok) menu_since = 0;
+        else if (!menu_since) menu_since = now;
+        else if (now - menu_since >= 1500) {             /* (the main menu has been up 1.5 s: not in the middle of its own animation) */
+            welcomed = 1; g_room_welcome = 1; g_room_row = 0; g_room_list = 0; g_room_asked_t = 0;
+            room_page_show(1, "the welcome (first time on this PC)"); down = 0;
+        }
+    }
+    {   /* (2026-12-09) Y alone held for 1 s on the main menu: the Ranked Room (the card at the top left says so) */
+        static int y_done;
+        if (rr_hint_on(h) && (b & 0xffff) == BIT(B_Y)) {
+            ULONGLONG now = GetTickCount64();
+            if (!g_rr_y_t0) g_rr_y_t0 = now;
+            else if (!y_done && now - g_rr_y_t0 >= 1000) { y_done = 1; g_rr_y_t0 = 0; printf("menu: Y held for 1 s on the main menu: the Ranked Room%c", 10); fflush(stdout); menu_custom_room_open(); }
+        } else { g_rr_y_t0 = 0; if (!(b & BIT(B_Y))) y_done = 0; }
+    }
     if (!g_room_open) return;
-    if (in) { room_page_show(0, "entered a room"); return; }   /* (the hall's screen opens by itself: "entered a hall") */
-    if (g_open) { room_page_show(0, "F1 opened"); return; }
+    if (in) { g_room_welcome = 0; room_page_show(0, "entered a room"); return; }   /* (the hall's screen opens by itself: "entered a hall") */
+    if (g_open) { g_room_welcome = 0; room_page_show(0, "F1 opened"); return; }
+    if (g_room_welcome) {
+        if (down & BIT(B_A)) {
+            int ver_rr_blocked(void);
+            g_room_welcome = 0;
+            if (ver_rr_blocked()) { room_page_show(0, "the welcome: this game program is old"); return; }
+            if (!gfx_hall()) { gfx_set_hall(1); printf("menu: custom room: halls turned on for this session\n"); fflush(stdout); }
+            net_hall_op(NET_HALL_MAKE, 0, ""); g_room_asked_t = GetTickCount64(); printf("menu: the welcome: A, joining the Ranked Room%c", 10); fflush(stdout);
+        } else if (down & BIT(B_B)) { g_room_welcome = 0; room_page_show(0, "the welcome: not now"); }
+        return;
+    }
     LONG done = InterlockedExchange(&g_room_code_done, 0);
     if (done == 1 && strlen(g_room_code) == 5) {
         net_hall_op(NET_HALL_ENTER, 0, g_room_code); g_room_asked_t = GetTickCount64();
@@ -2876,6 +2947,41 @@ static void draw_room_page(void) {
     const char *sub = "Play online with rollback: everyone plays in one room. Sit at a station or get in line.";
     dl->AddText(f, H * 0.028f, ImVec2((W - hs_w(f, H * 0.028f, sub)) * 0.5f, H * 0.19f), white, sub);
     const float bw = W * 0.5f, bh = H * 0.15f, bx = (W - bw) * 0.5f;
+    if (g_room_welcome) {                                /* (2026-12-09) the first time on this PC: what the Ranked Room is, A enters */
+        ImFont *g = g_font_game ? g_font_game : f;
+        float pw = W * 0.62f, px = (W - pw) * 0.5f, py = H * 0.27f, ph = H * 0.47f, pulse = 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 4.0f);
+        dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), panel, H * 0.02f);
+        dl->AddRect(ImVec2(px, py), ImVec2(px + pw, py + ph), edge, H * 0.02f, 0, H * 0.004f);
+        float y = py + H * 0.03f, fs = H * 0.042f;
+        const char *hi = "¡BIENVENIDO! AQUÍ SE JUEGA EN LÍNEA";
+        dl->AddText(g, fs, ImVec2((W - hs_w(g, fs, hi)) * 0.5f, y), IM_COL32(120, 240, 150, 255), hi);
+        y += fs * 1.6f;
+        static const char *const lines[] = {
+            "Peleas por ranking contra jugadores de toda Latinoamérica (con rollback).",
+            "Torneos, repeticiones y ver peleas en vivo: todo está adentro.",
+            "Para volver después: el botón \"Ranked Room\" del menú principal,",
+            "o mantén presionado Y un segundo en el menú principal." };
+        float ls = H * 0.03f;
+        for (int i = 0; i < 4; i++) {
+            if (i < 2) dl->AddCircleFilled(ImVec2(px + pw * 0.06f, y + ls * 0.55f), ls * 0.18f, amber);
+            dl->AddText(g, ls, ImVec2(px + pw * 0.09f, y), i < 2 ? white : dim, lines[i]);
+            y += ls * (i == 1 ? 2.0f : 1.45f);
+        }
+        const char *en = "Welcome! Online play is here: ranked fights, tournaments, replays. A: enter now.";
+        dl->AddText(g, H * 0.022f, ImVec2((W - hs_w(g, H * 0.022f, en)) * 0.5f, py + ph - H * 0.05f), dim, en);
+        {   /* the big A button */
+            const char *go = "ENTRAR AHORA";
+            float gs = H * 0.04f, gw = hs_w(g, gs, go) + H * 0.12f, gh = H * 0.085f, gx = (W - gw) * 0.5f, gy = py + ph + H * 0.04f;
+            float grow = H * 0.006f * pulse;
+            dl->AddRectFilled(ImVec2(gx - grow, gy - grow), ImVec2(gx + gw + grow, gy + gh + grow), IM_COL32(30, 170, 80, 255), gh * 0.5f);
+            dl->AddRect(ImVec2(gx - grow, gy - grow), ImVec2(gx + gw + grow, gy + gh + grow), white, gh * 0.5f, 0, H * 0.004f);
+            float x = gx + H * 0.03f; hs_button(dl, g, gs * 0.8f, &x, gy + gh * 0.5f, "A", go);
+        }
+        float x = px, by = H * 0.93f, bs = H * 0.03f;
+        hs_button(dl, f, bs, &x, by, "A", "Entrar / Enter");
+        hs_button(dl, f, bs, &x, by, "B", "Ahora no / Not now");
+        return;
+    }
     if (g_room_list) {
         NetHallList l; net_hall_list(&l);
         char t[160];
@@ -2957,7 +3063,7 @@ static void chat_type_start(void) {
 }
 static void hall_screen_tick(uint64_t b, uint64_t down) {
     NetHall h; net_hall_get(&h);
-    room_page_tick(&h, down);
+    room_page_tick(&h, b, down);
     if (g_room_open) return;
     if (g_rs_open || rpl_play_active()) { if (g_hall_open) hall_screen_show(0, "the replays"); return; }      /* (2026-12-05) the Replays screen / a replay: the Ranked Room's screen waits */
     int in = h.known && h.status == NET_HALL_IN, fight = rbg_score_slot() >= 0;
@@ -4271,6 +4377,38 @@ static void gc_pro_notice(void) {
 
 #include "tourney_screen.inc"                  /* (2026-12-05) the Tournament screen (every platform) */
 #include "ad_banner.inc"                       /* (2026-12-08) the main menu's banners (every platform) */
+/* (2026-12-09, owner: the Ranked Room is hard to find for someone new) a card at the top left of the main menu while not in
+ * the Ranked Room: "JUGAR EN LÍNEA", Y held 1 s enters (it fills while held). Takes no input itself (room_page_tick reads Y). */
+static int rr_card_on(void) { NetHall h; net_hall_get(&h); return rr_hint_on(&h); }
+static void draw_rr_hint(void) {
+    if (!rr_card_on()) return;
+    ImGuiIO &io = ImGui::GetIO();
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *f = g_font_game ? g_font_game : ImGui::GetFont();
+    const float W = io.DisplaySize.x, H = io.DisplaySize.y;
+    (void)W;
+    const float t1 = H * 0.034f, t2 = H * 0.022f, pad = H * 0.016f;
+    const char *l1 = "JUGAR EN LÍNEA", *l2 = "Ranked Room: ranking, torneos", *hold = "mantén: entrar";
+    float kw = hs_w(f, t2 * 0.9f, hs_kb_label("Y")) + t2 * 0.74f;
+    float w1 = hs_w(f, t1, l1), w2 = hs_w(f, t2, l2), w3 = kw + t2 * 0.4f + hs_w(f, t2, hold);
+    float cw = (w1 > w2 ? w1 : w2); if (w3 > cw) cw = w3; cw += pad * 2;
+    float ch = pad * 2 + t1 + t2 * 1.35f + t2 * 1.9f;
+    float x0 = H * 0.025f, y0 = H * 0.03f, pulse = 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 3.0f);
+    ImVec2 a(x0, y0), z(x0 + cw, y0 + ch);
+    dl->AddRectFilled(ImVec2(a.x + H * 0.005f, a.y + H * 0.007f), ImVec2(z.x + H * 0.005f, z.y + H * 0.007f), IM_COL32(0, 0, 0, 110), H * 0.014f);
+    dl->AddRectFilledMultiColor(a, z, IM_COL32(30, 150, 75, 238), IM_COL32(30, 150, 75, 238), IM_COL32(6, 60, 30, 238), IM_COL32(6, 60, 30, 238));
+    float held = g_rr_y_t0 ? (float)(GetTickCount64() - g_rr_y_t0) / 1000.0f : 0.0f;
+    if (held > 0) dl->AddRectFilled(a, ImVec2(a.x + cw * (held > 1 ? 1 : held), z.y), IM_COL32(140, 255, 170, 90));
+    dl->AddRect(a, z, IM_COL32(140, 255, 170, (int)(150 + 105 * pulse)), H * 0.014f, 0, H * 0.003f + H * 0.002f * pulse);
+    float y = y0 + pad;
+    dl->AddText(f, t1, ImVec2(x0 + pad + H * 0.002f, y + H * 0.002f), IM_COL32(0, 0, 0, 150), l1);
+    dl->AddText(f, t1, ImVec2(x0 + pad, y), IM_COL32(255, 255, 255, 255), l1);
+    y += t1 * 1.15f;
+    dl->AddText(f, t2, ImVec2(x0 + pad, y), IM_COL32(200, 255, 210, 255), l2);
+    y += t2 * 1.35f + t2 * 0.95f;
+    float x = x0 + pad;
+    hs_button(dl, f, t2, &x, y, "Y", hold);
+}
 #include "replay_screen.inc"                   /* (2026-12-05) the Replays screen and the bar of a replay playing (every platform) */
 #ifdef _WIN32
 /* (fork, 2026-11-01) a newer version found while playing: "Play SSBU.bat" (run.py update_watch) asks GitHub every 10 minutes
@@ -5048,9 +5186,9 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
 #ifdef _WIN32
     /* (2026-12-06, Chino) the full-screen pages draw by themselves: the Tournament screen was skipped here (a black screen) for
      * a player in no Ranked Room, whose hall HUD did not keep the frame on */
-    if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && !g_t_open && !g_hall_open && !g_room_open && rpl_play_active() != 2 && !ads_on()) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
+    if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && !g_t_open && !g_hall_open && !g_room_open && rpl_play_active() != 2 && !ads_on() && !rr_card_on()) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
 #else
-    if (!g_open && !osk_active() && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && !g_t_open && !g_hall_open && !g_room_open && rpl_play_active() != 2 && !ads_on()) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
+    if (!g_open && !osk_active() && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !toast_on() && !score_get(&score_ld) && !hall_hud_on() && !room_score_on() && !g_rs_open && !g_t_open && !g_hall_open && !g_room_open && rpl_play_active() != 2 && !ads_on() && !rr_card_on()) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
 #endif
     if (!g_im_ready) im_init(height);
     ImGuiIO &io = ImGui::GetIO();
@@ -5103,6 +5241,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     draw_rank_toast(); MFS("rank_toast");
     draw_online_alerts(); MFS("alerts");
     draw_ads(); MFS("ads");
+    draw_rr_hint(); MFS("rr_hint");
     draw_hall_screen(); MFS("hall_screen");
     draw_tourney_screen(); MFS("tourney_screen");
     draw_room_page(); MFS("room_page");
