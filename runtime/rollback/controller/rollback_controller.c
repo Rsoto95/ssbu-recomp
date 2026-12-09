@@ -999,6 +999,13 @@ void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
     if (f < 1) return;
     if (id == 0 && g_ra_phase != 2 && f > g_rbg_lastlocal) {          /* a real pass: this game's own pad (port 1's devices / input sequence) */
         RbPad now; now.buttons = *b & 0xffffull; now.lx = (int16_t)*lx; now.ly = (int16_t)*ly; now.rx = (int16_t)*rx; now.ry = (int16_t)*ry;
+        {   int ladder_on_last_stock(void);              /* (2026-12-09, owner) no pause on the last stock (a pause photo desynced a lost game: not counted) */
+            static long long told_at = -1000000;
+            if ((now.buttons & (1ull << 10)) && g_rbg_in_match == 1 && ladder_on_last_stock()) {
+                now.buttons &= ~(1ull << 10); *b &= ~(1ull << 10);
+                if (f - told_at > 600) { told_at = f; void menu_toast(const char *text, int ms); menu_toast("No pause on your last stock", 2500);
+                    LOG("r1: RB NET: + taken out of this player's pad at frame %lld: the last stock (no pause)\n", f); }
+            } }
         rbn_local_pad(f, now); g_rbg_lastlocal = f;
         if (g_rbg_in_match == 1) padlog_add(f, rb_pad_rest(now));
     }

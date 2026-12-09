@@ -792,6 +792,16 @@ class Ladder:
                 by_slot = (a, b) if ra["slot"] == 0 else (b, a)
             if by_slot and ra["flags"] & F_DISCONNECT and ra["frames"] >= LEAVE_MIN_FRAMES and not ra["desyncs"]:
                 return "left", "the other game left", by_slot, ra, ra["slot"]
+            # (2026-12-09, owner: "people ragequit so as not to lose points": GLOW ON closed his game as he lost his last
+            # stock, so only Porky's report came and the game was not counted) a game played to its end (a stock match with
+            # one side at 0 stocks, the falls counted, nothing abandoned or cut, no desync) counts with the one report: the
+            # loser's report is the one that never comes when he closes the game on the results screen
+            if (by_slot and not ra["desyncs"] and not ra["flags"] & (F_ABANDON | F_DISCONNECT) and ra["flags"] & F_STOCKS_FALLS
+                    and ra["frames"] >= LEAVE_MIN_FRAMES and ra.get("rule_kind") == 1 and min(ra["stocks"]) == 0
+                    and max(ra["stocks"]) > 0):
+                w = game_winner(ra["stocks"], ra["dmg"])
+                if w is not None:
+                    return ("left" if w == ra["slot"] else "ok"), "finished, the other game sent no result", by_slot, ra, w      # (the winner left: an ordinary win)
             return "disputed", "one report only", by_slot, ra, None
         (a, ra), (b, rb) = reports.items()
         if {ra["slot"], rb["slot"]} != {0, 1}:

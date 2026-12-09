@@ -184,6 +184,24 @@ class LadderTest(unittest.TestCase):
         self.clock.t += LD.REPORT_WAIT + 1
         self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "disputed")
 
+    def test_a_finished_game_counts_with_one_report(self):
+        # (2026-12-09) the loser closed his game at the end: only the winner's report; it counts, the loser left
+        self.ld.report(self.a, self.b, report(1, 0, (1, 0), flags=LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        (_, out), = self.ld.sweep()
+        self.assertEqual((out[self.a]["state"], out[self.a]["why"], out[self.b]["why"]), ("left", LD.WHY_OPP_LEFT, LD.WHY_YOU_LEFT))
+        self.assertLess(self.ld.player(self.b)[1], 1500)
+        # only the loser's report (the winner closed): an ordinary win for the other
+        self.ld.report(self.b, self.a, report(2, 1, (1, 0), flags=LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "ok")
+        # not finished, a desync, or no falls flag: still not counted
+        for n, kw in ((3, dict(stocks=(1, 1), flags=LD.F_STOCKS_FALLS)), (4, dict(stocks=(1, 0), flags=LD.F_STOCKS_FALLS, desyncs=2)),
+                      (5, dict(stocks=(1, 0), flags=LD.F_STOCKS_FALLS | LD.F_ABANDON)), (6, dict(stocks=(1, 0), flags=LD.F_STOCKS_FALLS, frames=600))):
+            self.ld.report(self.a, self.b, report(n, 0, **kw))
+            self.clock.t += LD.REPORT_WAIT + 1
+            self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "disputed", n)
+
     def test_resent_report_after_settle(self):
         out = self.play(1, 0)
         self.assertIs(self.ld.report(self.a, self.b, report(1, 0)), out)

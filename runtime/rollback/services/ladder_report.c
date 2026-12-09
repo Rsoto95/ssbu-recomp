@@ -71,6 +71,17 @@ void ladder_final(long long f) {
     if (s->frame == f && s->stocks[0] >= 0 && s->stocks[1] >= 0) { g_lr_last = *s; g_lr_have = 1; }
     if (rbn_peer_gone()) g_lr_gone = 1;
 }
+/* (2026-12-09, owner: "Porky paused and took a photo and so did not lose points: on the last stock you may not pause")
+ * this PC's player is on the last stock of a stock match (the last final frame's stock count: 1). rollback_controller.c
+ * then takes + out of the pad before it is sent, so both games see the same pad (no pause, no pause photo). */
+int dm_match_rule(int *rule_kind, int *stock);
+int ladder_on_last_stock(void) {
+    if (!lr_on() || !rbn_started() || rbn_spectating() || !g_lr_have) return 0;
+    int rk = 0, st = 0;
+    if (!dm_match_rule(&rk, &st) || rk != 1 || st < 1) return 0;
+    int me = rbn_local_player();
+    return me >= 0 && me <= 1 && g_lr_last.stocks[me] == 1;
+}
 static int dmg10(float d) { return d <= 0 ? 0 : d >= 6553.5f ? 65535 : (int)(d * 10.0f + 0.5f); }
 /* rollback_controller.c rbg_fight_off: an agreed rollback match is over */
 void ladder_fight_off(void) {
