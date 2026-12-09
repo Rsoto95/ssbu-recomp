@@ -29,6 +29,7 @@ fi
 # 2) código: espejo completo de git (todas las ramas y etiquetas) de tu repositorio y del original
 espejo() {   # espejo <url> <carpeta>
     if [ -d "$2" ]; then
+        git -C "$2" remote set-url origin "$1"      # (2026-12-09: el repositorio se mudó a latam-smash-club)
         git -C "$2" remote update --prune >/dev/null
     else
         git clone --quiet --mirror "$1" "$2"
