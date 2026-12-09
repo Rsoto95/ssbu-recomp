@@ -1116,7 +1116,29 @@ class Ladder:
             board = self.board(db)
             mine = next((r for r in board if bytes(r[0]) == bytes(pid)), None)
             code = T_LEYENDA if self.board_leader(board) == bytes(pid) else mine[8] if mine else row[3]
+            # (2026-12-08, owner: "a player's profile with their wins and losses, the fighter they use most, the stage they win
+            # most on ... every stat you can think of") every counted game of the player, oldest first, for the profile's
+            # stats (the page computes them: seasons and fighters are filters there). t: time, w: won, o: the opponent's
+            # name, c / oc: the fighters (ui_chara ids; the lobby turns them into names), st: the stage (match block +0x420),
+            # s / os: stocks left, k: the rule's stocks, f: frames, r / orr: the ratings before, d: the points, x: someone
+            # left (the loser), se: the season
+            log = []
+            for at, state, p1, n1, n2, winner, s1, s2, frames, stock, stage, c1, c2, r1, r2, d1, d2, sn in db.execute(
+                    "SELECT g.at, g.state, g.p1, a.name, b.name, g.winner, g.stocks1, g.stocks2, g.frames, g.stock, g.stage, g.chara1, g.chara2,"
+                    " g.r1, g.r2, g.d1, g.d2, g.season FROM games g LEFT JOIN players a ON a.id = g.p1 LEFT JOIN players b ON b.id = g.p2"
+                    " WHERE (g.p1 = ? OR g.p2 = ?) AND g.state IN ('ok', 'left') AND g.winner IN (0, 1) ORDER BY g.id", (pid, pid)):
+                me1 = p1 == pid
+                log.append({"t": round(at), "w": int((winner == 0) == me1), "o": (n2 if me1 else n1) or "?",
+                            "c": (c1 if me1 else c2) or 0, "oc": (c2 if me1 else c1) or 0, "st": stage,
+                            "s": s1 if me1 else s2, "os": s2 if me1 else s1, "k": stock or 0, "f": frames or 0,
+                            "r": round((r1 if me1 else r2) or 0), "orr": round((r2 if me1 else r1) or 0),
+                            "d": round(((d1 if me1 else d2) or 0) * 10) / 10.0, "x": int(state == "left"), "se": sn})
+            season_list = [{"id": sid, "name": sname} for sid, sname in db.execute("SELECT id, name FROM seasons ORDER BY id")]
+            cur = db.execute("SELECT id FROM seasons WHERE ended IS NULL ORDER BY id DESC").fetchone()
+            ranked = [r for r in board if r[8] >= T_FIRST]
+            place = next((i + 1 for i, r in enumerate(ranked) if bytes(r[0]) == bytes(pid)), 0)
             return {"name": row[1], "rating": round(row[2]), "rank": code, "rank_name": rank_name(code), "wins": row[4], "losses": row[5],
-                    "games": gout, "sets": sout, "former_names": former, "seasons": seasons}
+                    "games": gout, "sets": sout, "former_names": former, "seasons": seasons,
+                    "log": log, "season_list": season_list, "season_now": cur[0] if cur else None, "place": place, "of": len(ranked)}
         finally:
             db.close()
