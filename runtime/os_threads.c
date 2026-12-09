@@ -1027,12 +1027,31 @@ int os_r1_fibers_reap(int (*in_use)(void *fiber)) {
     if (ndel) printf("nn::os: %zu kept host fibers deleted (%zu finalized, %zu replaced; %lld in all, %zu still kept)\n", ndel, ndead, ndel - ndead, total, keep);
     return (int)ndel;
 }
+/* (2026-12-09, PolarOsitoSV's crashes: "SwitchToFiber to ..., which is not a fiber (never set up)" on a PC with little memory
+ * free) a host fiber that Windows did not make (its 1 MB committed / 256 MB reserved could not be had) is said, with the
+ * memory then, so a later "not a fiber" can be told from a broken state. */
+static void fib_made(const void *fiber, const char *where) {
+    if (fiber) return;
+    static volatile LONG said;
+    if (InterlockedIncrement(&said) > 10) return;
+#ifdef _WIN32
+    DWORD e = GetLastError();
+    MEMORYSTATUSEX m; m.dwLength = sizeof m; GlobalMemoryStatusEx(&m);
+    printf("nn::os: a host fiber could NOT be made (%s): Windows error %lu; commit free %llu MB of %llu MB, RAM free %llu MB of %llu MB (other programs or a small page file: memory ran out)\n",
+           where, (unsigned long)e, (unsigned long long)(m.ullAvailPageFile >> 20), (unsigned long long)(m.ullTotalPageFile >> 20),
+           (unsigned long long)(m.ullAvailPhys >> 20), (unsigned long long)(m.ullTotalPhys >> 20));
+#else
+    printf("nn::os: a host fiber could NOT be made (%s)\n", where);
+#endif
+    fflush(stdout);
+}
 static void fib_init(Ctx *c) {                        /* (FiberType*, fn, arg, stack, stackSize, flags) */
     Obj *o = obj(A0);
     AcquireSRWLockExclusive(&g_fib_lock);
     if (g_r1_keep_fibers) fib_grave_add(o->fiber);    /* (a kept host fiber this one replaces) */
     o->fn = A1; o->arg = A2; o->stack = A3; o->stack_size = A4;
     o->fiber = CreateFiberEx(1 << 20, (SIZE_T)256 << 20, 0, fiber_main, o);
+    fib_made(o->fiber, "InitializeFiber");
     o->fib_dead = 0;
     ReleaseSRWLockExclusive(&g_fib_lock);
     InterlockedIncrement(&g_fib_gen);
@@ -1090,7 +1109,7 @@ void os_r1_fiber_put(uint64_t key, const uint64_t v[6]) { Obj *o = obj_peek(key)
 /* R1 restore: give a guest fiber back the host fiber it had at the save (kept alive by g_r1_keep_fibers), or a fresh one */
 void os_r1_fiber_set(uint64_t key, void *fiber, Ctx *fctx, int fresh) {
     Obj *o = obj_peek(key); if (!o) return;
-    if (fresh) { fib_replaced(o, NULL); o->fiber = CreateFiberEx(1 << 20, (SIZE_T)256 << 20, 0, fiber_main, o); o->fctx = NULL; if (g_r1_fiber_born) g_r1_fiber_born(o->fiber); }
+    if (fresh) { fib_replaced(o, NULL); o->fiber = CreateFiberEx(1 << 20, (SIZE_T)256 << 20, 0, fiber_main, o); fib_made(o->fiber, "a fiber made again"); o->fctx = NULL; if (g_r1_fiber_born) g_r1_fiber_born(o->fiber); }
     else { fib_replaced(o, fiber); o->fiber = fiber; o->fctx = fctx; }
     InterlockedIncrement(&g_fib_gen);
 }
