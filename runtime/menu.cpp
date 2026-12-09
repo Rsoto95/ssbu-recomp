@@ -3600,7 +3600,7 @@ static void draw_hall_screen(void) {
         hs_slant(dl, p0, p1, H * 0.035f, IM_COL32(28, 30, 72, 252), IM_COL32(10, 10, 28, 252));
         hs_slant_edge(dl, p0, p1, H * 0.035f, white, H * 0.004f);
         char tt[96], la[128], lx[128];
-        snprintf(tt, sizeof tt, "Station %d is full", g_hs_ask_join);
+        snprintf(tt, sizeof tt, "Station %d: both fighting seats taken", g_hs_ask_join);      /* (2026-12-08, owner: "it says full and only two are playing": the line may still have room) */
         int line_full = nl >= NET_HALL_LINE_MOST, watch_full = nw >= hall_watch_most(js) && !me_w;
         if (line_full) snprintf(la, sizeof la, "A:  line FULL (%d of %d waiting to play)", nl, NET_HALL_LINE_MOST);
         else snprintf(la, sizeof la, "A:  get in line to play (%d of %d waiting)", nl, NET_HALL_LINE_MOST);
