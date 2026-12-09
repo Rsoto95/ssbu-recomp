@@ -967,6 +967,44 @@ uint64_t nnhid_menu_buttons(void) {
     return b;
 }
 
+/* (2026-12-08, owner: "the Ranked Room's menu should work with the keyboard; now only a controller does") the keyboard's
+ * player's own keys (controllers.ini [keyboard], the same as in a fight: Z = A, X = B, C = X, V = Y, Q = L, E = R, Enter = +,
+ * the arrows = the stick) as menu buttons, for menu.cpp's own screens (Ranked Room, Tournament, Replays). The stick's keys
+ * are the D-pad here. 0: no keyboard player, the window is not in front, or a scripted run. */
+uint64_t nnhid_menu_kb_buttons(void) {
+    hid_setup();
+    if (scripted_run() || !sdl_on() || g_keyboard_player < 0 || !keyboard_ours()) return 0;
+    uint64_t b = 0;
+    int k[20];
+    for (int i = 0; i < 20; i++) { int vk = nnpad_kb_vk(i); k[i] = vk && real_down(vk); }
+    for (int i = 0; i < 16; i++) if (k[i]) b |= 1ull << i;
+    if (k[16]) b |= 1ull << BTN_LEFT;
+    if (k[17]) b |= 1ull << BTN_UP;
+    if (k[18]) b |= 1ull << BTN_RIGHT;
+    if (k[19]) b |= 1ull << BTN_DOWN;
+    return b;
+}
+/* the key bound to Pro button idx (0..15) for the screens' hints ("Z" where a pad shows A); NULL: none bound */
+const char *nnhid_kb_key_name(int idx) {
+    static char buf[16][16];
+    if (idx < 0 || idx > 15) return NULL;
+    int vk = nnpad_kb_vk(idx);
+    if (!vk) return NULL;
+    const char *n = NULL;
+    switch (vk) {
+    case VK_RETURN: n = "Enter"; break;  case VK_BACK: n = "Backspace"; break;  case VK_SPACE: n = "Space"; break;
+    case VK_ESCAPE: n = "Esc"; break;    case VK_TAB: n = "Tab"; break;         case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: n = "Shift"; break;
+    case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: n = "Ctrl"; break;
+    case VK_LEFT: n = "Left"; break;     case VK_RIGHT: n = "Right"; break;     case VK_UP: n = "Up"; break;  case VK_DOWN: n = "Down"; break;
+    }
+    if (n) return n;
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) snprintf(buf[idx], sizeof buf[idx], "%c", (char)vk);
+    else if (vk >= VK_F1 && vk <= VK_F12) snprintf(buf[idx], sizeof buf[idx], "F%d", vk - VK_F1 + 1);
+    else if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) snprintf(buf[idx], sizeof buf[idx], "Num %d", vk - VK_NUMPAD0);
+    else snprintf(buf[idx], sizeof buf[idx], "key %d", vk);
+    return buf[idx];
+}
+
 static void hid_InitializeNpad(Ctx *c) { (void)c; hid_setup(); }
 static void hid_SetSupportedNpadStyleSet(Ctx *c) { g_supported_styles = (uint32_t)A0; }             /* (NpadStyleSet by value) */
 static void hid_SetSupportedNpadIdType(Ctx *c) {            /* (const NpadIdType *ids, size_t count) */
