@@ -217,6 +217,21 @@ class LadderTest(unittest.TestCase):
         for n, st, fl in ((3, (2, 2), LD.F_PAUSED_P2), (4, (1, 2), LD.F_PAUSED_P2), (5, (2, 1), LD.F_PAUSED_P1), (6, (2, 1), 0)):
             self.assertEqual(self.play(n, stocks=st, flags=LD.F_ABANDON | LD.F_STOCKS_FALLS | fl)[self.a]["state"], "disputed", n)
 
+    def test_dropped_on_the_last_stock(self):
+        # (2026-12-09) b's game dropped (no report) while b was on his last stock: a, who stayed, wins
+        ab = LD.F_ABANDON | LD.F_STOCKS_FALLS
+        self.ld.report(self.a, self.b, report(1, 0, (1, 1), flags=ab))
+        self.clock.t += LD.REPORT_WAIT + 1
+        (_, out), = self.ld.sweep()
+        self.assertEqual((out[self.a]["state"], out[self.a]["why"], out[self.b]["why"]), ("left", LD.WHY_OPP_LEFT, LD.WHY_YOU_LEFT))
+        # b had 2 stocks, a short game, someone's pause, or both games reported: not counted
+        for n, kw in ((2, dict(stocks=(1, 2), flags=ab)), (3, dict(stocks=(2, 1), flags=ab, frames=600)),
+                      (4, dict(stocks=(2, 1), flags=ab | LD.F_PAUSED_P1))):
+            self.ld.report(self.a, self.b, report(n, 0, **kw))
+            self.clock.t += LD.REPORT_WAIT + 1
+            self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "disputed", n)
+        self.assertEqual(self.play(5, stocks=(2, 1), flags=ab)[self.a]["state"], "disputed")
+
     def test_resent_report_after_settle(self):
         out = self.play(1, 0)
         self.assertIs(self.ld.report(self.a, self.b, report(1, 0)), out)

@@ -806,6 +806,16 @@ class Ladder:
             q = pause_quit_loser(ra, ra["flags"])
             if by_slot and not ra["desyncs"] and q is not None:
                 return "left", "left from the pause on the last stock", by_slot, ra, 1 - q
+            # (2026-12-09, owner: "if there is a disconnection and it is your fault, on the last stock, the one who stayed wins")
+            # one report only of a stock match left before its end (abandoned, nobody's pause): the game that did not report
+            # is the one that dropped (its game or its internet: the other's game stayed and sent this). Its player on his
+            # last stock: the one who stayed wins. With more stocks: not counted, as before. (Both games reporting = both
+            # stayed: nobody's fault, not counted.)
+            q = 1 - ra["slot"] if ra["slot"] in (0, 1) else None
+            if (by_slot and q is not None and not ra["desyncs"] and ra["flags"] & F_ABANDON and ra["flags"] & F_STOCKS_FALLS
+                    and not ra["flags"] & (F_PAUSED_P1 | F_PAUSED_P2) and ra.get("rule_kind") == 1
+                    and ra["frames"] >= LEAVE_MIN_FRAMES and ra["stocks"][q] == 1 and ra["stocks"][ra["slot"]] >= 1):
+                return "left", "dropped on the last stock", by_slot, ra, ra["slot"]
             # (2026-12-09, owner: "people ragequit so as not to lose points": GLOW ON closed his game as he lost his last
             # stock, so only Porky's report came and the game was not counted) a game played to its end (a stock match with
             # one side at 0 stocks, the falls counted, nothing abandoned or cut, no desync) counts with the one report: the
