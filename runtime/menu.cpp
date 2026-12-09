@@ -122,6 +122,40 @@ extern "C" int menu_hall_screen_open(void) { return g_enabled > 0 && g_hall_open
  * the quick messages (hall_screen_tick) */
 static volatile LONG g_chat_type_req, g_chat_osk, g_chat_fail;
 static int g_chat_eat_t;                                 /* (window thread) the T's own character is not typed into the message */
+/* (2026-12-09, owner: "el teclado sale atras del overlay ... que cuando estas escribiendo salga en el chat lo que estas
+ * escribiendo") T types the message right in the chat box, as in any chat: the window thread takes the PC keyboard's
+ * characters (Enter sends, Esc cancels, Backspace deletes), the render thread draws the line and sends it. The on-screen
+ * keyboard stays only for a controller ("Write a message" in the quick messages), and the room's screen hides while it is up. */
+static volatile LONG g_ct_on, g_ct_send, g_ct_end;      /* typing; a message to send; the typing just ended (its Enter is no +) */
+static SRWLOCK g_ct_lock = SRWLOCK_INIT;
+static wchar_t g_ct_buf[NET_CHAT_MOST + 1];
+static int g_ct_len;
+static void ct_start(void) {
+    AcquireSRWLockExclusive(&g_ct_lock); g_ct_len = 0; g_ct_buf[0] = 0; ReleaseSRWLockExclusive(&g_ct_lock);
+    InterlockedExchange(&g_ct_send, 0); InterlockedExchange(&g_ct_on, 1);
+    printf("menu: hall screen: typing a chat message in the chat box%c", 10); fflush(stdout);
+}
+static void ct_stop(const char *why) {
+    if (!InterlockedExchange(&g_ct_on, 0)) return;
+    InterlockedExchange(&g_ct_end, 1);
+    printf("menu: hall screen: chat typing ended (%s)%c", why, 10); fflush(stdout);
+}
+static void ct_char(unsigned c) {                       /* (window thread) one character, or 8 / 13 / 27 */
+    if (!g_ct_on) return;
+    if (c == 13) { int n; AcquireSRWLockShared(&g_ct_lock); n = g_ct_len; ReleaseSRWLockShared(&g_ct_lock); if (n) InterlockedExchange(&g_ct_send, 1); ct_stop(n ? "Enter" : "Enter, nothing typed"); return; }
+    if (c == 27) { ct_stop("Esc"); return; }
+    AcquireSRWLockExclusive(&g_ct_lock);
+    if (c == 8) { if (g_ct_len) g_ct_len--; }
+    else if (c >= 32 && c != 127 && c < 0x10000 && g_ct_len < NET_CHAT_MOST) g_ct_buf[g_ct_len++] = (wchar_t)c;
+    g_ct_buf[g_ct_len] = 0;
+    ReleaseSRWLockExclusive(&g_ct_lock);
+}
+static void ct_text(char *out, size_t n) {              /* the line typed so far, UTF-8 */
+    wchar_t w[NET_CHAT_MOST + 1];
+    AcquireSRWLockShared(&g_ct_lock); memcpy(w, g_ct_buf, sizeof w); ReleaseSRWLockShared(&g_ct_lock);
+    w[NET_CHAT_MOST] = 0;
+    if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)n, NULL, NULL)) out[0] = 0;
+}
 static int chat_t_bound(void) { for (int i = 0; i < 20; i++) if (nnpad_kb_vk(i) == 'T') return 1; return 0; }      /* (T is a key of the keyboard player's: it is not the chat's) */
 extern "C" void match_start_home(void);                /* match_start.c: (2026-12-05) after leaving the room: back to the main menu */
 static void hall_leave_all(const char *code);
@@ -238,7 +272,16 @@ extern "C" int menu_wndproc(void *hwnd, unsigned m, uintptr_t w, intptr_t l) {
     if (m == WM_KEYDOWN && w == VK_F1) { if (!(l & (1 << 30))) menu_request_toggle(); return 1; }
     if (m == WM_KEYDOWN && w == VK_F3) { if (!(l & (1 << 30))) InterlockedIncrement(&g_hall_req); return 1; }      /* the hall's screen */
     if (m == WM_KEYDOWN && w == VK_F2) { if (!(l & (1 << 30))) InterlockedIncrement(&g_stats_req); return 1; }      /* the stats overlay */
-    if (m == WM_KEYDOWN && w == 'T' && g_hall_open && !g_open && !osk_active() && !chat_t_bound()) {      /* (2026-12-08) the Ranked Room's chat */
+    if (g_ct_on) {                                     /* (2026-12-09) typing in the chat box: the keyboard is the message's */
+        if (m == WM_CHAR) {
+            if (g_chat_eat_t && (w == 't' || w == 'T')) { g_chat_eat_t = 0; return 1; }
+            char a = (char)w; wchar_t u = 0;
+            if (w < 0x80 || MultiByteToWideChar(CP_ACP, 0, &a, 1, &u, 1) != 1) u = (wchar_t)w;
+            ct_char((unsigned)u); return 1;
+        }
+        if (m == WM_KEYDOWN || m == WM_KEYUP) return 1;
+    }
+    if (m == WM_KEYDOWN && w == 'T' && g_hall_open && !g_open && !osk_active() && !g_ct_on && !chat_t_bound()) {      /* (2026-12-08) the Ranked Room's chat */
         if (!(l & (1 << 30))) { InterlockedIncrement(&g_chat_type_req); g_chat_eat_t = 1; }
         return 1;
     }
@@ -330,12 +373,32 @@ static bool SDLCALL menu_sdl_watch(void *user, SDL_Event *e) {
         } else if (e->type == SDL_EVENT_TEXT_INPUT && e->text.text) osk_sdl_text(e->text.text);
         return true;
     }
+    if (g_ct_on && !g_open) {                        /* (2026-12-09) typing in the chat box */
+        if (e->type == SDL_EVENT_KEY_DOWN) {
+            SDL_Scancode sc = e->key.scancode;
+            if (sc == SDL_SCANCODE_BACKSPACE) ct_char(8);
+            else if ((sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER) && !e->key.repeat) ct_char(13);
+            else if (sc == SDL_SCANCODE_ESCAPE && !e->key.repeat) ct_char(27);
+            return true;
+        }
+        if (e->type == SDL_EVENT_KEY_UP) return true;
+        if (e->type == SDL_EVENT_TEXT_INPUT && e->text.text) {
+            const unsigned char *s = (const unsigned char *)e->text.text;
+            while (*s) {
+                unsigned c = *s++, more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+                if (more) c &= 0x3f >> more;
+                for (; more && (*s & 0xc0) == 0x80; more--) c = c << 6 | (*s++ & 0x3f);
+                if (!more) ct_char(c);
+            }
+            return true;
+        }
+    }
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         int down = e->type == SDL_EVENT_KEY_DOWN;
         if (down && e->key.scancode == SDL_SCANCODE_F1) { if (!e->key.repeat && menu_enabled()) menu_request_toggle(); return true; }
         if (down && e->key.scancode == SDL_SCANCODE_F2) { if (!e->key.repeat && menu_enabled()) InterlockedIncrement(&g_stats_req); return true; }      /* the stats overlay */
-        if (down && e->key.scancode == SDL_SCANCODE_T && g_hall_open && !g_open && !chat_t_bound()) { if (!e->key.repeat) InterlockedIncrement(&g_chat_type_req); return true; }      /* (2026-12-08) the Ranked Room's chat */
+        if (down && e->key.scancode == SDL_SCANCODE_T && g_hall_open && !g_open && !g_ct_on && !chat_t_bound()) { if (!e->key.repeat) InterlockedIncrement(&g_chat_type_req); return true; }      /* (2026-12-08) the Ranked Room's chat */
         if (!g_open) return true;
         int vk = sdl_vk(e->key.scancode);
         if (vk) q_push(EV_KEY, vk, down);
@@ -401,7 +464,7 @@ extern "C" void menu_sdl_service(void) {
         }
         osk_was = osk;
     }
-    LONG want = g_text_want || osk;
+    LONG want = g_text_want || osk || g_ct_on;
     if (want != g_text_on) {                         /* text input only while a text box or the on-screen keyboard is active */
         if (want) SDL_StartTextInput(g_sdl_win); else SDL_StopTextInput(g_sdl_win);
         g_text_on = want;
@@ -3098,8 +3161,16 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
     {   static uint32_t closed_for;                     /* (lobby 2.2) in a station's line: its match starts: off to watch it (once per match) */
         if (g_hall_open && in && h.state == NET_HP_QUEUED && h.sp_watch && closed_for != h.sp_gid) { closed_for = h.sp_gid; hall_screen_show(0, "the station's match starts: off to watch it"); } }
     LONG chat_req = InterlockedExchange(&g_chat_type_req, 0);      /* (2026-12-08) T: write a message */
-    if (!g_hall_open) { g_hs_pick_open = 0; g_hs_stage_open = 0; g_hs_ctl_open = 0; g_hs_ask_watch = 0; g_hs_ask_unqueue = 0; g_hs_ask_leave = 0; g_hs_ask_join = 0; g_chat_panel = 0; return; }
+    if (InterlockedExchange(&g_ct_send, 0)) {           /* (2026-12-09) the line typed in the chat box: Enter */
+        char u[512]; ct_text(u, sizeof u);
+        if (u[0] && g_hall_open && in) { net_hall_chat_say(u); printf("menu: hall screen: chat message sent (%d bytes, typed in the chat box)\n", (int)strlen(u)); fflush(stdout); }
+    }
+    if (!g_hall_open) { g_hs_pick_open = 0; g_hs_stage_open = 0; g_hs_ctl_open = 0; g_hs_ask_watch = 0; g_hs_ask_unqueue = 0; g_hs_ask_leave = 0; g_hs_ask_join = 0; g_chat_panel = 0; ct_stop("the room's screen closed"); return; }
     if (InterlockedExchange(&g_chat_fail, 0)) hs_toast("Typing is not possible here: use the quick messages (right stick)", IM_COL32(255, 120, 90, 255));
+    if (g_ct_on) {                                       /* typing: the controller's B cancels; nothing else until it ends */
+        if (h.from) ct_stop("a challenge came");
+        else { if (down & BIT(B_B)) ct_stop("B"); return; }
+    }
     if (g_chat_panel) {                                  /* (2026-12-08) the quick messages: their own keys */
         if (h.from) g_chat_panel = 0;
         else {
@@ -3108,7 +3179,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
             if (down & BIT(B_DOWN)) g_chat_row = (g_chat_row + 1) % rows_;
             if (down & BIT(B_A)) {
                 g_chat_panel = 0;
-                if (g_chat_row == 0) chat_type_start();
+                if (g_chat_row == 0) { if (g_menu_kb) ct_start(); else chat_type_start(); }      /* (the keyboard: in the chat box) */
                 else { net_hall_chat_say(k_chat_quick[g_chat_row - 1]); printf("menu: hall screen: quick message %d sent\n", g_chat_row); fflush(stdout); }
             } else if (down & (BIT(B_B) | B_RS_ANY)) g_chat_panel = 0;
             return;
@@ -3189,7 +3260,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         else if (down & (BIT(B_B) | BIT(B_X))) g_hs_pick_open = 0;
         return;
     }
-    if (!h.from && chat_req) { chat_type_start(); return; }      /* (2026-12-08) the chat: T writes, the right stick opens the quick messages */
+    if (!h.from && chat_req) { ct_start(); return; }      /* (2026-12-09: in the chat box itself) */      /* (2026-12-08) the chat: T writes, the right stick opens the quick messages */
     if (!h.from && (down & B_RS_ANY)) { g_chat_panel = 1; g_chat_row = 1; return; }
     if (h.from) {                                        /* a challenge to answer: nothing else until it is */
         if (down & BIT(B_A)) { net_hall_op(NET_HALL_ACCEPT, h.from, ""); printf("menu: hall screen: challenge of %s accepted\n", h.from_name); fflush(stdout); }
@@ -3432,6 +3503,7 @@ static void hs_background(ImDrawList *dl, float W, float H) {
 
 static void draw_hall_screen(void) {
     if (!g_hall_open) return;
+    if (g_chat_osk && osk_active()) return;              /* (2026-12-09) the on-screen keyboard is drawn under it: it shows alone */
     NetHall h; net_hall_get(&h);
     if (!(h.known && h.status == NET_HALL_IN)) return;
     ImGuiIO &io = ImGui::GetIO();
@@ -3796,9 +3868,25 @@ static void draw_hall_screen(void) {
             dl->AddText(f, cs, ImVec2(ix + r_->indent, y_), r_->col, r_->b, r_->e);
         }
         if (!n) { const char *e_ = "No messages yet. Say hello!"; dl->AddText(f, cs, ImVec2(ix + (cwid - hs_w(f, cs, e_)) * 0.5f, (top_ + hint_y) * 0.5f - cs), dim, e_); }
-        const char *hint = "Chat:  T  write a message     Right stick (C stick)  quick messages";
-        hs_fit(cut, sizeof cut, f, H * 0.018f, cwid, hint);
-        dl->AddText(f, H * 0.018f, ImVec2(ix, hint_y + H * 0.006f), IM_COL32(150, 160, 200, 230), cut);
+        if (g_ct_on) {                                   /* (2026-12-09) the line being typed, with its cursor */
+            char typed[512]; ct_text(typed, sizeof typed);
+            const float bs_ = H * 0.0205f, by0 = hint_y + H * 0.002f, by1 = by0 + H * 0.028f, bx1 = ix + cwid;
+            dl->AddRectFilled(ImVec2(ix - H * 0.004f, by0), ImVec2(bx1, by1), IM_COL32(10, 12, 30, 245), H * 0.006f);
+            dl->AddRect(ImVec2(ix - H * 0.004f, by0), ImVec2(bx1, by1), gold, H * 0.006f, 0, H * 0.0022f);
+            const char *keys = "Enter: send   Esc: cancel";
+            float kw_ = hs_w(f, H * 0.015f, keys), room = cwid - kw_ - H * 0.02f;
+            dl->AddText(f, H * 0.015f, ImVec2(bx1 - kw_ - H * 0.006f, by0 + (by1 - by0 - H * 0.015f) * 0.5f), dim, keys);
+            const char *show = typed;                    /* the end of a long line stays in view */
+            while (*show && hs_w(f, bs_, show) > room - bs_) { show++; while ((*show & 0xc0) == 0x80) show++; }
+            float tx = ix + H * 0.004f, ty = by0 + (by1 - by0 - bs_) * 0.5f;
+            if (!typed[0]) dl->AddText(f, bs_, ImVec2(tx + bs_ * 0.5f, ty), IM_COL32(120, 125, 150, 255), "Write your message...");
+            dl->AddText(f, bs_, ImVec2(tx, ty), white, show);
+            if (fmod(ImGui::GetTime(), 1.0) < 0.6) { float cx = tx + hs_w(f, bs_, show) + H * 0.002f; dl->AddLine(ImVec2(cx, ty), ImVec2(cx, ty + bs_), gold, H * 0.0025f); }
+        } else {
+            const char *hint = "Chat:  T  write a message     Right stick (C stick)  quick messages";
+            hs_fit(cut, sizeof cut, f, H * 0.018f, cwid, hint);
+            dl->AddText(f, H * 0.018f, ImVec2(ix, hint_y + H * 0.006f), IM_COL32(150, 160, 200, 230), cut);
+        }
     }
     if (g_chat_panel && !h.from) {                       /* ---- (2026-12-08) the quick messages, over the players' list */
         const int rows_ = 1 + CHAT_QUICK;
@@ -3812,7 +3900,7 @@ static void draw_hall_screen(void) {
             float y_ = p0.y + H * 0.055f + rh_ * r;
             int on = r == g_chat_row;
             if (on) dl->AddRectFilled(ImVec2(p0.x + H * 0.025f, y_ - H * 0.002f), ImVec2(p1.x - H * 0.025f, y_ + rh_ - H * 0.004f), sel_fill, H * 0.006f);
-            const char *txt = r == 0 ? "Write a message... (on-screen keyboard)" : k_chat_quick[r - 1];
+            const char *txt = r == 0 ? (g_menu_kb ? "Write a message..." : "Write a message... (on-screen keyboard)") : k_chat_quick[r - 1];
             dl->AddText(f, H * 0.022f, ImVec2(p0.x + H * 0.04f, y_ + (rh_ - H * 0.022f) * 0.35f), on ? white : r == 0 ? amber : IM_COL32(210, 215, 235, 255), txt);
         }
         float bx = p0.x + H * 0.03f, by = p1.y - H * 0.012f, bs = H * 0.02f;
@@ -5135,11 +5223,12 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     MFS("test_ticks");
     /* (2026-12-08, owner) the keyboard steers the Ranked Room, Tournament and Replays screens too (its own keys); not the
      * settings menu (F1), which reads the keyboard itself, nor the on-screen keyboard */
-    uint64_t kb = !g_open && !osk_active() ? nnhid_menu_kb_buttons() : 0;
+    uint64_t kb = !g_open && !osk_active() && !g_ct_on ? nnhid_menu_kb_buttons() : 0;
     uint64_t b = nnhid_menu_buttons() | kb, down = b & ~g_pad_prev;
     if (down & 0xffff) g_menu_kb = (down & kb & 0xffff) != 0;
     {   static int osk_was; int osk_now = osk_active();      /* (2026-12-08) the Enter that sent a chat message was not "+ ready" */
         if (osk_was && !osk_now) down = 0;
+        if (InterlockedExchange(&g_ct_end, 0)) down = 0;      /* (2026-12-09) the same for the chat box's Enter / Esc */
         osk_was = osk_now; }
     MFS("buttons");
     g_pad_prev = b;
@@ -5180,7 +5269,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     gc_pro_notice(); MFS("gc_pro_notice");
     firewall_notice(); MFS("firewall_notice");
 #ifndef _WIN32
-    if (!g_open) InterlockedExchange(&g_text_want, 0);      /* the window thread turns SDL's text input off */
+    if (!g_open) InterlockedExchange(&g_text_want, 0);      /* the window thread turns SDL's text input off (g_ct_on keeps it on) */
 #endif
     NetLadder score_ld;
 #ifdef _WIN32
