@@ -203,7 +203,7 @@ static void render(const Osk *k) {
         x += w;
     }
     text(g_f_small, grey, 160, OSK_H - 60, OSK_W - 320, 50,
-         L"Ⓐ type   Ⓑ delete   Ⓨ space   Ⓧ symbols   L / R cursor   ZL shift   + OK   − cancel", -1, DT_CENTER | DT_SINGLELINE);
+         L"Ⓐ type   Ⓑ delete   Ⓨ space   Ⓧ symbols   L / R cursor   ZL shift   + OK   − / Z cancel", -1, DT_CENTER | DT_SINGLELINE);
     GdiFlush();
 }
 
@@ -502,7 +502,7 @@ int osk_run(const wchar_t *header, const wchar_t *guide, const wchar_t *initial,
             if ((fire >> B_ZL & 1) || (fire >> B_LS & 1)) { k.page = k.page == 1 ? 0 : 1; k.shift_once = 0; }
             if (fire >> B_A & 1) press(&k, &done, &result);
             if (fire >> B_PLUS & 1) { if (try_ok(&k)) { done = 1; result = 1; } }
-            if (fire >> B_MINUS & 1) { done = 1; result = 0; }
+            if ((fire >> B_MINUS & 1) || (fire >> B_ZR & 1)) { done = 1; result = 0; }      /* (2026-12-08: a GameCube controller has no -: its Z, as in the Ranked Room) */
         }
         if (dirty) publish(&k);
         /* the game presents nothing while it waits here: present its last frame again with the keyboard, 30 times a second */

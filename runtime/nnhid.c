@@ -935,11 +935,12 @@ uint64_t nnhid_menu_buttons(void) {
     hid_setup();
     if (scripted_run() || !devices_live()) return 0;
     uint64_t b = 0;
-    int lx = 0, ly = 0;
+    int lx = 0, ly = 0, rx = 0, ry = 0;
     for (int id = 0; id < 8; id++) {
         if (sdl_on()) {
             NnPadState ps;
-            if (nnpad_get_menu(id, &ps)) { b |= ps.buttons; if (abs(ps.lx) > abs(lx)) lx = ps.lx; if (abs(ps.ly) > abs(ly)) ly = ps.ly; }      /* (2026-12-07) never waits (nnpad_sdl.c) */
+            if (nnpad_get_menu(id, &ps)) { b |= ps.buttons; if (abs(ps.lx) > abs(lx)) lx = ps.lx; if (abs(ps.ly) > abs(ly)) ly = ps.ly;
+                                           if (abs(ps.rx) > abs(rx)) rx = ps.rx; if (abs(ps.ry) > abs(ry)) ry = ps.ry; }      /* (2026-12-07) never waits (nnpad_sdl.c) */
             continue;
         }
         int slot = g_source[id];
@@ -957,6 +958,8 @@ uint64_t nnhid_menu_buttons(void) {
         if (g->rt >= 85) b |= 1ull << BTN_ZR;
         if (abs(g->lx) > abs(lx)) lx = g->lx;
         if (abs(g->ly) > abs(ly)) ly = g->ly;
+        if (abs(g->rx) > abs(rx)) rx = g->rx;
+        if (abs(g->ry) > abs(ry)) ry = g->ry;
         { XState ex; if (x_get_state_ex && !g_x_synth && x_get_state_ex((DWORD)slot, &ex) == 0 && (ex.pad.buttons & 0x0400)) b |= 1ull << 16; }      /* U1: Guide */
     }
     if (sdl_on()) { unsigned nnpad_menu_keys_nowait(void); unsigned k = nnpad_menu_keys_nowait(); b |= (uint64_t)(k & 1) << 16 | (uint64_t)(k >> 1 & 1) << 17; }
@@ -964,6 +967,12 @@ uint64_t nnhid_menu_buttons(void) {
     if (lx > STICK_MAX / 2) b |= 1ull << BTN_RIGHT;
     if (ly > STICK_MAX / 2) b |= 1ull << BTN_UP;
     if (ly < -STICK_MAX / 2) b |= 1ull << BTN_DOWN;
+    /* (2026-12-08, the Ranked Room's chat) the right stick (a GameCube's C stick) pushed far: bits 18 left, 19 up, 20 right,
+     * 21 down (menu.cpp B_RS_*); nothing else reads them */
+    if (rx < -STICK_MAX * 3 / 5) b |= 1ull << 18;
+    if (ry > STICK_MAX * 3 / 5) b |= 1ull << 19;
+    if (rx > STICK_MAX * 3 / 5) b |= 1ull << 20;
+    if (ry < -STICK_MAX * 3 / 5) b |= 1ull << 21;
     return b;
 }
 

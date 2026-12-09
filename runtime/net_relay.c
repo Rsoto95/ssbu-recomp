@@ -2300,6 +2300,17 @@ void net_arena_kick(const char *name) {
 #define T_HALL_STATE 42
 #define T_HALL_ROSTER 46                                /* (2026-12-05, lobby 2.5) the whole room: page u8, pages u8, members u8, n u8, n x {address u32, name[32], state u8, station u8, rank u8, rating u16} */
 #define T_HALL_LIST 45                                  /* (2026-12-04, lobby 2.1) the open halls: n u8 + n x {code[5], members u8, playing u8, name length u8, name} */
+#define T_HALL_CHAT 47                                  /* (2026-12-08, lobby 3.4) a chat message: cookie u64, nonce u32, length u8, UTF-8 */
+#define T_HALL_CHAT_LOG 48                              /* (lobby 3.4) chat lines: epoch u32, latest u32, n u8, n x {number u32, kind u8, name length u8, name, text length u8, text} */
+static SRWLOCK g_chat_lock = SRWLOCK_INIT;
+static NetChatLine g_chat[NET_CHAT_KEEP];               /* (g_chat_lock) oldest first */
+static int g_chat_n;
+static uint32_t g_chat_epoch, g_chat_max;               /* (g_chat_lock) the lobby's chat epoch, the highest line number held */
+static volatile LONG g_chat_ver;
+static char g_chat_out[256];                            /* (g_chat_lock) the message being sent, its nonce, sends left */
+static uint32_t g_chat_nonce;
+static volatile LONG g_chat_out_left;
+static uint64_t g_chat_tx;
 static SRWLOCK g_hall_lock = SRWLOCK_INIT;
 static NetHall g_hall;                                  /* (g_hall_lock) the lobby's last HALL_STATE */
 static char g_hall_want[6];                             /* (g_hall_lock) the hall this game is in or asks for ("" = the one it makes) */
@@ -2591,14 +2602,81 @@ void net_hall_op(int op, uint32_t arg, const char *code) {
     g_hall_tx = 0;
 }
 static void hall_send(int op, uint32_t arg) {           /* (client thread) */
-    uint8_t p[4 + 8 + 1 + 4 + 5];
+    uint8_t p[4 + 8 + 1 + 4 + 5 + 8];                   /* (lobby 3.4: + the last chat line held and the chat's epoch: the lobby sends the ones missing) */
     hdr(p, T_HALL);
     s64(p + 4, g_cookie);
     p[12] = (uint8_t)op;
     s32(p + 13, arg);
     AcquireSRWLockShared(&g_hall_lock); memcpy(p + 17, g_hall_want, 5); ReleaseSRWLockShared(&g_hall_lock);
+    AcquireSRWLockShared(&g_chat_lock); s32(p + 22, g_chat_max); s32(p + 26, g_chat_epoch); ReleaseSRWLockShared(&g_chat_lock);
     tx(p, sizeof p, &g_lobby);
 }
+/* ---------------------------------------------------------------- (2026-12-08, lobby 3.4) the Ranked Room's chat */
+int net_hall_chat_say(const char *utf8) {
+    static uint32_t ctr;
+    if (!net_online() || !g_hall_in || !utf8 || !utf8[0]) return 0;
+    AcquireSRWLockExclusive(&g_chat_lock);
+    size_t n = strlen(utf8);
+    if (n > 250) { n = 250; while (n && ((unsigned char)utf8[n] & 0xc0) == 0x80) n--; }      /* (cut on a character's start) */
+    memcpy(g_chat_out, utf8, n); g_chat_out[n] = 0;
+    g_chat_nonce = (uint32_t)ms_now() * 2654435761u ^ (++ctr * 40503u) ^ (uint32_t)GetCurrentProcessId();
+    ReleaseSRWLockExclusive(&g_chat_lock);
+    g_chat_tx = 0; InterlockedExchange(&g_chat_out_left, 3);      /* (3 times, 300 ms apart: the lobby keeps it once) */
+    say("hall chat: sending \"%.120s\"", utf8);
+    return 1;
+}
+static void chat_send(void) {                           /* (client thread) */
+    uint8_t p[4 + 8 + 4 + 1 + 256];
+    hdr(p, T_HALL_CHAT);
+    s64(p + 4, g_cookie);
+    AcquireSRWLockShared(&g_chat_lock);
+    size_t n = strlen(g_chat_out);
+    s32(p + 12, g_chat_nonce); p[16] = (uint8_t)n; memcpy(p + 17, g_chat_out, n);
+    ReleaseSRWLockShared(&g_chat_lock);
+    tx(p, (int)(17 + n), &g_lobby);
+}
+static void chat_log(const uint8_t *p, int n) {         /* (client thread) a HALL_CHAT_LOG body */
+    if (n < 9) return;
+    uint32_t ep = g32(p);
+    int k = p[8], o = 9, added = 0;
+    AcquireSRWLockExclusive(&g_chat_lock);
+    if (ep != g_chat_epoch) { g_chat_epoch = ep; g_chat_n = 0; g_chat_max = 0; }      /* (the lobby started again: its lines only) */
+    for (int i = 0; i < k; i++) {
+        if (o + 6 > n) break;
+        NetChatLine L; memset(&L, 0, sizeof L);
+        L.seq = g32(p + o); L.kind = p[o + 4];
+        int nl = p[o + 5]; o += 6;
+        if (o + nl + 1 > n) break;
+        memcpy(L.name, p + o, nl > 32 ? 32 : nl); o += nl;
+        int tl = p[o++];
+        if (o + tl > n) break;
+        memcpy(L.text, p + o, tl > 255 ? 255 : tl); o += tl;
+        for (char *c = L.name; *c; c++) if ((unsigned char)*c < 32) *c = ' ';
+        for (char *c = L.text; *c; c++) if ((unsigned char)*c < 32) *c = ' ';
+        int at = g_chat_n;                              /* where it goes: after every numbered line below it (a line to this player only: at the end) */
+        if (L.seq) {
+            int dup = 0;
+            for (int j = 0; j < g_chat_n; j++) if (g_chat[j].seq == L.seq) dup = 1;
+            if (dup) continue;
+            if (L.seq < g_chat_max) { at = 0; for (int j = 0; j < g_chat_n; j++) if (g_chat[j].seq && g_chat[j].seq < L.seq) at = j + 1; }
+            if (L.seq > g_chat_max) g_chat_max = L.seq;
+        }
+        if (g_chat_n == NET_CHAT_KEEP) { memmove(g_chat, g_chat + 1, sizeof g_chat[0] * (NET_CHAT_KEEP - 1)); g_chat_n--; if (at > 0) at--; }
+        memmove(g_chat + at + 1, g_chat + at, sizeof g_chat[0] * (size_t)(g_chat_n - at));
+        g_chat[at] = L; g_chat_n++; added++;
+        say("hall chat: %s%s%s", L.name, L.name[0] ? ": " : "", L.text);
+    }
+    ReleaseSRWLockExclusive(&g_chat_lock);
+    if (added) InterlockedIncrement(&g_chat_ver);
+}
+int net_hall_chat_get(NetChatLine *out, int max) {
+    AcquireSRWLockShared(&g_chat_lock);
+    int n = g_chat_n < max ? g_chat_n : max;
+    memcpy(out, g_chat + (g_chat_n - n), sizeof g_chat[0] * (size_t)n);
+    ReleaseSRWLockShared(&g_chat_lock);
+    return n;
+}
+long net_hall_chat_version(void) { return g_chat_ver; }
 /* TEST ONLY: SSBU_HALL_TEST=make | <code> | list (this game makes a hall / enters that one / (2026-12-04) the first one of the
  * lobby's list of open halls, as soon as it is in the lobby), SSBU_HALL_TEST_READY=<s> (its station full, it gets ready
  * s seconds later, as + on the hall's screen),
@@ -2622,6 +2700,7 @@ static void hall_test(uint64_t t) {
 }
 static void hall_tick(uint64_t t) {                     /* (client thread, joined) */
     hall_test(t);
+    if (g_chat_out_left > 0 && g_hall_in && t - g_chat_tx >= 300) { chat_send(); g_chat_tx = t; InterlockedDecrement(&g_chat_out_left); }      /* (lobby 3.4) */
     if (!gfx_hall() && g_hall_in) net_hall_op(NET_HALL_LEAVE, 0, "");      /* (turned off in F1 while in a hall: out of it) */
     if (g_hall_op_left > 0) {
         if (t - g_hall_tx >= 300) { hall_send((int)g_hall_op, g_hall_arg); g_hall_tx = t; InterlockedDecrement(&g_hall_op_left); }
@@ -3951,6 +4030,9 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_HALL_LIST:
             if (g_joined) hall_list(buf + 4, n - 4);
+            break;
+        case T_HALL_CHAT_LOG:                           /* (lobby 3.4) */
+            if (g_joined) chat_log(buf + 4, n - 4);
             break;
         case T_HALL_ROSTER:
             if (g_joined) hall_roster(buf + 4, n - 4);
