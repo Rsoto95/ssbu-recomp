@@ -1195,7 +1195,7 @@ int nnpad_tool(int argc, char **argv) {
 }
 
 /* ================================================================ self-test (SSBU_PAD_SELFTEST=1): SDL virtual joysticks, no physical pad */
-static struct { Uint16 lo, hi; int calls, led_r, led_g, led_b, pidx; } g_vj[16];
+static struct { volatile Uint16 lo, hi; volatile int calls; int led_r, led_g, led_b, pidx; } g_vj[16];
 static bool SDLCALL vj_rumble(void *u, Uint16 lo, Uint16 hi) { int i = (int)(intptr_t)u; g_vj[i].lo = lo; g_vj[i].hi = hi; g_vj[i].calls++; return true; }
 static bool SDLCALL vj_led(void *u, Uint8 r, Uint8 g, Uint8 b) { int i = (int)(intptr_t)u; g_vj[i].led_r = r; g_vj[i].led_g = g; g_vj[i].led_b = b; return true; }
 static void SDLCALL vj_pidx(void *u, int p) { g_vj[(int)(intptr_t)u].pidx = p; }
@@ -1219,6 +1219,14 @@ static void settle(void) { Sleep(5); nnpad_poll(1); }      /* (5 ms: each read b
 static void vj_clear(SDL_Joystick *j, int n_btn, int n_ax) { for (int i = 0; i < n_btn; i++) SDL_SetJoystickVirtualButton(j, i, false); for (int i = 0; i < n_ax; i++) SDL_SetJoystickVirtualAxis(j, i, n_ax == 6 && (i == 4 || i == 5) ? -32768 : 0); }   /* a virtual trigger rests at the bottom of its raw range */
 static void write_text(const char *path, const char *text) { FILE *f = fopen(path, "wb"); if (f) { fputs(text, f); fclose(f); } }
 static int near_(int a, int b, int tol) { return abs(a - b) <= tol; }
+/* (2026-12-07) the rumble is sent by rumble_thread: wait for the pad's callback and its values, do not read them before it ran */
+static int rumble_wait(int idx, Uint16 lo, Uint16 hi, int calls_before) {
+    for (int i = 0; i < 200; i++) {
+        if (g_vj[idx].calls > calls_before && g_vj[idx].lo == lo && g_vj[idx].hi == hi) return 1;
+        Sleep(1);
+    }
+    return 0;
+}
 
 int nnpad_selftest(const NnHidHooks *h) {
     char path[MAX_PATH], guid0[40];
@@ -1306,10 +1314,12 @@ int nnpad_selftest(const NnHidHooks *h) {
             if (!(rest && full)) printf("    rest=%d full=%d triggers %u %u buttons %llx\n", rest, full, trig[0], trig[1], (unsigned long long)gb);
             check(rest && full, "GameCube adapter: analog triggers 0..0x7fff in the state (full / half / rest), no ZL / ZR button from them");
             SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768); SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768);
+            int rc = g_vj[13].calls;
             h->gc_erm((uint32_t)p, 1);
-            check(g_vj[13].lo == 65535 && g_vj[13].hi == 65535, "GameCube adapter: rumble command Start reaches the controller's motor");
+            check(rumble_wait(13, 65535, 65535, rc), "GameCube adapter: rumble command Start reaches the controller's motor");
+            rc = g_vj[13].calls;
             h->gc_erm((uint32_t)p, 0);
-            check(g_vj[13].lo == 0 && g_vj[13].hi == 0, "GameCube adapter: rumble command Stop stops it");
+            check(rumble_wait(13, 0, 0, rc), "GameCube adapter: rumble command Stop stops it");
             Sleep(1100); write_text(path, "[general]\r\ngamecube_style = pro\r\n"); Sleep(1100); nnpad_poll(1);
             check(h->style((uint32_t)p) == 1 && !nnpad_gc_native(), "GameCube adapter: gamecube_style = pro shows it to the game as a Pro Controller");
             Sleep(1100); write_text(path, "[general]\r\n"); Sleep(1100); nnpad_poll(1);
@@ -1399,10 +1409,12 @@ int nnpad_selftest(const NnHidHooks *h) {
 
     /* ---- rumble, six-axis */
     {
+        int rc = g_vj[0].calls;
         h->vibrate(0, 0.5f, 0.25f);
-        check(g_vj[0].calls > 0 && near_(g_vj[0].lo, 32767, 2) && near_(g_vj[0].hi, 16383, 2), "rumble: the game's low band 0.5 / high band 0.25 reach the pad as 32767 / 16383");
+        check(rumble_wait(0, 32767, 16383, rc), "rumble: the game's low band 0.5 / high band 0.25 reach the pad as 32767 / 16383");
+        rc = g_vj[0].calls;
         h->vibrate(0, 0, 0);
-        check(g_vj[0].lo == 0 && g_vj[0].hi == 0, "rumble stop reaches the pad");
+        check(rumble_wait(0, 0, 0, rc), "rumble stop reaches the pad");
         float a[3] = {9, 9, 9}, g[3] = {9, 9, 9}; int rest = 0;
         float acc[3] = {0, 0, SDL_STANDARD_GRAVITY}, gy[3] = {0, 0, 0};
         SDL_SendJoystickVirtualSensorData(js[0], SDL_SENSOR_ACCEL, SDL_GetTicksNS(), acc, 3);
@@ -1476,8 +1488,10 @@ int nnpad_selftest(const NnHidHooks *h) {
         SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTY, -32768); settle(); h->state(0, &btn, st, &attr);
         check(st[1] == -32767, "remap: invert.LY = on flips the up/down axis");
         SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTY, 0);
+        int rc = g_vj[0].calls;
         h->vibrate(0, 1.0f, 1.0f);
-        check(g_vj[0].lo == 0 && g_vj[0].hi == 0, "rumble = off for this device: nothing reaches the pad");
+        Sleep(50);                                      /* the send is a thread now: give it the time to (wrongly) arrive */
+        check(g_vj[0].calls == rc && g_vj[0].lo == 0 && g_vj[0].hi == 0, "rumble = off for this device: nothing reaches the pad");
         /* writer used by --pad-map: write a mapping, reload, effect */
         {
             Dev dd; DevCfg c;
