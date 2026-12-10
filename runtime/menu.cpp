@@ -3675,6 +3675,31 @@ static void draw_hall_screen(void) {
     /* ---- the players (2026-12-05, owner: "every connected player, with their medal and rating, and a scrollbar"; lobby 2.5) */
     const int MV = 5;                                    /* rows shown at a time (2026-12-08: 7 before the chat took the room under the list) */
     const float x1 = W * 0.515f, mh = H * 0.052f, mgap = H * 0.007f, ly0 = top + H * 0.045f;
+    {   /* (2026-12-09, owner: "añadir el link de la ladder en el ranked room para que la gente sepa como va, que sea visible")
+         * a gold pill over the players' list, under the header; a click opens it in the browser */
+        static const char *url = "https://sotosmashclub.com/ladder";
+        const char *lab = "RANKING EN VIVO:", *addr = "sotosmashclub.com/ladder";
+        const float ls = H * 0.022f, pw = hs_w(f, ls, lab) + hs_w(f, ls, addr) + ls * 2.2f;
+        ImVec2 a_(x1 + cw - pw, H * 0.124f), b_(x1 + cw, H * 0.124f + ls * 1.35f);
+        ImVec2 mp_ = io.MousePos;
+        int hov = !h.from && mp_.x >= a_.x && mp_.x <= b_.x && mp_.y >= a_.y && mp_.y <= b_.y;
+        hs_slant(dl, a_, b_, ls * 0.35f, hov ? IM_COL32(255, 215, 100, 255) : IM_COL32(255, 191, 64, 255), hov ? IM_COL32(240, 160, 40, 255) : IM_COL32(210, 130, 20, 255));
+        float tx_ = a_.x + ls * 0.8f, ty_ = a_.y + ls * 0.17f;
+        dl->AddText(f, ls, ImVec2(tx_, ty_), IM_COL32(60, 20, 0, 255), lab);
+        tx_ += hs_w(f, ls, lab) + ls * 0.5f;
+        dl->AddText(f, ls, ImVec2(tx_, ty_), IM_COL32(20, 12, 40, 255), addr);
+        dl->AddLine(ImVec2(tx_, ty_ + ls * 1.02f), ImVec2(tx_ + hs_w(f, ls, addr), ty_ + ls * 1.02f), IM_COL32(20, 12, 40, 255), H * 0.0015f);
+        if (hov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (io.MouseClicked[0]) {
+#ifdef _WIN32
+                ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
+#else
+                SDL_OpenURL(url);
+#endif
+            }
+        }
+    }
     snprintf(t, sizeof t, "Players in the room: %d / 100", h.total > h.nmembers ? h.total : h.nmembers);
     dl->AddText(f, H * 0.024f, ImVec2(x1 + cw - hs_w(f, H * 0.024f, t), top + H * 0.008f), dim, t);
     static int mtop, last_sel = -1;
