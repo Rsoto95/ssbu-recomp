@@ -3106,6 +3106,7 @@ static const char *const k_chat_quick[] = {"GG", "\xC2\xA1" "Buena pelea!", "\xC
 #define CHAT_QUICK ((int)(sizeof k_chat_quick / sizeof k_chat_quick[0]))
 #define B_RS_ANY (BIT(B_RS_LEFT) | BIT(B_RS_UP) | BIT(B_RS_RIGHT) | BIT(B_RS_DOWN))
 static int g_chat_panel, g_chat_row;                    /* the quick messages are open; the row under the cursor (0: write a message) */
+static int g_chat_scroll;                               /* (2026-12-09) the chat's rows hidden under the bottom (0: the newest shown) */
 static DWORD WINAPI chat_osk_thread(LPVOID) {             /* the on-screen keyboard blocks: not on the render thread */
     wchar_t out[NET_CHAT_MOST + 8] = L"";
     int r = osk_run(L"Message to the Ranked Room", L"Write your message. Enter (or +): send.   Esc (or - / Z): cancel.", L"", NET_CHAT_MOST, 1, 0, out);
@@ -3165,7 +3166,7 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         char u[512]; ct_text(u, sizeof u);
         if (u[0] && g_hall_open && in) { net_hall_chat_say(u); printf("menu: hall screen: chat message sent (%d bytes, typed in the chat box)\n", (int)strlen(u)); fflush(stdout); }
     }
-    if (!g_hall_open) { g_hs_pick_open = 0; g_hs_stage_open = 0; g_hs_ctl_open = 0; g_hs_ask_watch = 0; g_hs_ask_unqueue = 0; g_hs_ask_leave = 0; g_hs_ask_join = 0; g_chat_panel = 0; ct_stop("the room's screen closed"); return; }
+    if (!g_hall_open) { g_hs_pick_open = 0; g_hs_stage_open = 0; g_hs_ctl_open = 0; g_hs_ask_watch = 0; g_hs_ask_unqueue = 0; g_hs_ask_leave = 0; g_hs_ask_join = 0; g_chat_panel = 0; g_chat_scroll = 0; ct_stop("the room's screen closed"); return; }
     if (InterlockedExchange(&g_chat_fail, 0)) hs_toast("Typing is not possible here: use the quick messages (right stick)", IM_COL32(255, 120, 90, 255));
     if (g_ct_on) {                                       /* typing: the controller's B cancels; nothing else until it ends */
         if (h.from) ct_stop("a challenge came");
@@ -3261,7 +3262,8 @@ static void hall_screen_tick(uint64_t b, uint64_t down) {
         return;
     }
     if (!h.from && chat_req) { ct_start(); return; }      /* (2026-12-09: in the chat box itself) */      /* (2026-12-08) the chat: T writes, the right stick opens the quick messages */
-    if (!h.from && (down & B_RS_ANY)) { g_chat_panel = 1; g_chat_row = 1; return; }
+    if (!h.from && (down & (BIT(B_RS_UP) | BIT(B_RS_DOWN)))) { g_chat_scroll += (down & BIT(B_RS_UP)) ? 3 : -3; if (g_chat_scroll < 0) g_chat_scroll = 0; return; }      /* (2026-12-09, owner: "the chat cannot be scrolled") up: older lines */
+    if (!h.from && (down & (BIT(B_RS_LEFT) | BIT(B_RS_RIGHT)))) { g_chat_panel = 1; g_chat_row = 1; return; }
     if (h.from) {                                        /* a challenge to answer: nothing else until it is */
         if (down & BIT(B_A)) { net_hall_op(NET_HALL_ACCEPT, h.from, ""); printf("menu: hall screen: challenge of %s accepted\n", h.from_name); fflush(stdout); }
         else if (down & BIT(B_B)) { net_hall_op(NET_HALL_DECLINE, h.from, ""); printf("menu: hall screen: challenge of %s declined\n", h.from_name); fflush(stdout); }
@@ -3672,6 +3674,30 @@ static void draw_hall_screen(void) {
         }
     }
     if (nslots > 4) { snprintf(t, sizeof t, "%d - %d of %d", first + 1, first + 4, nslots); dl->AddText(f, H * 0.02f, ImVec2(x0, top + rh * 4 - H * 0.004f), dim, t); }
+    if (nslots > 4) {   /* (2026-12-09, owner: "a scrollbar on the stations too, we do not know where we are") as the players' list's:
+                         * it shows which part of the stations is in view; drag it, click its track, or the wheel over the stations
+                         * (the cursor follows, so the view stays where it is put) */
+        const int smax = nslots - 4;
+        const float tx = x0 + cw + H * 0.012f, tw = H * 0.009f, th = rh * 4 - H * 0.03f;
+        ImVec2 mp = io.MousePos;
+        if (io.MouseWheel != 0.0f && mp.x >= x0 && mp.x <= tx + tw * 2.0f && mp.y >= top && mp.y <= top + th) {
+            int nf = first - (io.MouseWheel > 0 ? 1 : -1); if (nf < 0) nf = 0; if (nf > smax) nf = smax;
+            g_hs_row[0] = nf == 0 ? 0 : nf + 3; g_hs_col = 0;      /* (the view follows the cursor: at its bottom row, or the top) */
+        }
+        dl->AddRectFilled(ImVec2(tx, top), ImVec2(tx + tw, top + th), IM_COL32(20, 20, 44, 220), tw * 0.5f);
+        float kh = th * 4.0f / (float)nslots; if (kh < H * 0.03f) kh = H * 0.03f;
+        float ky = top + (th - kh) * (smax ? (float)first / (float)smax : 0.0f);
+        int over = mp.x >= tx - tw && mp.x <= tx + tw * 2.0f && mp.y >= top && mp.y <= top + th;
+        static int sdrag;
+        if (over && io.MouseClicked[0]) sdrag = 1;
+        if (!io.MouseDown[0]) sdrag = 0;
+        if (sdrag && th > kh) {
+            float r = (mp.y - top - kh * 0.5f) / (th - kh); if (r < 0) r = 0; if (r > 1) r = 1;
+            int nf = (int)(r * (float)smax + 0.5f);
+            if (nf != first) { g_hs_row[0] = nf == 0 ? 0 : nf + 3; g_hs_col = 0; }      /* (the view follows the cursor: row r >= 4 shows r - 3 .. r) */
+        }
+        dl->AddRectFilled(ImVec2(tx, ky), ImVec2(tx + tw, ky + kh), sdrag || over ? white : IM_COL32(150, 140, 230, 255), tw * 0.5f);
+    }
     /* ---- the players (2026-12-05, owner: "every connected player, with their medal and rating, and a scrollbar"; lobby 2.5) */
     const int MV = 5;                                    /* rows shown at a time (2026-12-08: 7 before the chat took the room under the list) */
     const float x1 = W * 0.515f, mh = H * 0.052f, mgap = H * 0.007f, ly0 = top + H * 0.045f;
@@ -3862,10 +3888,11 @@ static void draw_hall_screen(void) {
         int maxl = (int)((hint_y - top_) / step);
         if (maxl > 24) maxl = 24;
         struct ChatRow { const char *b, *e; const char *name; float indent; ImU32 col, ncol; };
-        ChatRow rows_[24]; int nr = 0;
+        static ChatRow rows_[NET_CHAT_KEEP * 8]; int nr = 0;     /* (2026-12-09) every line's rows, newest first: the scroll picks maxl of them */
+        const int rmax = NET_CHAT_KEEP * 8;
         const char *me_ = net_hall_name(&h, h.me);
         static char names_[NET_CHAT_KEEP][40];
-        for (int i = n - 1; i >= 0 && nr < maxl; i--) {
+        for (int i = n - 1; i >= 0 && nr < rmax; i--) {
             const NetChatLine *L = &cl[i];
             ImU32 col = L->kind == 2 ? amber : L->kind == 1 ? green : white;
             ImU32 ncol = me_ && me_[0] && !strcmp(L->name, me_) ? gold : IM_COL32(120, 200, 255, 255);
@@ -3881,18 +3908,44 @@ static void draw_hall_screen(void) {
                 p_ = w_; while (p_ < end && *p_ == ' ') p_++;
             }
             if (!ns) { segs[0][0] = segs[0][1] = end; ns = 1; }
-            for (int k = ns - 1; k >= 0 && nr < maxl; k--) {
+            for (int k = ns - 1; k >= 0 && nr < rmax; k--) {
                 ChatRow r_ = {segs[k][0], segs[k][1], k == 0 && L->name[0] ? names_[i] : NULL, ind, col, ncol};
                 rows_[nr++] = r_;
             }
         }
-        for (int k = 0; k < nr; k++) {
-            const ChatRow *r_ = &rows_[k];
+        {   /* (2026-12-09, owner: "the chat cannot be scrolled") the mouse wheel over the chat, Page Up / Page Down, the right
+             * stick up / down (hall_screen_input): older lines; the newest come back at 0 */
+            if (io.MouseWheel != 0.0f && io.MousePos.x >= ix && io.MousePos.x <= ix + cwid + H * 0.03f && io.MousePos.y >= top_ && io.MousePos.y <= hint_y + H * 0.03f)
+                g_chat_scroll += io.MouseWheel > 0 ? 3 : -3;
+            if (ImGui::IsKeyPressed(ImGuiKey_PageUp)) g_chat_scroll += maxl - 1;
+            if (ImGui::IsKeyPressed(ImGuiKey_PageDown)) g_chat_scroll -= maxl - 1;
+            int most = nr - maxl; if (most < 0) most = 0;
+            if (g_chat_scroll > most) g_chat_scroll = most;
+            if (g_chat_scroll < 0) g_chat_scroll = 0;
+        }
+        const int skip = g_chat_scroll;
+        for (int k = 0; k < maxl && skip + k < nr; k++) {
+            const ChatRow *r_ = &rows_[skip + k];
             float y_ = hint_y - step * (float)(k + 1);
             if (r_->name) dl->AddText(f, cs, ImVec2(ix, y_), r_->ncol, r_->name);
             dl->AddText(f, cs, ImVec2(ix + r_->indent, y_), r_->col, r_->b, r_->e);
         }
         if (!n) { const char *e_ = "No messages yet. Say hello!"; dl->AddText(f, cs, ImVec2(ix + (cwid - hs_w(f, cs, e_)) * 0.5f, (top_ + hint_y) * 0.5f - cs), dim, e_); }
+        if (nr > maxl) {   /* (2026-12-09, owner: "put a scrollbar on it") the chat's scrollbar: the top is the oldest line kept;
+                            * drag it or click its track */
+            const int most = nr - maxl;
+            const float tx = ix + cwid + H * 0.004f, tw = H * 0.008f, ty = top_, th = hint_y - top_;
+            dl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tw, ty + th), IM_COL32(20, 20, 44, 220), tw * 0.5f);
+            float kh = th * (float)maxl / (float)nr; if (kh < H * 0.025f) kh = H * 0.025f;
+            float ky = ty + (th - kh) * ((float)(most - skip) / (float)most);
+            ImVec2 mp = io.MousePos;
+            int over = mp.x >= tx - tw && mp.x <= tx + tw * 2.0f && mp.y >= ty && mp.y <= ty + th;
+            static int cdrag;
+            if (over && io.MouseClicked[0]) cdrag = 1;
+            if (!io.MouseDown[0]) cdrag = 0;
+            if (cdrag && th > kh) { float r = (mp.y - ty - kh * 0.5f) / (th - kh); if (r < 0) r = 0; if (r > 1) r = 1; g_chat_scroll = most - (int)(r * (float)most + 0.5f); }
+            dl->AddRectFilled(ImVec2(tx, ky), ImVec2(tx + tw, ky + kh), cdrag || over ? white : IM_COL32(150, 140, 230, 255), tw * 0.5f);
+        }
         if (g_ct_on) {                                   /* (2026-12-09) the line being typed, with its cursor */
             char typed[512]; ct_text(typed, sizeof typed);
             const float bs_ = H * 0.0205f, by0 = hint_y + H * 0.002f, by1 = by0 + H * 0.028f, bx1 = ix + cwid;
@@ -3908,7 +3961,8 @@ static void draw_hall_screen(void) {
             dl->AddText(f, bs_, ImVec2(tx, ty), white, show);
             if (fmod(ImGui::GetTime(), 1.0) < 0.6) { float cx = tx + hs_w(f, bs_, show) + H * 0.002f; dl->AddLine(ImVec2(cx, ty), ImVec2(cx, ty + bs_), gold, H * 0.0025f); }
         } else {
-            const char *hint = "Chat:  T  write a message     Right stick (C stick)  quick messages";
+            const char *hint = skip > 0 ? "Chat (scrolled up):  Right stick down / mouse wheel / Page Down  back to the newest"
+                                            : "Chat:  T  write     Right stick left/right  quick messages     up/down (or mouse wheel)  scroll";
             hs_fit(cut, sizeof cut, f, H * 0.018f, cwid, hint);
             dl->AddText(f, H * 0.018f, ImVec2(ix, hint_y + H * 0.006f), IM_COL32(150, 160, 200, 230), cut);
         }
