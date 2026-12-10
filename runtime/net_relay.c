@@ -1387,6 +1387,18 @@ int net_relay_path_rtt_ms(void) {                       /* (2026-12-02) the roun
     int a = relay_rtt(), b = g_peer_relay_rtt;
     return a >= 0 && b >= 0 ? a + b : -1;
 }
+/* (2026-12-09, owner: "como podemos hacer para que me ponga en relay por miami cuando sea necesario?" and "que este cambio sea
+ * solo para mi ahorita") only in a match of the owner's (net_session.c RB_OWNER_NAME, rbn_owner_match): both games ping the
+ * relay and register there for the whole match, not only without a direct path. The owner's game alone decides
+ * (net_session.c opp_path_learn: the direct path jittered in the last match against this opponent): it sends through the
+ * relay (net_relay_prefer for that pairing); the other game follows while the owner's messages come through it
+ * (g_relay_follow). Both still send 1 message in 30 the direct way, so the direct path stays open and is there to go back to.
+ * Any other match: as before (the relay only without a direct path). */
+static volatile LONG64 g_relay_data_rx_ms;             /* (2026-12-02) when the opponent's last message came through the relay */
+static volatile LONG g_relay_pref_peer, g_relay_pref_on, g_relay_follow;
+void net_relay_prefer(uint32_t peer, int on) { InterlockedExchange(&g_relay_pref_peer, (LONG)peer); InterlockedExchange(&g_relay_pref_on, on ? 1 : 0); }
+static int relay_pref_now(uint32_t mp) { return g_relay_pref_on && mp && (uint32_t)g_relay_pref_peer == mp; }
+int net_relay_preferred(void) { return relay_pref_now(g_rb_match_peer) && relay_rtt() >= 0; }      /* net_session.c: the auto delay from its round trip */
 static void relay_tick(uint64_t t) {                    /* (client thread, joined) */
     static uint64_t last_ping, last_reg;
     static int started;
@@ -1404,7 +1416,10 @@ static void relay_tick(uint64_t t) {                    /* (client thread, joine
     int sending = g_rbd_first_tx != 0;
     if (mp != ping_mp || (was_sending && !sending)) ping_pair_at = t;     /* a new pairing (rbd_set clears the first send) */
     ping_mp = mp; was_sending = sending;
-    int want_ping = mp && !rb_direct_both() && (t - (uint64_t)g_rbd_last_tx < 2000 || (!sending && t - ping_pair_at < 60000));
+    int rbn_owner_match(void), rbn_i_am_owner(void);
+    int own = mp && rbn_owner_match(), pref = relay_pref_now(mp);
+    int follow = own && !rbn_i_am_owner() && g_relay_data_rx_ms && t - (uint64_t)g_relay_data_rx_ms < 1500;
+    int want_ping = mp && (!rb_direct_both() || own) && (t - (uint64_t)g_rbd_last_tx < 2000 || (!sending && t - ping_pair_at < 60000));
     if (want_ping && (!pinging || t - last_ping >= 1000)) { uint8_t p[12]; hdr(p, T_RLY_PING); s64(p + 4, t); last_ping = t; tx(p, sizeof p, &g_relay); }
     pinging = want_ping;
     /* (2026-12-02, Lenzzz vs Hitboy at ~250 ms through Queretaro, the relay never used) the NAT message of the pairing went
@@ -1414,18 +1429,21 @@ static void relay_tick(uint64_t t) {                    /* (client thread, joine
     if (want_ping && relay_rtt() >= 0 && (told_mp != mp || told_rr < 0 || t - told_at >= 5000)) {
         nat_tell(mp); told_mp = mp; told_at = t; told_rr = relay_rtt();
     } else if (told_mp != mp) { told_mp = mp; told_rr = -1; told_at = t; }
-    int use = mp && !rb_direct_both() && relay_better() && t - (uint64_t)g_rbd_last_tx < 2000;
+    int use = mp && (!rb_direct_both() || pref || follow) && relay_better() && t - (uint64_t)g_rbd_last_tx < 2000;
+    if (follow != (int)g_relay_follow) {
+        InterlockedExchange(&g_relay_follow, follow);
+        say(follow ? "relay: the owner's game sends this match through the relay: this game too" : "relay: the owner's messages no longer come through the relay: this game sends the usual way");
+    }
     if (use != (int)g_relay_used) {
         InterlockedExchange(&g_relay_used, use);
         say(use ? "relay: the match goes through the relay %s (round trips: relay %d + %d ms, lobby %d + %d ms)" : "relay: the match no longer goes through the relay %s (%d + %d / %d + %d ms)",
             g_relay_name, relay_rtt(), (int)g_peer_relay_rtt, (int)g_ping, (int)g_peer_lobby_rtt);
     }
-    if (use && t - last_reg >= 1000) {
+    if ((use || (own && want_ping)) && t - last_reg >= 1000) {      /* (an owner's match: registered all along, see above) */
         uint8_t p[16]; hdr(p, T_RLY_REG); s32(p + 4, ntohl(g_lobby.sin_addr.s_addr)); s32(p + 8, g_ip); s32(p + 12, mp);
         last_reg = t; tx(p, sizeof p, &g_relay);
     }
 }
-static volatile LONG64 g_relay_data_rx_ms;             /* (2026-12-02) when the opponent's last message came through the relay */
 static int relay_send(uint32_t dst, const void *msg, int n) {  /* 1 = sent through the relay AND the opponent is there */
     if (!g_relay_used || !g_relay.sin_port || dst != g_rb_match_peer || n > 1400) return 0;
     uint8_t b[1500];
@@ -1445,6 +1463,7 @@ static void relay_rx(const uint8_t *b, int n) {         /* (client thread) a dat
     g_rb_peer = from;
     rbn_rx_one(b + 16, n - 16);
 }
+int net_relay_in_use(void) { return g_relay_used && g_relay_data_rx_ms && ms_now() - (uint64_t)g_relay_data_rx_ms < 1500; }      /* (2026-12-09) net_session.c opp_path_learn */
 
 /* (2026-12-02, Kaine vs Porky at 200 ms through the relay when they are ~20 ms apart) a provider that hands out its public
  * addresses from a pool: Kaine's router went out as 154.12.109.158 to the lobby and as .157 to the other servers, so the
@@ -1503,6 +1522,11 @@ int net_rb_send(const void *p, int n) {
     if (!dst && g_mode == NET_MODE_LOBBY && !_stricmp(g_code, "public")) { InterlockedIncrement(&g_rb_nodst); return 0; }
     if (dst && dst != g_rb_dst_said) { char a[16]; g_rb_dst_said = dst; printf("[rbnet] rollback messages go to %s (%s)\n", ip_text(dst, a), room ? "the other player of this Local Wireless room" : dst == g_rb_match_peer ? "the opponent the lobby found" : "the game that wrote to this one"); fflush(stdout); }
     uint8_t b[1500];
+    /* (2026-12-09) an owner's match sent through the relay on purpose (relay_tick): the relay first, 1 in 30 the direct way too */
+    if (dst && !room && dst == g_rb_match_peer && (g_relay_follow || relay_pref_now(dst)) && relay_send(dst, p, n)) {
+        static unsigned rf;
+        if (++rf % 30) return 1;
+    }
     if (dst && !room && dst == g_rb_match_peer) {       /* (direct) straight to the opponent */
         struct sockaddr_in at; uint32_t peer;
         AcquireSRWLockShared(&g_rbd_lock); at = g_rbd_at; peer = g_rbd_peer; ReleaseSRWLockShared(&g_rbd_lock);

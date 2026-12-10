@@ -106,3 +106,6 @@ void net_hall_parked(uint64_t chara, int by_pilot) { (void)chara; (void)by_pilot
 void net_arena_create(void) {}
 void net_arena_close(void) {}
 void net_arena_kick(const char *name) { (void)name; }
+void net_relay_prefer(uint32_t peer, int on) { (void)peer; (void)on; }      /* (2026-12-09) net_session.c: an owner's match through the relay */
+int net_relay_preferred(void) { return 0; }
+int net_relay_in_use(void) { return 0; }

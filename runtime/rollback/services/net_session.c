@@ -144,12 +144,33 @@ static int g_hs_delay;
 /* (2026-11-05, owner) Auto (0) at every start; F1 > Gameplay may pick a number for the session (gfx_input_delay, never saved);
  * SSBU_RB_NET_DELAY (tests) wins. The match takes the larger of the two; an Auto side counts as the host's measured delay */
 static int opp_floor(void);
-static int my_delay(void) { int d = g_delay_cfg >= 0 ? g_delay_cfg : gfx_input_delay(); if (d <= 0 && g_delay_cfg < 0) d = opp_floor(); return d < 0 ? 0 : d > 12 ? 12 : d; }
+static int owner_match(void);
+static int opp_relay_pref(void);
+/* (2026-12-09) in a match of the owner's no learned floor (opp_floor) on either game: his Auto is the round trip's (hs_auto_delay) */
+static int my_delay(void) { int d = g_delay_cfg >= 0 ? g_delay_cfg : gfx_input_delay(); if (d <= 0 && g_delay_cfg < 0) d = owner_match() ? 0 : opp_floor(); return d < 0 ? 0 : d > 12 ? 12 : d; }
 /* (2026-11-03) the host resolves "auto" (0) from the round trip it measured, so both games play with the same number (before, each
  * game chose its own from its own round trip at the match start: two numbers near a boundary differed); -1 = no round trip yet */
 static int hs_auto_delay(int dm, int dp, uint64_t waited_ms);
 static char g_hs_opp[64];                               /* (2026-11-05) the opponent the lobby found for this set-up ("" = not known) */
 const char *rbn_opp_name(void) { return g_hs_opp; }      /* (2026-12-05) replay.c */
+/* (2026-12-09, owner: "que este cambio sea solo para mí ahorita, así no afecta a nadie más por si hay errores" and "cuando yo
+ * tenga auto siempre se juegue en auto independientemente de lo que tenga el otro, pero solo conmigo") two rules that hold only
+ * in a match where one of the two players is the owner, on both games (each game checks its own name and the opponent's):
+ *  - his Auto wins: the match is played at the delay of the round trip, whatever number the other player set, and no learned
+ *    floor (opp_floor) raises it; the in-match raise (delay_adjust) still adds its frames when pads come late
+ *  - the Miami relay when the direct path jitters (opp_path_learn, net_relay.c relay_tick)
+ * Every other match is played exactly as before. An older game on the other side keeps its own rules (the larger delay). */
+#define RB_OWNER_NAME "thelordsoto13"
+static int name_is_owner(const char *s) {
+    const char *o = RB_OWNER_NAME;
+    if (!s) return 0;
+    for (; *s && *o; s++, o++) { char c = *s >= 'A' && *s <= 'Z' ? (char)(*s - 'A' + 'a') : *s; if (c != *o) return 0; }
+    return !*s && !*o;
+}
+static int i_am_owner(void) { const char *net_my_name(void); return name_is_owner(net_my_name()); }
+static int owner_match(void) { return i_am_owner() || name_is_owner(g_hs_opp); }
+int rbn_owner_match(void) { return owner_match(); }     /* net_relay.c relay_tick */
+int rbn_i_am_owner(void) { return i_am_owner(); }
 static volatile LONG g_hs_cancelled;                    /* this match: 1 = no agreement: played locally and left at once; 2 = (pub2) set up
                                                            * inside a Local Wireless room: the game's own netcode plays it, no rollback, nothing changed */
 static int g_match_n;                                   /* (hs12) online matches of this session so far (1 = the first; rbn_start) */
@@ -695,6 +716,8 @@ hs_loop:
                 AcquireSRWLockExclusive(&g_hs_lock); g_local = want; ReleaseSRWLockExclusive(&g_hs_lock);
                 rtt_reset();
                 snprintf(g_hs_opp, sizeof g_hs_opp, "%s", mm.peer_name);
+                {   void net_relay_prefer(uint32_t peer, int on); int pr = opp_relay_pref(); net_relay_prefer(mm.peer, pr);      /* (2026-12-09) the owner's game: see opp_path_learn */
+                    if (pr) { printf("[rbnet] path: %s's matches go through the relay in this session (the direct path jittered)\n", g_hs_opp); fflush(stdout); } }
                 printf("[rbnet] handshake %ld: the lobby found an opponent after %.1f s: %s (10.13.%u.%u); this game is the %s\n", (long)round, (now - t0) / 1000.0, mm.peer_name, mm.peer >> 8 & 255, mm.peer & 255, want ? "joiner (player 2)" : "host (player 1)");
                 fflush(stdout);
                 phase = 1; t0 = now; last_note = 0;
@@ -957,6 +980,7 @@ static int rb_direct_now(void) {
     void net_rb_path_stats(long long *dtx, long long *drx, long long *ltx, long long *lrx, int *direct_now);
     long long a, b, c, d; int dn = 0; net_rb_path_stats(&a, &b, &c, &d, &dn); return dn;
 }
+static long long g_jit_n, g_jit_spk; static long g_jit_min;      /* (2026-12-09) this match's round trips, those 30+ ms above its best one so far, that best (opp_path_learn) */
 static long g_rttr[RTTR]; static unsigned g_rttr_n;    /* (2026-11-03) the latest round trips (under g_rq_lock): their 75th percentile chooses the auto delay */
 #define TSQ 64
 static int32_t g_tsq[TSQ]; static int g_tsq_n;          /* clock-offset samples waiting for the main thread (under g_rq_lock) */
@@ -1031,6 +1055,7 @@ void rbn_rx(const uint8_t *p, int n) {
                 return; } }
         InterlockedExchange(&g_rtt_us, rtt); if (g_rtt_min_us < 0 || rtt < g_rtt_min_us) InterlockedExchange(&g_rtt_min_us, rtt);
         g_rtt_sum += rtt; g_rtt_n++; g_rttr[g_rttr_n++ % RTTR] = rtt;
+        if (g_started) { g_jit_n++; if (!g_jit_min || rtt < g_jit_min) g_jit_min = rtt; if (rtt > g_jit_min + 30000) g_jit_spk++; }
         if (g_started && m.frame > 0 && g_cur > 0 && g_tsq_n < TSQ) {
             long long off = (g_cur - m.frame) * 16683 - rtt / 2;                  /* > 0: this game runs ahead */
             uint64_t t0 = (uint64_t)g_cur_t_us, t = now_us();
@@ -1103,6 +1128,14 @@ static long rtt_mid_us(int *n) {
     return v[k / 2];
 }
 static int hs_auto_delay(int dm, int dp, uint64_t waited_ms) {
+    if (owner_match()) {                                /* (2026-12-09) the owner on Auto: Auto for both (see RB_OWNER_NAME) */
+        int ov = i_am_owner() ? dm : dp, other = i_am_owner() ? dp : dm;
+        if (ov <= 0) {
+            static uint32_t said;
+            if (other > 0 && said != g_hs_nonce) { said = g_hs_nonce; printf("[rbnet] owner's match: %s is on Auto: the match uses Auto (the other player's %d ignored)\n", RB_OWNER_NAME, other); fflush(stdout); }
+            dm = dp = 0;
+        }
+    }
     if (dm > 0 && dp > 0) return dm > dp ? dm : dp;
     int n; long mid = rtt_mid_us(&n);
     if (n < 10 && waited_ms < 3000) return -1;          /* (pings every 100 ms: about a second) */
@@ -1117,7 +1150,10 @@ static int hs_auto_delay(int dm, int dp, uint64_t waited_ms) {
     /* (2026-12-02, owner: a fight is direct or through the relay, never through the lobby) without a direct path the fight
      * goes through the relay: the delay from its round trip, not from the pings that went through the lobby meanwhile */
     { int net_relay_path_rtt_ms(void); int rr = net_relay_path_rtt_ms();
-      if (!g_loop && !rb_direct_now() && rr > 0) { mid = (long)rr * 1000; if (!n) n = 1; } }
+      if (!g_loop && !rb_direct_now() && rr > 0) { mid = (long)rr * 1000; if (!n) n = 1; }
+      /* (2026-12-09) an owner's match sent through the relay on purpose (the direct path jitters): its round trip, or the
+       * measured one when that is longer (the first pings may still have gone the direct way) */
+      { int net_relay_preferred(void); if (!g_loop && net_relay_preferred() && rr > 0 && (long)rr * 1000 > mid) { mid = (long)rr * 1000; if (!n) n = 1; } } }
     int a = delay_for_rtt(n ? mid : -1), measured = a;
     static char last_opp[64]; static int last_a;
     int kept = 0;
@@ -1337,6 +1373,7 @@ static long long g_lt_n, g_lt_hist[8], g_lt_lines, g_lt_worst_f = -1; static dou
 static uint64_t g_gp_prev_us; static long long g_gp_prev_newest, g_gp_n, g_gp_hist[4]; static double g_gp_max, g_gp_last;
 static void lt_reset(void) {
     memset(g_lt_af, 0xff, sizeof g_lt_af); memset(g_lt_nf, 0xff, sizeof g_lt_nf); memset(g_lt_done, 0, sizeof g_lt_done);
+    g_jit_n = g_jit_spk = 0; g_jit_min = 0;
     g_lt_n = g_lt_lines = 0; g_lt_worst_f = -1; g_lt_sum = 0; g_lt_worst = 1e9; memset(g_lt_hist, 0, sizeof g_lt_hist);
     g_gp_prev_us = 0; g_gp_prev_newest = 0; g_gp_n = 0; g_gp_max = 0; g_gp_last = 0; memset(g_gp_hist, 0, sizeof g_gp_hist);
 }
@@ -1371,7 +1408,7 @@ static void gp_msg(long long newest, uint64_t at) {
  * set-up whose measured round trip gives 2+ frames less (another path, another connection) forgets it; (b) a clean match at the
  * floor (under 0.5% of the pads 2+ frames late) lowers it by one frame, and to nothing once it is not above the measured auto. */
 #define OPP_N 16
-static struct { char name[64]; int floor, rtt_d; } g_opp[OPP_N];
+static struct { char name[64]; int floor, rtt_d, relay; } g_opp[OPP_N];      /* (relay: 2026-12-09, opp_path_learn) */
 static int rtt_auto_now(void) { int n; long mid = rtt_mid_us(&n); return n >= 10 ? delay_for_rtt(mid) : -1; }   /* -1 = not measured yet */
 static int opp_find(const char *name, int make) {
     for (int i = 0; i < OPP_N; i++) if (g_opp[i].name[0] && !strcmp(g_opp[i].name, name)) return i;
@@ -1391,9 +1428,49 @@ static int opp_floor(void) {
     }
     return g_opp[i].floor;
 }
+/* (2026-12-09, owner: "como podemos hacer para que me ponga en relay por miami cuando sea necesario?", only in his matches:
+ * see RB_OWNER_NAME) Radiant and the owner, ~48 ms apart, played with the direct round trip going 47 -> 106 -> 134 -> 141 ms
+ * while both are steady with everyone else; through Miami it is 32 + 32 ms. The owner's game decides, at a match's end, for
+ * the next matches against the same opponent in this session:
+ *  - direct, and 3%+ of the round trips 30+ ms above the best one, and the path through the relay known and not longer than
+ *    the direct path's mean + 15 ms: the next matches go through the relay (net_relay_prefer; the other game follows once
+ *    the owner's messages come through it: net_relay.c relay_tick)
+ *  - through the relay, and it jittered as much: back to the direct path
+ * Forgotten when the game closes, like the delay floor. */
+#define PATH_SPIKE_PCT 3
+static void opp_path_learn(FILE *o) {
+    int net_relay_in_use(void), net_relay_path_rtt_ms(void);
+    static uint32_t done_id;
+    if (!i_am_owner() || !g_hs_opp[0] || g_loop || g_jit_n < 300 || done_id == g_match_id) return;
+    done_id = g_match_id;
+    int i = opp_find(g_hs_opp, 1); if (i < 0) return;
+    double pct = 100.0 * (double)g_jit_spk / (double)g_jit_n, mean = g_rtt_n ? g_rtt_sum / g_rtt_n / 1000.0 : -1.0;
+    int on_relay = net_relay_in_use(), rp = net_relay_path_rtt_ms();
+    int bad = g_jit_spk * 100 >= g_jit_n * PATH_SPIKE_PCT;
+    if (!on_relay) {
+        if (bad && rp > 0 && mean > 0 && rp <= mean + 15.0) {
+            g_opp[i].relay = 1;
+            fprintf(o, "[rbnet] path: the direct path to %s jittered (%.1f%% of %lld round trips 30+ ms above the best %.1f ms; mean %.1f ms): the next matches against them go through the relay (%d ms)\n",
+                    g_hs_opp, pct, g_jit_n, g_jit_min / 1000.0, mean, rp);
+        } else fprintf(o, "[rbnet] path: direct to %s, %.1f%% of %lld round trips 30+ ms above the best (mean %.1f ms; through the relay %d ms): %s\n",
+                       g_hs_opp, pct, g_jit_n, mean, rp, !bad ? "steady, it stays direct" : rp <= 0 ? "the relay's round trip is not known, it stays direct" : "the relay is longer, it stays direct");
+    } else {
+        if (bad && g_opp[i].relay) {
+            g_opp[i].relay = 0;
+            fprintf(o, "[rbnet] path: the relay to %s jittered too (%.1f%% of %lld round trips 30+ ms above the best; mean %.1f ms): the next matches go direct again\n",
+                    g_hs_opp, pct, g_jit_n, mean);
+        } else fprintf(o, "[rbnet] path: through the relay to %s, %.1f%% of %lld round trips 30+ ms above the best (mean %.1f ms)%s\n",
+                       g_hs_opp, pct, g_jit_n, mean, g_opp[i].relay ? ": it stays on the relay" : "");
+    }
+}
+static int opp_relay_pref(void) {                       /* (the owner's game, at a pairing) 1 = this opponent's matches through the relay */
+    if (!i_am_owner() || !g_hs_opp[0]) return 0;
+    int i = opp_find(g_hs_opp, 0);
+    return i >= 0 && g_opp[i].relay;
+}
 static void opp_learn(void) {                           /* at the match's end (rbn_report with the match's frames) */
     static uint32_t done_id;
-    if (!g_hs_opp[0] || g_lt_n < 1800 || done_id == g_match_id || g_delay_cfg >= 0 || gfx_input_delay() > 0) return;
+    if (!g_hs_opp[0] || g_lt_n < 1800 || done_id == g_match_id || g_delay_cfg >= 0 || gfx_input_delay() > 0 || owner_match()) return;      /* (an owner's match: no floor, see RB_OWNER_NAME) */
     long long late = g_lt_hist[0];
     if (late * 100 < g_lt_n * 2) {                      /* (2% of the frames more than 2 frames late) */
         int i = opp_find(g_hs_opp, 0);
@@ -1742,6 +1819,7 @@ void rbn_report(FILE *o, long long frames) {
             g_stat_padget, g_stat_pred, g_stat_padget ? 100.0 * g_stat_pred / g_stat_padget : 0.0, g_stat_mis, g_hfinal_upto, g_check_ok + g_desync, g_desync, g_desync_first);
     lt_report(o);
     opp_learn();
+    opp_path_learn(o);
     fprintf(o, "[rbnet] report: pad check of the final simulations: %lld pad values differ from the final ones (first frame %lld)\n", g_padcheck_bad, g_padcheck_first);
     fprintf(o, "[rbnet] report: packets sent %lld (failed %lld), received %lld (bad %lld, queue full %lld); remote pads up to %d, local up to %d\n",
             (long long)g_tx_pkts, (long long)g_tx_fail, (long long)g_rx_pkts, (long long)g_rx_bad, (long long)g_rx_drop, rb_input_remote_newest_consecutive_frame(g_remote), rb_input_local_newest_frame());
