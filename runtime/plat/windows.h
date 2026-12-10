@@ -160,11 +160,8 @@ void Sleep(DWORD ms);
 #define InterlockedAnd(p, v) __atomic_fetch_and((p), (v), PLAT_SC)
 #define InterlockedAnd64 InterlockedAnd
 #define InterlockedXor(p, v) __atomic_fetch_xor((p), (v), PLAT_SC)
-#ifdef __APPLE__              /* Apple's clang has no __typeof_unqual__: a volatile local serves the exchange as well */
-#define PLAT_TYPEOF_UNQUAL __typeof__
-#else
-#define PLAT_TYPEOF_UNQUAL __typeof_unqual__
-#endif
+/* clang 20 (the Flatpak's) has __typeof_unqual__ in C only; + 0 gives the type without its qualifiers in C and C++ */
+#define PLAT_TYPEOF_UNQUAL(v) __typeof__((v) + 0)
 #define InterlockedCompareExchange(p, x, c) \
     ({ PLAT_TYPEOF_UNQUAL(*(p)) plat_c_ = (c); __atomic_compare_exchange_n((p), &plat_c_, (x), 0, PLAT_SC, PLAT_SC); plat_c_; })
 #define InterlockedCompareExchange64 InterlockedCompareExchange
