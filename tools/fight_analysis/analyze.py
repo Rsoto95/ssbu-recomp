@@ -1,7 +1,7 @@
 """Fight analysis of a replay, from the SSBU_FIGHT_HASH frame file of its playback (2026-12-07; skill fight-analysis).
 Usage: analyze.py <frames.txt> <game.log> <status.json> <name1> <char1> <name2> <char2> <frames> <stocks1> <stocks2>
 (stocks = the stocks each player had left at the end, from the server's replays.db). Writes <frames.txt>.json too."""
-import json, re, struct, sys, zlib
+import json, os, re, struct, sys, zlib
 from collections import Counter, defaultdict
 
 FR, LOG, STJ, N1, C1, N2, C2, NF, S1, S2 = sys.argv[1:11]
@@ -246,8 +246,11 @@ order = min([(1, 0), (0, 1)], key=err)      # order[p] = the slot of player p+1
 sure = err((1, 0)) != err((0, 1))
 PN = {order[0]: '%s (%s)' % (N1, C1), order[1]: '%s (%s)' % (N2, C2)}
 
-def sec(t): return '%d:%02d' % (t // 3600, (t // 60) % 60)
-print('fighter lines re-paired %d times; ' % swaps, end=''); print('fight %s, %d frames; ledge |x| ~ %s; players by deaths: %s' % (sec(T), T, '%.0f' % LEDGE if LEDGE else '?', 'sure' if sure else 'NOT SURE (same number of deaths)'))
+# (2026-12-07, owner: "give me the minutes as Smash's: a countdown from 7 min") times are the game's clock: 7:00 at GO
+# (frame 0 of the frame line; the fighters move from frame 2) counting down; SSBU_CLOCK_MIN changes the time limit
+CLOCK = int(os.environ.get('SSBU_CLOCK_MIN', '7')) * 3600
+def sec(t): r = max(0, CLOCK - t); return '%d:%02d' % (r // 3600, (r // 60) % 60)
+print('fighter lines re-paired %d times; ' % swaps, end=''); print('fight ended at %s on the clock, %d frames (times below: the game clock, counting down from 7:00); ledge |x| ~ %s; players by deaths: %s' % (sec(T), T, '%.0f' % LEDGE if LEDGE else '?', 'sure' if sure else 'NOT SURE (same number of deaths)'))
 for p in (0, 1):
     s = order[p]
     print('\n=== player %d: %s: died %d times' % (p + 1, PN[s], len(deaths[s])))

@@ -1053,6 +1053,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
         Sleep((minidump_mode() & MD_FULL ? DUMP_WAIT_FULL_MS : DUMP_WAIT_MS) + 15000);
         TerminateProcess(GetCurrentProcess(), 4);
     }
+    { void net_crash_notice(int kind); net_crash_notice(1); }      /* (2026-12-09) the lobby: not a ranked "leaver" */
     {   /* module + offset as in the report file: stable across runs (ASLR moves the base), to look up in <module>.map (PR #49) */
         HMODULE mod = NULL;
         char mname[MAX_PATH] = "?";
@@ -1236,6 +1237,7 @@ static void crash_signal(int sig, siginfo_t *si, void *uc) {
     }
 #endif
     uintptr_t rip = UC_PC(u), rsp = UC_SP(u), bad = (uintptr_t)si->si_addr;
+    { void net_crash_notice(int kind); net_crash_notice(1); }      /* (2026-12-09) the lobby: not a ranked "leaver" */
     printf("\nHOST SIGNAL %d (%s) at address %p\n", sig, sig == SIGSEGV ? "segmentation fault" : sig == SIGBUS ? "bus error" : sig == SIGILL ? "illegal instruction" : sig == SIGFPE ? "arithmetic" : "?", si->si_addr);
     {   char sym[400];
         plat_symbolize(rip, sym, sizeof sym);

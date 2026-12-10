@@ -57,6 +57,9 @@ class TFake(RankedFake):
             k, _, rest = line.partition(" ")
             if k == "t":
                 out["t"].append(rest.split(" ", 5))
+            elif k == "an":                                          # (2026-12-08) the banners: [id, tid, when, style, signed, art, [texts]]
+                w = rest.split(" ", 6)
+                out.setdefault("an", []).append(w[:6] + [w[6].split("\x1f")])
             elif k:
                 out[k] = rest.split(" ") if k not in ("err", "opp") else [rest]
         return ack, out
@@ -437,6 +440,75 @@ class TournamentLobbyTest(unittest.TestCase):
         _, v = a.view(tid)
         self.assertEqual(v["mt"][1], "running", "".join(self.lines[-8:]))
         self.assertTrue(any("started by itself" in l for l in self.lines))
+
+    def test_banner_and_prizes(self):
+        """(2026-12-08, owner) a scheduled tournament with prizes announces itself in every game of its version ("an"),
+        marked once the player signed up; the organizers' own announcements from the web page come too"""
+        a, b = self.fake("Rober"), self.fake("napky")
+        _, v = a.view(0, L.T_CREATE, "Torneo del jueves".encode().ljust(32, b"\0") + bytes((3, 5, 5, 2, 3, 5)))
+        tid = int(v["t"][0][0])
+        self.assertNotIn("an", v)                                   # (no start time: no banner)
+        nonce = self.post("/api/nonce", {})["nonce"]
+        tok = self.post("/api/login", {"id": a.pid.hex(), "nonce": nonce, "proof": hmac.new(a.key, nonce.encode(), hashlib.sha256).hexdigest()})["token"]
+        at = int(time.time()) + 3600
+        self.assertEqual(self.post("/api/tournament/%d/schedule" % tid, {"start_at": at}, tok), {"ok": True})
+        self.assertEqual(self.post("/api/tournament/%d/prizes" % tid, {"prizes": [150, 100, 50], "announce": True}, tok), {"ok": True})
+        _, v = b.view()
+        self.assertEqual(len(v["an"]), 1)
+        ad = v["an"][0]
+        self.assertEqual(ad[1:6], [str(tid), str(at), "gold", "0", "stage:battle_field"])
+        self.assertEqual(ad[6][0], "Torneo del jueves")
+        self.assertEqual(ad[6][2:], ["1º  +150 pts", "2º  +100 pts", "3º  +50 pts"])
+        b.view(tid, L.T_SIGNUP)
+        _, v = b.view()
+        self.assertEqual(v["an"][0][4], "1")                        # (signed up: the banner says so)
+        self.assertIn("Z 150 100 50", a.doc(tid))
+        r = self.post("/api/tournament/ads/save", {"title": "Nueva versión", "sub": "Actualiza en F1", "chips": ["Más rápido"], "style": "blue"}, tok)
+        self.assertTrue(r.get("ok"), r)
+        _, v = b.view()
+        self.assertEqual([x[6][0] for x in v["an"]], ["Torneo del jueves", "Nueva versión"])
+        self.assertEqual(v["an"][1][1:6], ["0", "0", "blue", "0", "-"])
+        lst = self.post("/api/tournament/ads/list", {}, tok)
+        self.assertEqual([x["title"] for x in lst["ads"]], ["Nueva versión"])
+        self.assertEqual([x["title"] for x in lst["auto"]], ["Torneo del jueves"])
+        self.assertTrue(self.post("/api/tournament/ads/delete", {"id": r["id"]}, tok).get("ok"))
+        self.assertEqual(self.post("/api/tournament/%d/prizes" % tid, {"announce": False}, tok), {"ok": True})
+        _, v = b.view()
+        self.assertNotIn("an", v)
+        t = json.loads(self.get("/tournament/%d.json" % tid))
+        self.assertEqual((t["prizes"], t["announce"]), ([150, 100, 50], False))
+
+    def test_prizes_paid_once(self):
+        """(2026-12-08) the 1st, 2nd and 3rd places get the prizes on their rating when the tournament is over, once"""
+        import types
+        import ladder as LD
+        import tournament as T
+        from test_tournament import run
+        ld = LD.Ladder(os.path.join(self.dir.name, "prizes.db"))
+        pids = [bytes([i + 1]) * 16 for i in range(4)]
+        for i, p in enumerate(pids):
+            ld.db.execute("INSERT INTO players (id, key, name, rating, rd, vol, created, machine, rank) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                          (p, bytes(32), "P%d" % i, 1500.0, 80.0, 0.06, 0, "m%d" % i, LD.T_PLACEMENT))
+        ld.db.commit()
+        t = T.Tournament(1, "Torneo", "org", {"bo": 1, "bo_top8": 1, "bo_finals": 1, "prizes": [150, 100, 50]})
+        for i, p in enumerate(pids):
+            t.sign_up(p.hex(), "P%d" % i, 1500)
+        t.start()
+        fake = types.SimpleNamespace(ladder=ld, said=[])
+        fake.say = fake.said.append
+        L.Lobby.t_pay(fake, t)
+        self.assertNotIn("prizes_paid", t.rules)                    # (not over yet)
+        import random
+        run(t, random.Random(3))
+        L.Lobby.t_pay(fake, t)
+        L.Lobby.t_pay(fake, t)                                      # (once)
+        got = {t.entrants[e]["name"]: pl for pl, e in t.standings()}
+        for i, p in enumerate(pids):
+            want = 1500 + {1: 150, 2: 100, 3: 50}.get(got["P%d" % i], 0)
+            self.assertEqual(round(ld.player(p)[1]), want, (got, fake.said))
+        self.assertEqual(sorted(w["points"] for w in t.rules["prizes_paid"]["who"]), [50, 100, 150])
+        self.assertEqual(len(fake.said), 3)
+        ld.db.close()
 
     def test_watch_a_set(self):
         """2.7: anyone of the build watches a set being played: the watcher learns the game's group and when it starts, the

@@ -122,7 +122,7 @@ def ini_get(path, key):
     return None
 
 
-# (fork Rsoto95/ssbu-recomp, 2026-10-28) "Play SSBU.bat" plays as the group plays, with nothing to set up: online play
+# (2026-10-28) "Play SSBU.bat" plays as the group plays, with nothing to set up: online play
 # in the "same network" mode over the Radmin network (the first game started is the lobby by itself, no program to run;
 # the game's Local Wireless rooms: 1-on-1 rooms play with rollback) with rollback on and the settings the tests of
 # 2026-10-28 used. In config\graphics.ini, rollback = off turns all of it off and group_lobby = off keeps the rest but
@@ -718,6 +718,11 @@ def main():
     ap.add_argument('--mac', action='store_true', help='the native macOS build (default build folder build-macos, exe ssbu_native, '
                                                       'saves in ~/Library/Application Support/ssbu-recomp/userdata unless --userdata)')
     a = ap.parse_args()
+    try:                                                  # (2026-12-09) a checkout of the old repository follows the new one (update.py)
+        import update
+        update.migrate_remote()
+    except Exception as e:
+        print('The repository check was skipped (%s).' % e)
     global UPDATE_ASKED
     UPDATE_ASKED = bool(os.environ.get('SSBU_UPDATE_WAIT_PID'))
     wait_for_old_game()
@@ -851,7 +856,7 @@ def main():
             print('note: %s is older than %s and may run an older runtime (--refresh copies it again)' % (a.exe, main_exe))
     # the window's icon and the loading animation's pictures (display.c / loading_anim.c read them beside the exe): newer
     # ones after an update are copied at once (the build copies them only at link)
-    for name in ('opensmash.ico', 'loading_kong.png', 'loading_kong_back.png', 'loading_arm.png'):
+    for name in ('lsc.ico', 'loading_kong.png', 'loading_kong_back.png', 'loading_arm.png'):
         logo = os.path.join(REPO, 'media', name)
         if os.path.isfile(logo) and not (a.linux or a.mac):
             dst = os.path.join(work, name)
@@ -974,7 +979,13 @@ def main():
     # and answers the game's Replays screen (the list, a file) through small files there (plan/replays.md)
     rdir = env.get('SSBU_REPLAYS_DIR') or os.path.join(os.path.abspath(a.build), 'replays')
     env['SSBU_REPLAYS_DIR'] = rdir
-    rurl = replay_url(gini, env)      # the runtime creates ..\cache\vk below it but not the folder itself (found 2026-10-13: with SSBU_VK_PREP=0 on a clean build nothing was saved)
+    rurl = replay_url(gini, env)
+    if rurl and not (a.linux or a.mac):
+        # (2026-12-08, owner: "quitalo de github ponlo en el servidor") the owner's logo (sotosmash_logo.rgba, drawn by
+        # hall_art.c) is fetched from the server beside the exe, in the background: the game draws it once it is there
+        import threading
+        threading.Thread(target=fetch_server_media, args=(rurl, work), daemon=True).start()
+    # the runtime creates ..\cache\vk below it but not the folder itself (found 2026-10-13: with SSBU_VK_PREP=0 on a clean build nothing was saved)
     cmd = [exe, os.path.join(a.build, 'binaries', state.get('game_version', '13.0.4'), 'main.elf'), str(a.seconds)]
     t0 = time.time()
     # (2026-11-06) logs are shared from the players' copies: the Windows ZIP install (no .git: a developer's checkout keeps
@@ -1017,14 +1028,68 @@ def replay_url(gini, env):
     return 'https://160-34-219-118.sslip.io:8443' if host in ('160.34.219.118', '160-34-219-118.sslip.io') else ''
 
 
-def replay_http(url, body=None, timeout=20):
-    """(status, bytes); (0, b'') when the server could not be reached"""
+def fetch_server_media(url, work):
+    """(2026-12-08) the files the server lists in /media.json that are missing beside the exe or changed (sha1): the
+    owner's logo; and libopus-0.dll (the music and most sounds) for the installs whose .zst unpacking failed (ShawnFox,
+    YostifuTTV: no zstandard module nor a tar that reads zstd, so fetch_media.fetch_opus never got it and they played
+    without sound). A DLL is only written when its SHA-256 is the one pinned in fetch_media.py: the server carries it, it
+    cannot choose it."""
+    import hashlib
+    import re
+    import fetch_media as fm
+    st, body = replay_http(url + '/media.json', timeout=8)
+    insecure = False
+    if st == 0:
+        # (2026-12-08, ShawnFox) a PC that does not trust the server's certificate (Let's Encrypt's newer chain, see
+        # fetch_media.urlopen_pinned): only libopus-0.dll is fetched then, without the certificate check, because its
+        # pinned SHA-256 is checked; the other files (pictures, the easter egg's song) need the checked connection
+        st, body = replay_http(url + '/media.json', timeout=8, insecure=True)
+        insecure = True
+    if st != 200:
+        return
+    try:
+        listed = json.loads(body.decode('utf-8'))
+    except ValueError:
+        return
+    if not isinstance(listed, dict):
+        return
+    for name, info in listed.items():
+        if not (isinstance(info, dict) and re.match(r'^[a-z0-9_-]{1,40}\.(rgba|png|dll|mp3)$', name)):
+            continue
+        if name.endswith('.dll') and name != 'libopus-0.dll':
+            continue
+        if insecure and name != 'libopus-0.dll':
+            continue
+        dst = os.path.join(work, name)
+        if name.endswith('.dll') and os.path.exists(dst):
+            continue                                  # (a DLL that is there already is never replaced: only a missing one)
+        try:
+            with open(dst, 'rb') as f:
+                if hashlib.sha1(f.read()).hexdigest() == info.get('sha1'):
+                    continue
+        except OSError:
+            pass
+        st, data = replay_http(url + '/media/' + name, timeout=30, insecure=insecure)
+        if st == 200 and hashlib.sha1(data).hexdigest() == info.get('sha1'):
+            if name.endswith('.dll') and hashlib.sha256(data).hexdigest() != fm.OPUS_DLL_SHA256:
+                continue
+            try:
+                replay_put(dst, data)
+            except OSError:
+                pass
+
+
+def replay_http(url, body=None, timeout=20, insecure=False):
+    """(status, bytes); (0, b'') when the server could not be reached. insecure: no certificate check (only for a file
+    whose pinned SHA-256 is checked afterwards: fetch_server_media)"""
     import urllib.error
     import urllib.request
     r = urllib.request.Request(url, data=body, method='POST' if body is not None else 'GET',
                                headers={'Content-Type': 'application/gzip'} if body is not None else {})
     try:
-        with urllib.request.urlopen(r, timeout=timeout) as f:
+        import ssl
+        ctx = ssl._create_unverified_context() if insecure else None
+        with urllib.request.urlopen(r, timeout=timeout, context=ctx) as f:
             return f.status, f.read(8 * 1024 * 1024)
     except urllib.error.HTTPError as e:
         try:

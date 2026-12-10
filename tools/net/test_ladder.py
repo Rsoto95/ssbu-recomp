@@ -184,6 +184,105 @@ class LadderTest(unittest.TestCase):
         self.clock.t += LD.REPORT_WAIT + 1
         self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "disputed")
 
+    def test_a_finished_game_counts_with_one_report(self):
+        # (2026-12-09) the loser closed his game at the end: only the winner's report; it counts, the loser left
+        self.ld.report(self.a, self.b, report(1, 0, (1, 0), flags=LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        (_, out), = self.ld.sweep()
+        self.assertEqual((out[self.a]["state"], out[self.a]["why"], out[self.b]["why"]), ("left", LD.WHY_OPP_LEFT, LD.WHY_YOU_LEFT))
+        self.assertLess(self.ld.player(self.b)[1], 1500)
+        # only the loser's report (the winner closed): an ordinary win for the other
+        self.ld.report(self.b, self.a, report(2, 1, (1, 0), flags=LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "ok")
+        # not finished, a desync, or no falls flag: still not counted
+        for n, kw in ((3, dict(stocks=(1, 1), flags=LD.F_STOCKS_FALLS)), (4, dict(stocks=(1, 0), flags=LD.F_STOCKS_FALLS, desyncs=2)),
+                      (5, dict(stocks=(1, 0), flags=LD.F_STOCKS_FALLS | LD.F_ABANDON)), (6, dict(stocks=(1, 0), flags=LD.F_STOCKS_FALLS, frames=600))):
+            self.ld.report(self.a, self.b, report(n, 0, **kw))
+            self.clock.t += LD.REPORT_WAIT + 1
+            self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "disputed", n)
+
+    def test_left_from_the_pause_on_the_last_stock(self):
+        # (2026-12-09) Futabatata 2 stocks, Porky 1: Porky's pause, the match left: Porky loses (both reports)
+        kw = dict(flags=LD.F_ABANDON | LD.F_STOCKS_FALLS | LD.F_PAUSED_P2)
+        self.ld.report(self.a, self.b, report(1, 0, (2, 1), **kw))
+        out = self.ld.report(self.b, self.a, report(1, 1, (2, 1), **kw))
+        self.assertEqual((out[self.a]["state"], out[self.a]["why"], out[self.b]["why"]), ("left", LD.WHY_OPP_LEFT, LD.WHY_YOU_LEFT))
+        self.assertLess(self.ld.player(self.b)[1], 1500)
+        # only one report (the other closed the game): the same
+        self.ld.report(self.a, self.b, report(2, 0, (2, 1), **kw))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.assertEqual(self.ld.sweep()[0][1][self.b]["why"], LD.WHY_YOU_LEFT)
+        # his pause with 2 stocks, or the pause of the one ahead: not counted, as before
+        for n, st, fl in ((3, (2, 2), LD.F_PAUSED_P2), (4, (1, 2), LD.F_PAUSED_P2), (5, (2, 1), LD.F_PAUSED_P1), (6, (2, 1), 0)):
+            self.assertEqual(self.play(n, stocks=st, flags=LD.F_ABANDON | LD.F_STOCKS_FALLS | fl)[self.a]["state"], "disputed", n)
+
+    def test_the_leaver_loses_40_and_is_warned(self):
+        # (2026-12-09, owner) the one who left loses 40 points at least, and his game is told why until it says it showed it
+        kw = dict(flags=LD.F_ABANDON | LD.F_STOCKS_FALLS | LD.F_PAUSED_P2)
+        self.ld.report(self.a, self.b, report(1, 0, (2, 1), **kw))
+        out = self.ld.report(self.b, self.a, report(1, 1, (2, 1), **kw))
+        self.assertLessEqual(out[self.b]["delta"], -LD.LEAVE_PENALTY)
+        self.assertGreater(out[self.a]["delta"], 0)
+        self.assertAlmostEqual(self.ld.player(self.b)[1], 1500 + out[self.b]["delta"])
+        self.assertEqual(self.ld.left_notices(self.a), [])
+        (n,) = self.ld.left_notices(self.b)
+        self.assertEqual((n["kind"], round(n["delta"], 3), n["opp"]), (1, round(out[self.b]["delta"], 3), self.ld.player(self.a)[0]))
+        self.assertFalse(self.ld.left_seen(self.a, n["gid"]))      # (not his to see)
+        self.assertTrue(self.ld.left_seen(self.b, n["gid"]))
+        self.assertEqual(self.ld.left_notices(self.b), [])
+        # an ordinary loss: no penalty, no warning
+        out = self.play(2, stocks=(1, 0))
+        self.assertEqual(out[self.b]["state"], "ok")
+        self.assertEqual(self.ld.left_notices(self.b) + self.ld.left_notices(self.a), [])
+        # closing after losing (only the winner reported): kind 3; a game taken back by the admin: no warning
+        self.ld.report(self.a, self.b, report(3, 0, (1, 0), flags=LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.ld.sweep()
+        (n,) = self.ld.left_notices(self.b)
+        self.assertEqual(n["kind"], 3)
+        self.assertIsNone(self.ld.void(n["gid"]))
+        self.assertEqual(self.ld.left_notices(self.b), [])
+
+    def test_a_game_that_ended_in_an_error_is_not_a_leaver(self):
+        # (2026-12-09) b's game crashed (it said so): no "left", no penalty, no warning
+        ab = LD.F_ABANDON | LD.F_STOCKS_FALLS
+        self.ld.note_crash(self.b)
+        self.ld.report(self.a, self.b, report(1, 0, (1, 1), flags=ab))
+        self.clock.t += LD.REPORT_WAIT + 1
+        (_, out), = self.ld.sweep()
+        self.assertEqual(out[self.a]["state"], "disputed")
+        self.ld.report(self.a, self.b, report(2, 0, (2, 1), flags=LD.F_DISCONNECT | LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "disputed")
+        # it crashed on the results screen of a game it lost: an ordinary loss
+        self.ld.note_crash(self.b)
+        self.ld.report(self.a, self.b, report(3, 0, (1, 0), flags=LD.F_STOCKS_FALLS))
+        self.clock.t += LD.REPORT_WAIT + 1
+        out = self.ld.sweep()[0][1]
+        self.assertEqual((out[self.b]["state"], out[self.b]["why"]), ("ok", LD.WHY_COUNTED))
+        self.assertEqual(self.ld.left_notices(self.b), [])
+        # an old crash does not cover a later game
+        self.clock.t += 3600
+        self.ld.report(self.a, self.b, report(4, 0, (1, 1), flags=ab))
+        self.clock.t += LD.REPORT_WAIT + 1
+        self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "left")
+
+    def test_dropped_on_the_last_stock(self):
+        # (2026-12-09) b's game dropped (no report) while b was on his last stock: a, who stayed, wins
+        ab = LD.F_ABANDON | LD.F_STOCKS_FALLS
+        self.ld.report(self.a, self.b, report(1, 0, (1, 1), flags=ab))
+        self.clock.t += LD.REPORT_WAIT + 1
+        (_, out), = self.ld.sweep()
+        self.assertEqual((out[self.a]["state"], out[self.a]["why"], out[self.b]["why"]), ("left", LD.WHY_OPP_LEFT, LD.WHY_YOU_LEFT))
+        # b had 2 stocks, a short game, someone's pause, or both games reported: not counted
+        for n, kw in ((2, dict(stocks=(1, 2), flags=ab)), (3, dict(stocks=(2, 1), flags=ab, frames=600)),
+                      (4, dict(stocks=(2, 1), flags=ab | LD.F_PAUSED_P1))):
+            self.ld.report(self.a, self.b, report(n, 0, **kw))
+            self.clock.t += LD.REPORT_WAIT + 1
+            self.assertEqual(self.ld.sweep()[0][1][self.a]["state"], "disputed", n)
+        self.assertEqual(self.play(5, stocks=(2, 1), flags=ab)[self.a]["state"], "disputed")
+
     def test_resent_report_after_settle(self):
         out = self.play(1, 0)
         self.assertIs(self.ld.report(self.a, self.b, report(1, 0)), out)

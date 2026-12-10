@@ -43,8 +43,8 @@ The rest of this page is the same build done by hand, step by step.
 ## By hand
 
 ```
-git clone https://github.com/Denkishi/ssbu-recomp
-cd ssbu-recomp
+git clone https://github.com/Rsoto95/latam-smash-club
+cd latam-smash-club
 python scripts/setup.py --dump <your dump folder> --suyu <folder> [--llvm ... --sdl3 ... --vulkan-headers ... --glslang ...]
 ```
 

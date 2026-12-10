@@ -95,7 +95,7 @@ TOOLS = {   # checked 2026-10-19: SDL3 and glslang equal GitHub's own asset dige
     # LLVM 9 as a plain zip (no installer: no administrator prompt, and nothing to uninstall when another LLVM is on the
     # PC, which made the official installer fail with "uninstall failed"): the files of the official LLVM-9.0.0-win64.exe
     # (SHA-256 71ed99a6...8863, signed) extracted with 7-Zip, unchanged, only what the build uses (README.txt inside)
-    'llvm': ('https://github.com/Denkishi/ssbu-recomp/releases/download/llvm-9.0.0-portable/llvm-9.0.0-win64-portable.zip',
+    'llvm': ('https://github.com/Rsoto95/latam-smash-club/releases/download/llvm-9.0.0-portable/llvm-9.0.0-win64-portable.zip',
              '0e0c34046589a73efef3e2a4c06335815681afbc7c883b665cdbed98669a22e3', 'llvm', os.path.join('bin', 'clang.exe')),
     # Dear ImGui (MIT), optional: GitHub publishes no digest for tag archives, so this hash is the archive checked on
     # 2026-10-19 (2,021,831 bytes)
@@ -106,7 +106,7 @@ TOOLS = {   # checked 2026-10-19: SDL3 and glslang equal GitHub's own asset dige
 # The prebuilt runtime package of the GitHub Release of this version (scripts/make_release.py): (URL, SHA-256 of the zip).
 # (None, None) until the maintainer has uploaded the package made from this commit and written its hash here; the
 # download is refused when the hash does not match, and setup.py uses the package only with the tree it was built from.
-RUNTIME_RELEASE = ('https://github.com/Rsoto95/ssbu-recomp/releases/download/runtime-af37e6c/ssbu-runtime-af37e6cc2c.zip', 'a20eb3ee13ee481e112d445d45f55b3d122f4164f7cc82e9510cecb51b5635f9')
+RUNTIME_RELEASE = ('https://github.com/Rsoto95/latam-smash-club/releases/download/runtime-01be4c1/ssbu-runtime-01be4c174b.zip', 'da0f3a6523ced39fb0551015f71b5c8b6921e03029834789411c8099c8ad13b0')
 
 SETUP_STEPS = ['deps', 'stage', 'convert', 'modules', 'tables', 'lift', 'sdk', 'compile', 'nro', 'link', 'check']
 # expected seconds, measured 2026-10-19 on a PC with 12 jobs and 32 threads (compile and nro scale with 12 / jobs)

@@ -1,0 +1,47 @@
+#!/bin/sh
+# (2026-12-08) nightly: a tidy, read-only copy of everything this server holds, for the home backup.
+# The mini PC (elvergalarga) pulls /var/backups/ssbu-export with the user "respaldo" (rrsync -ro: read only, this folder only).
+#   datos/            ladder.db (consistent sqlite copy), replays, media (logo), icons, arenas, live
+#   logs_jugadores/   the game logs players uploaded (/ssbu-logs)
+#   config/           /opt/ssbu-*, /etc/caddy, the systemd units and drop-ins, /usr/local/sbin/ssbu-*, root's crontab
+#   HECHO.txt         when it finished and the sizes
+set -eu
+E=/var/backups/ssbu-export
+install -d -m 750 -o root -g respaldo "$E"
+mkdir -p "$E/datos" "$E/logs_jugadores" "$E/config/opt" "$E/config/etc" "$E/config/systemd" "$E/config/sbin"
+
+python3 - "$E/datos/ladder.db" <<'PY'
+import os, sqlite3, sys
+out = sys.argv[1]
+tmp = out + ".tmp"
+if os.path.exists(tmp):
+    os.remove(tmp)
+src = sqlite3.connect("file:/var/lib/ssbu-lobby/ladder.db?mode=ro", uri=True)
+dst = sqlite3.connect(tmp)
+with dst:
+    src.backup(dst)
+dst.close(); src.close()
+ok = sqlite3.connect(tmp).execute("PRAGMA integrity_check").fetchone()[0]
+if ok != "ok":
+    raise SystemExit("ladder.db copy failed its integrity check: " + ok)
+os.replace(tmp, out)
+PY
+
+R="rsync -rlt --delete"
+$R --exclude 'ladder.db' --exclude 'ladder.db-*' /var/lib/ssbu-lobby/ "$E/datos/ssbu-lobby/"
+$R /var/lib/ssbu-arenas/ "$E/datos/ssbu-arenas/"
+$R /var/lib/ssbu-live/ "$E/datos/ssbu-live/"
+$R /var/lib/ssbu-logs/ "$E/logs_jugadores/"
+$R /opt/ssbu-lobby /opt/ssbu-arenas /opt/ssbu-live "$E/config/opt/"
+$R /etc/caddy "$E/config/etc/"
+$R --include 'ssbu-*' --include 'ssbu-*/**' --include 'caddy*' --include 'mediamtx*' --exclude '*' /etc/systemd/system/ "$E/config/systemd/"
+$R --include 'ssbu-*' --exclude '*' /usr/local/sbin/ "$E/config/sbin/"
+crontab -l > "$E/config/crontab-root.txt" 2>/dev/null || true
+
+{
+  echo "terminado: $(date -u '+%Y-%m-%d %H:%M UTC')"
+  du -sh "$E/datos" "$E/logs_jugadores" "$E/config"
+} > "$E/HECHO.txt"
+chown -R root:respaldo "$E"
+chmod -R u=rwX,g=rX,o= "$E"
+cat "$E/HECHO.txt"

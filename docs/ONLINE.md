@@ -75,7 +75,7 @@ when the lobby's states changed after a result). Server:
 (hall_*), `runtime/menu.cpp` (sec_hall, draw_hall).
 
 Online play is experimental and ON by default: the game joins the project's public lobby
-(`opensmash-lobby.duckdns.org:39500`) when it starts. To turn it off: F1 -> Experimental -> Online play: OFF
+(`160.34.219.118:39500`) when it starts. To turn it off: F1 -> Experimental -> Online play: OFF
 (or `online_mode = off` in `config\graphics.ini`).
 
 **Your name:** F1 -> Experimental -> **Your name** (keyboard, or "Type with the controller": the in-game keyboard on
@@ -86,7 +86,7 @@ Used from the next start.
 ## The easy way: the F1 menu
 
 Press **F1** (or the controller's Home button) -> **Experimental**. Online play is already ON; you can pick another mode:
-**Lobby server** (recommended: the project's public lobby, `opensmash-lobby.duckdns.org:39500`, already filled in),
+**Lobby server** (recommended: the project's public lobby, `160.34.219.118:39500`, already filled in),
 **Same network (LAN)**, **Host a room** (shows a ROOM CODE with a Copy button) or **Join with a code**.
 Press **Restart the game now**, then use the game's own Local Wireless: Create Room / Rooms List. (The Linux launcher,
 `./play.sh`, starts the game with `--play`, so the same settings are applied.)

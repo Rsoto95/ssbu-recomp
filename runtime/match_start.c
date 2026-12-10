@@ -228,7 +228,7 @@ static void sequence_update_hook(Ctx *c, void *user) {
         if (!sr64(g_root_requests + LIST_COUNT)) ask_root(c, "MenuSequenceScene", 0);
         Ctx k = *c; k.x[31] = (c->x[31] - 0x800) & ~15ull; k.x[0] = g_root_owner; k.x[1] = 0;
         call_guest(&k, GA(FN_SCENE_END));
-        g_state = MS_DONE;
+        if (g_state != MS_WAITING) g_state = MS_DONE;     /* (2026-12-08, GLOW ON: "the match does not load") the hall's next fight asked meanwhile (match_start_now, still on the way back) is kept: it starts at the main menu; it was dropped here and the game stayed on the menu */
         printf("[match start] the Custom Room was left: Smash ended, back to the main menu\n"); fflush(stdout);
     }
 }
@@ -317,6 +317,7 @@ int match_start_now(void) {
  * SSBU_HALL_HOME=0: off (the Stage screen shows, as before). */
 void match_start_home(void) {
     g_again = 0;
+    if (g_state == MS_WAITING) { g_state = MS_DONE; printf("[match start] the room was left: the hall's next fight asked before is dropped%c", 10); }     /* (2026-12-08) */
     const char *e = getenv("SSBU_HALL_HOME");
     if ((e && e[0] == '0') || !g_hooks_on || !g_root_owner || !strcmp(g_last_scene, "MainMenuScene")) return;
     g_home = 1;

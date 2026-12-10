@@ -1,24 +1,20 @@
 <div align="center">
 
-<img src="media/og-image.png" alt="OpenSmash-Ultimate" width="100%">
+<img src="media/og-image.png" alt="Latam Smash Club" width="100%">
 
-# OpenSmash-Ultimate
+# Latam Smash Club
 
 **Super Smash Bros. Ultimate as a native PC program: recompiled, not emulated.**
-One-click installer, Vulkan renderer, in-game settings, fighters as readable C++ source, online and rollback in progress.
+One-click installer, Vulkan renderer, in-game settings, online play with rollback, a ranked room, tournaments and replays.
 
-[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/RyZpx3u2t4)
-[![Website](https://img.shields.io/badge/website-denkishi.github.io-informational)](https://denkishi.github.io/opensmash-site/)
-[![Download](https://img.shields.io/badge/download-ZIP-brightgreen?logo=github)](https://github.com/Rsoto95/ssbu-recomp/archive/refs/heads/main.zip)
+[![Download](https://img.shields.io/badge/download-ZIP-brightgreen?logo=github)](https://github.com/Rsoto95/latam-smash-club/archive/refs/heads/main.zip)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey)
 ![Game version](https://img.shields.io/badge/game-13.0.5-green)
 
-### [Install](#install-in-3-steps) &nbsp;|&nbsp; [Website](https://denkishi.github.io/opensmash-site/) &nbsp;|&nbsp; [Discord](https://discord.gg/RyZpx3u2t4)
+### [Install](#install-in-3-steps) &nbsp;|&nbsp; [Credits](#credits)
 
 </div>
-
-> The project is called **OpenSmash-Ultimate**. The repository is still named `Denkishi/ssbu-recomp`.
 
 > **This repository contains no game code, no game assets, no keys and no firmware.**
 > You need your own legally obtained copy of the game, **version 13.0.5**. Everything derived from it is generated on
@@ -38,7 +34,7 @@ counterpart in `g_code_13_0_5` in `runtime/hostrt.c`, or the game stops on 13.0.
 
 ## What is it?
 
-OpenSmash-Ultimate is a **native Windows port made by static recompilation** of *Super Smash Bros. Ultimate*
+Latam Smash Club is a **native Windows port made by static recompilation** of *Super Smash Bros. Ultimate*
 (Nintendo Switch, version 13.0.5). The game's AArch64 machine code is translated to C ahead of time and
 compiled for your PC. There is no CPU interpreter and no JIT while you play. The console's system libraries, graphics
 API, audio, video, input and file system are re-implemented by this project's own runtime, and the picture is drawn
@@ -66,7 +62,7 @@ We learned from many open-source projects (see [Credits](#credits)) and respect 
 
 You need **your own game dump and keys**. That is all: the installer fetches everything else.
 
-1. **Download** the game's ZIP: **[ssbu-recomp-main.zip](https://github.com/Rsoto95/ssbu-recomp/archive/refs/heads/main.zip)** (the same as the green
+1. **Download** the game's ZIP: **[latam-smash-club-main.zip](https://github.com/Rsoto95/latam-smash-club/archive/refs/heads/main.zip)** (the same as the green
    *Code* button > *Download ZIP*), and unpack it, or `git clone` it. **Not** the files under *Releases*: those are build
    tools the installer downloads by itself.
 2. **Double-click `Install SSBU.bat`.** It sets up a private Python inside the folder (nothing is installed on your
@@ -260,13 +256,17 @@ and mistakes that a specialist would not have made.
 
 Testers with other GPUs and controllers, and people who know the game's internals or the modding scene's tooling, are
 very welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: three rules (nothing derived from the game in the
-repository, clean sources only, every claim measured) apply to every contribution. Questions and bug reports: the
-[Discord](https://discord.gg/RyZpx3u2t4) or GitHub issues (attach the log from the settings menu and your
+repository, clean sources only, every claim measured) apply to every contribution. Questions and bug reports:
+GitHub issues (attach the log from the settings menu and your
 `config\graphics.ini`).
 
 ## Credits
 
-- **Denkishi**, maintainer.
+- **Rsoto95**, maintainer of Latam Smash Club.
+- **Denkishi and the OpenSmash-Ultimate contributors** ([OpenSmash-Ultimate/ssbu-recomp](https://github.com/OpenSmash-Ultimate/ssbu-recomp)):
+  Latam Smash Club began as a fork of OpenSmash-Ultimate. The static recompiler, the runtime, the installer and
+  most of the groundwork this project stands on are their work. Thank you. Their files keep their copyright
+  notices, under the same GPL-3.0 licence.
 - **xtlg511**: support for game version 13.0.5, the libopus build step, a `run.py` fix.
 - **jfb112697**: a `setup.py` check fix.
 - **SNO2207 / WindowSmash**: parts of the online network code and the lobby design are adapted with the author's
@@ -280,7 +280,7 @@ repository, clean sources only, every claim measured) apply to every contributio
 
 ## Legal
 
-OpenSmash-Ultimate is not affiliated with, endorsed or sponsored by Nintendo, Bandai Namco or Sora Ltd. *Super Smash
+Latam Smash Club is not affiliated with, endorsed or sponsored by Nintendo, Bandai Namco or Sora Ltd. *Super Smash
 Bros.* and *Nintendo Switch* are trademarks of their owners and are named only to say what the software works with.
 The repository contains no copyrighted game data, no console keys and no firmware, and does not help anyone obtain
 them. **You must own the game and dump it yourself.** No Nintendo logos or artwork are used.

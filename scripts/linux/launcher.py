@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The OpenSmash Ultimate launcher: choose your own game files, build the native Linux game, and play it.
+"""The Latam Smash Club launcher: choose your own game files, build the native Linux game, and play it.
 
     python scripts/linux/launcher.py
     python scripts/linux/launcher.py --check-tools     check clang / pkg-config / the Python packages, no window
@@ -249,14 +249,14 @@ class Launcher:
     # -------------------------------------------------------------------------------------------------- window
     def _build_window(self):
         Gtk = self.Gtk
-        self.win = Gtk.Window(title='OpenSmash Ultimate')
+        self.win = Gtk.Window(title='Latam Smash Club')
         self.win.set_default_size(780, 700)
-        self.win.set_default_icon_name('io.github.Rsoto95.OpenSmashUltimate')
+        self.win.set_default_icon_name('io.github.Rsoto95.LatamSmashClub')
         self.win.connect('delete-event', self._on_close)
 
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
-        header.set_title('OpenSmash Ultimate')
+        header.set_title('Latam Smash Club')
         header.set_subtitle('Super Smash Bros. Ultimate, built on this PC from your own dump')
         menu = Gtk.MenuButton()
         menu.set_image(Gtk.Image.new_from_icon_name('open-menu-symbolic', Gtk.IconSize.BUTTON))
@@ -270,7 +270,7 @@ class Launcher:
         for text, cb in (('Open storage folder', self._open_storage),
                          ('Open install log', self._open_log),
                          ('Open game log', self._open_game_log),
-                         ('About OpenSmash Ultimate', self._about)):
+                         ('About Latam Smash Club', self._about)):
             b = Gtk.Button(label=text)
             b.set_relief(Gtk.ReliefStyle.NONE)
             b.set_alignment(0.0, 0.5)
@@ -313,10 +313,10 @@ class Launcher:
         # The icon file is 512 px; set_pixel_size() does not scale a file-backed Gtk.Image, so scale the pixbuf.
         try:
             pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                os.path.join(REPO, 'media', 'opensmash_icon_512.png'), 96, 96, True)
+                os.path.join(REPO, 'media', 'lsc_icon_512.png'), 96, 96, True)
             hero = Gtk.Image.new_from_pixbuf(pixbuf)
         except Exception:
-            hero = Gtk.Image.new_from_file(os.path.join(REPO, 'media', 'opensmash_icon_512.png'))
+            hero = Gtk.Image.new_from_file(os.path.join(REPO, 'media', 'lsc_icon_512.png'))
             hero.set_pixel_size(96)
         hero.set_halign(Gtk.Align.CENTER)
         hero.get_style_context().add_class('hero')
@@ -1094,12 +1094,11 @@ class Launcher:
 
     def _about(self, *_):
         d = self.Gtk.AboutDialog(parent=self.win)
-        d.set_program_name('OpenSmash Ultimate')
+        d.set_program_name('Latam Smash Club')
         d.set_version('0.1.0')
         d.set_comments('Build and play Super Smash Bros. Ultimate from your own dump.')
         d.set_license_type(self.Gtk.License.GPL_3_0)
-        d.set_website('https://denkishi.github.io/opensmash-site/')
-        d.set_logo_icon_name('io.github.Rsoto95.OpenSmashUltimate')
+        d.set_logo_icon_name('io.github.Rsoto95.LatamSmashClub')
         d.run()
         d.destroy()
 

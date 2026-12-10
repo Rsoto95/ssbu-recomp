@@ -132,6 +132,22 @@ same from the command line: --account-merge, --merge-machines, --season-new, --r
        (2.8, 2026-12-05, owner: "I should see which fighters the others use") op 1 STAY's argument: the CRC-32 of this
        player's fighter (the low 32 bits of hash40("ui_chara_<name>"); 0 none). HALL_STATE then ends (after "NM") with
        "CH" + count u8 + count x (station u8, player 1's fighter u32, player 2's fighter u32): every station's fighters.
+       (3.0, 2026-12-08, owner: "at most 4 per station, and spectators: not in the line to play, only to watch") a line holds
+       at most HALL_LINE_MOST players who wait to play, then at most HALL_WATCH_MOST WATCHERS (op 12 with argument
+       station | 0x100): they watch every match (seats after the line's) and never sit. HALL_STATE then ends (after "CH")
+       with "WA" + count u8 + count x (station u8, mask u8: bit k = the k-th address of that station's QU list watches).
+       (3.1, 2026-12-08, owner: "4 to play, but there can be more spectators", as in tournaments) a game that also sets
+       0x200 in op 12's argument may watch past HALL_WATCH_MOST (up to HALL_WATCH_MANY). Only the first HALL_WAIT_SEATS of
+       a line are waited for (seats 2 .. 7: player 1's HELLOs, the next match's start); later watchers get seat 8 .. 254
+       and are fed, not waited for. QU / ST list the first HALL_WAIT_SEATS of each line, SP's line length counts at most
+       those, and "WN" + count u8 + count x (station u8, watchers u8) after "WA" gives every station's whole count.
+    47 HALL_CHAT    game:   (3.4, 2026-12-08, owner: "a chat in the Ranked Room") cookie u64 + nonce u32 + length u8 + the
+                    message (UTF-8, at most CHAT_MOST characters). Sent 3 times (the nonce: once only). A game that has the
+                    chat also ends its HALL with "seen" u32 + epoch u32: the last message it has and the chat's epoch.
+    48 HALL_CHAT_LOG lobby: epoch u32 (new when the lobby starts: the game then forgets its lines) + the latest number u32 +
+                    count u8 + count x {number u32 (0: to this player only, never kept), kind u8 (0 a player, 1 the room,
+                    2 to this player only), name length u8, name, text length u8, text}. Sent to every member at each new
+                    message (with the 2 before it), and to a game whose HALL says it misses some (the last CHAT_SEND).
     45 HALL_LIST    lobby:  n u8 + n x {code[5], members u8, stations playing u8, name length u8, the maker's name
                     (UTF-8, at most 32 bytes)}: the fullest first, at most HALL_LIST_MOST; full halls are left out.
     40 ROOM_LEFT    nex_server.py on this host (from 127.0.0.1 only): arena gid u32, the player's public address u32: the
@@ -154,6 +170,8 @@ import os
 import secrets
 import queue
 import re
+import unicodedata
+import collections
 import hashlib
 import hmac
 import select
@@ -197,7 +215,7 @@ except (ImportError, OSError):
     replays_mod = None
 
 PROTO = 1
-LOBBY_VERSION = "2.8"
+LOBBY_VERSION = "3.4"
 (JOIN, WELCOME, REJECT, PING, PONG, DATA, LEAVE, LIST, LISTING, LIST_END,
  PEERS, PUNCH, DIRECT, BCAST) = range(1, 15)
 RB = 16          # online rollback messages between two games (recomp-study/net_relay.c T_RB, rb_net.c)
@@ -214,14 +232,31 @@ OPEN_ARENAS_SENT = 4                         # waiting arenas at the end of a PO
 ROOM_LEFT = 40                               # 1.8 (29..33: the tournaments and the relay): from nex_server.py on this host (127.0.0.1 only): a player left a Battle Arena
 SCORE = 28                                   # 1.8 (2026-11-07): the session's wins / losses of the two fighters of a rollback match
 SCORE_IDLE = 3600.0                          # a player's score starts again at 0-0 after an hour without a match
+# (2026-12-09) the leaver's warning (ladder.py LEAVE_PENALTY): LEFT_NOTICE lobby -> game: game id u32, kind u8 (ladder.py
+# LEFT_KINDS), rating change i16, when u32 (unix s), rating now u16, the opponent's name[32]; sent every LEFT_NOTICE_EVERY s
+# while not shown. LEFT_SEEN game -> lobby: cookie u64, game id u32 (shown: not sent again). An older game ignores it.
+LEFT_NOTICE, LEFT_SEEN, LEFT_NOTICE_EVERY = 49, 50, 5.0
+# (2026-12-09) CRASHED game -> lobby: cookie u64, kind u8 (1 a crash, 2 a fight left for a game error): the game it does not
+# report is not "left" (ladder.py note_crash): our errors never cost a player the leaver's points
+CRASHED = 51
 ROOM_SCORE = 43                              # (2026-11-22) a Battle Arena's table: every player of the room with its wins / losses there
 ROOM_SCORE_FOR = 1200.0                      # s: a player is of a room this long after its last search or group message there
 F_STOCKS_FALLS = 4                           # RESULT flag: stocks left = the rule's stocks less the falls (a newer game: its winner is right)
 AR_OUT, AR_WAITING, AR_TURN, AR_PLAYING = range(4)
 HALL, HALL_STATE = 41, 42                    # 1.9 (2026-11-21): a hall, several pairs playing at the same time
 HALL_LIST, HALL_LIST_MOST = 45, 20
+HALL_CHAT, HALL_CHAT_LOG = 47, 48            # 3.4 (2026-12-08, owner: "a chat in the Ranked Room"): see the top of this file
+CHAT_KEEP, CHAT_SEND, CHAT_MOST = 40, 20, 100   # 3.4: lines a hall keeps, lines sent to a game that missed some, characters a message
+CHAT_EVERY = 2.0                             # 3.4: s between two messages of one player (owner: "a speed limit")
 HALL_ROSTER, HALL_ROSTER_PAGE = 46, 30      # 2.5 (2026-12-05, owner: "every connected player, with their medal and rating, with a scrollbar")           # 2.1 (2026-12-04): the open halls, for the Custom Room page's "Join a room"
-HALL_LINE_MOST = 6                           # 2.2: players in one station's line (seats 2 .. 7 of its matches)
+HALL_LINE_MOST = 2                           # 2.2: players in one station's line (seats 2 .. 7 of its matches); (2026-12-08, owner: at most 4 per station) was 6
+HALL_WATCH_MOST = 4                          # 3.0 (2026-12-08, owner: "spectators: not in the line to play, only to watch"): watchers of one
+                                             # station; they are at the end of its line (seats 2 + line .. 7), never sit (H_QUEUE | H_AS_WATCHER)
+RBS_MATCH_TYPE = 0x51                        # 3.2: net_session.c RBS_MATCH: the first byte of a fighter's MATCH in an RB_GROUP message
+H_AS_WATCHER = 0x100                         # 3.0: H_QUEUE's argument: station | this bit = only watch
+H_MANY_WATCHERS = 0x200                      # 3.1 (2026-12-08, owner: "4 to play, but more spectators", as in tournaments): a game that
+HALL_WATCH_MANY = 100                        # also sends this bit takes watchers past HALL_WATCH_MOST (up to HALL_WATCH_MANY, the whole room)
+HALL_WAIT_SEATS = 6                          # 3.1: the first ones of a line (seats 2 .. 7) are waited for; later ones are fed, not waited for
 HALL_READY_FOR = int(os.environ.get("SSBU_LOBBY_HALL_READY_FOR", "60"))                           # 2.3 (2026-12-04, owner): s a seated player has to press + once everyone is back; then, with a line, to the back of it
 HALL_BACK_FOR = 180                           # 2.3: s after its match started that a game not back yet is taken as back (an older build never says it)
 (H_LEAVE, H_STAY, H_LOOK, H_MAKE, H_CHALLENGE, H_ACCEPT, H_DECLINE, H_SIT, H_STAND, H_CANCEL, H_READY, H_NOT_READY,
@@ -364,6 +399,10 @@ class Client:
         self.hall = None          # 1.9: the Hall it is in
         self.hall_to = None       # (the Client it challenged, and when)
         self.hall_ready = False   # 2.1: ready to start its station's match (HALL op 10)
+        self.chat_ok = False      # 3.4: its game has the chat (its HALL ends with seen + epoch)
+        self.chat_at = 0.0        # 3.4: when it last said something
+        self.chat_sync_at = 0.0   # 3.4: when it was last sent the lines it missed
+        self.chat_nonces = collections.deque(maxlen=8)
         self.hall_chara = 0       # 2.8: its fighter in the hall (CRC-32 of "ui_chara_<name>", HALL op 1's argument; 0 none)
         self.hall_back = True     # 2.3: its game is back in the hall after its last match (HALL op 14); the station's next match waits for it
         self.hall_back_at = 0.0
@@ -388,6 +427,7 @@ class Station:
         self.last_seed = None
         self.wins = {}            # Client -> matches won at this station against the other one
         self.queue = []           # 2.2: Clients in line (they watch the matches), the next first
+        self.watchers = set()     # 3.0: the ones of the queue who only watch (always at its end; never sit)
         self.gid = secrets.randbits(31) | 1     # 2.2: this match's id (the spectators' group key): new after every match
         self.ready_since = None   # 2.3: since when its next match waits only for the players' + (everyone back), its line not empty
         self.both_at = None       # 2.5: since when both players pressed + (and everyone is back): the match starts HALL_GO_AFTER s later
@@ -398,6 +438,17 @@ class Station:
 
     def full(self):
         return len(self.players) == 2
+
+    def line(self):
+        """3.0: the queue's players who wait to play (the watchers left out)"""
+        return [x for x in self.queue if x not in self.watchers]
+
+    def to_line(self, c):
+        """3.0: c to the back of the line to play (before the watchers)"""
+        self.watchers.discard(c)
+        if c in self.queue:
+            self.queue.remove(c)
+        self.queue.insert(len(self.line()), c)
 
 
 class Hall:
@@ -411,6 +462,9 @@ class Hall:
         self.made = now
         self.owner = ""           # 2.1: the name of the player who made it (HALL_LIST)
         self.roster_dirty = True  # 2.5: HALL_ROSTER to send (at most once a second, hall_sweep)
+        self.chat = []            # 3.4: (number, kind, name, text), the last CHAT_KEEP
+        self.chat_seq = 0
+        self.chat_epoch = secrets.randbits(32) | 1
         self.roster_at = 0.0
 
     def station_of(self, c):
@@ -920,7 +974,8 @@ class TourneyMixin:
     # ---- 2.7 (2026-12-05) watching a tournament set, the Ranked Room line's way (the spectators fed by the fighters through
     # the group RB_GROUP of the game's key). A watcher's game goes to the fight when the set's next game starts ("wt" go: both
     # players ready); the set's player 1 waits a few seconds for the watchers' HELLO ("sp": the key and how many watch), never
-    # longer (a tournament is not held for a spectator). A game already on is not joined (late watching desynced: off).
+    # longer (a tournament is not held for a spectator). (2026-12-09, runtime with late tournament watching) a game already
+    # on ("wt" on) is joined by the watcher's game at once: the fighters always feed the group, rb_match (3.2) keeps its MATCH.
     def t_watch_gid(self, t, sid):
         """the group key of set sid's current game (a new one for each game)"""
         game = (t.procs.get(str(sid)) or {}).get("game", 1)
@@ -993,11 +1048,39 @@ class TourneyMixin:
     def t_changed(self, t, now):
         """save t, and send the new state to its players (and to whoever looks at it)"""
         self.t_rate(t)
+        self.t_pay(t)
         self.tourneys.save(t)
         for x in list(self.by_at.values()):
             if x.t_focus == t.id or (x.ladder_id is not None and t.find(x.ladder_id.hex()) >= 0) or (x.t_watch is not None and x.t_watch[0] == t.id):
                 self.t_send(x, now)
         return None
+
+    def t_ads(self, ts):
+        """(2026-12-08) the banners a game of these tournaments' version is shown (tournament.py ads_for)"""
+        ads = getattr(self, "ads", None)
+        if ads is None:
+            return []
+        return tournament_mod.ads_for(ads.all(), ts, time.time())
+
+    def t_pay(self, t):
+        """(2026-12-08, owner: "the prizes are rating points: 150 to the first, 100 to the second and 50 to the third") once a
+        tournament with prizes is over, its 1st, 2nd and 3rd places get them on their rating (once: rules["prizes_paid"])"""
+        pz = t.rules.get("prizes") or []
+        if self.ladder is None or t.state != "done" or not pz or t.rules.get("prizes_paid"):
+            return
+        paid = []
+        for place, e in t.standings():
+            if not 1 <= place <= len(pz) or not pz[place - 1] or e in (None, tournament_mod.BYE) or t.entrants[e]["dq"]:
+                continue
+            en = t.entrants[e]
+            try:
+                r = self.ladder.bonus(bytes.fromhex(en["pid"]), pz[place - 1])
+            except ValueError:
+                r = None
+            if r is not None:
+                paid.append({"name": en["name"], "place": place, "points": pz[place - 1], "before": round(r[0]), "after": round(r[1])})
+                self.say("tournament %d \"%s\": prize of place %d: %s +%d points (%d -> %d)" % (t.id, t.name, place, en["name"], pz[place - 1], r[0], r[1]))
+        t.rules["prizes_paid"] = {"at": int(time.time()), "who": paid}
 
     def t_doc(self, t):
         """the bracket as text lines (the game parses them, net_relay.c tourney_doc)"""
@@ -1006,6 +1089,8 @@ class TourneyMixin:
                                                    r.get("organizer_name", "?")),
                  "N %s" % t.name] + (["W %d" % t.rules["start_at"]] if t.rules.get("start_at") and t.state in ("signup", "checkin") else []) + [   # (2026-12-05) its start time
                  "P s %s" % " ".join(r["starters"]), "P c %s" % " ".join(r["counterpicks"])]
+        if r.get("prizes"):                         # (2026-12-08) "Z <points of the 1st> <2nd> <3rd>": the prizes (rating points)
+            lines.append("Z %s" % " ".join("%d" % p for p in r["prizes"]))
         for i, en in enumerate(t.entrants):
             lines.append("E %d %d %s %s" % (i, 1 if en["dq"] else 0, "-" if en["rating"] is None else "%d" % en["rating"], en["name"]))
         for i, st in enumerate(t.sets):
@@ -1053,6 +1138,13 @@ class TourneyMixin:
         for t in sorted(shown, key=lambda t: t.id):
             out.append("t %d %s %d %d %d %s" % (t.id, t.state, len(t.entrants), 1 if pid and t.find(pid) >= 0 else 0,
                                                  1 if pid == t.organizer else 0, t.name))
+        # (2026-12-08, owner) the main menu's banners: "an <id> <tournament (0 none)> <when> <style> <signed up 0/1> <art (-)>
+        # <title>\x1f<line>\x1f<chip>..." (an older game ignores the line)
+        for ad in self.t_ads(ts):
+            tt = next((t for t in ts if t.id == ad.get("tid") and t.state in ("signup", "checkin")), None)
+            out.append("an %d %d %d %s %d %s %s" % (ad["id"], tt.id if tt else 0, ad.get("when") or 0, ad["style"],
+                                                    1 if tt is not None and pid and tt.find(pid) >= 0 else 0, ad.get("art") or "-",
+                                                    "\x1f".join([ad["title"], ad.get("sub") or ""] + list(ad.get("chips") or []))))
         if focus is not None:
             out.append("f %d %d %d" % (focus.id, focus.version, (len(self.t_doc(focus)) + T_CHUNK - 1) // T_CHUNK))
         # 2.6: "rv <tournament> <set> <in review 0/1> <A> vs <B>: <the set's last line>" for the tournaments this player organizes
@@ -1369,11 +1461,27 @@ class TourneyMixin:
             raise tournament_mod.Error("no account named %r on this lobby" % name)
         return bytes(row[0]).hex(), row[1]
 
+    def t_rating_of(self, pid):
+        """an entrant's ladder rating now (None: unrated, as at sign-up: no game counted yet)"""
+        try:
+            row = self.ladder.player(bytes.fromhex(pid))
+        except ValueError:
+            return None
+        return row[1] if row is not None and row[4] + row[5] > 0 else None
+
     def t_sweep(self, now):
         """the tournaments' clocks (stage steps, no-shows: tournament.py sweep); a game with one report only after
         T_REPORT_WAIT s: it counts when the other player's game is gone (it closed), else the game is played again"""
         if self.tourneys is None:
             return
+        refresh = now - getattr(self, "_t_rating_at", 0) >= 30.0      # (2026-12-09) the seeds follow the ratings of now (every 30 s)
+        if refresh:
+            self._t_rating_at = now
+        for t in list(self.tourneys.all.values()):
+            if self.ladder is not None and not t.is_ladder() and t.state in ("signup", "checkin"):
+                t.rating_of = self.t_rating_of
+                if refresh:
+                    t.refresh_ratings(self.t_rating_of)
         for t in list(self.tourneys.all.values()):      # (2026-12-05) a tournament with a start time: it starts by itself then
             at = t.rules.get("start_at") or 0
             if at and t.state in ("signup", "checkin") and not t.is_ladder() and time.time() >= at:
@@ -1568,13 +1676,15 @@ class TourneyMixin:
             raise tournament_mod.Error("log in again (admin key)")
         name = "admin"
         if action == "reviews":
-            return {"ok": True, "games": self.ladder.reviews(), "accounts": [r[0] for r in self.ladder.accounts()]}
+            return {"ok": True, "games": self.ladder.reviews(), "accounts": [r[0] for r in self.ladder.accounts()], "muted": sorted(self.chat_muted_names())}
         if action in ("approve", "void"):
             why = (self.ladder.approve if action == "approve" else self.ladder.void)(int(a["id"]))
         elif action == "merge":
             why = self.ladder.merge_names(str(a.get("keep", "")), str(a.get("other", "")))
         elif action in ("ban", "unban"):
             why = self.ladder.ban(str(a.get("name", "")), action == "ban")
+        elif action in ("mute", "unmute"):              # 3.4: the Ranked Room's chat
+            why = self.chat_mute(str(a.get("name", "")), action == "mute")
         elif action == "rename":
             why = self.ladder.rename(str(a.get("old", "")), str(a.get("new", "")))
         else:
@@ -1619,6 +1729,29 @@ class TourneyMixin:
         info["name"] = name
         return info
 
+    def web_ads(self, token, action, a, now):
+        """(2026-12-08, owner: "the banner reusable for other announcements") the main menu's banners from the web page:
+        list (anyone logged in), save / delete (the lobby's organizers)"""
+        if getattr(self, "ads", None) is None:
+            raise tournament_mod.Error("this lobby has no announcements")
+        pid, name, _ = self.web_who(token, now)
+        if action == "list":
+            out = self.ads.all()
+            for ad in out:
+                ad["live"] = tournament_mod.ad_live(ad, time.time())
+            return {"ads": out, "auto": [ad for ad in (tournament_mod.tourney_ad(t) for t in self.tourneys.all.values()) if ad]}
+        if not self.is_tadmin(bytes.fromhex(pid)):
+            raise tournament_mod.Error("only the lobby's organizers make announcements")
+        if action == "save":
+            ad = self.ads.save(a, a.get("id") or None)
+            self.say("announcement %d \"%s\" saved by %s (web)" % (ad["id"], ad["title"], name))
+            return {"ok": True, "id": ad["id"]}
+        if action == "delete":
+            self.ads.delete(int(a["id"]))
+            self.say("announcement %s deleted by %s (web)" % (a["id"], name))
+            return {"ok": True}
+        raise tournament_mod.Error("unknown action")
+
     def web_action(self, token, tid, action, a, now):
         """an organizer's action from the web page; returns {"ok": True} or raises Error (its text is shown)"""
         if self.tourneys is None:
@@ -1648,6 +1781,9 @@ class TourneyMixin:
                 if not time.time() + 60 < at < time.time() + 90 * 86400:
                     raise tournament_mod.Error("the start time must be in the next 90 days")
                 rules["start_at"] = at
+            rules["prizes"] = tournament_mod.prizes_of(a.get("prizes"))      # (2026-12-08) rating points of the top 3
+            if a.get("announce") is False:                # (2026-12-08) no banner in the games
+                rules["no_ad"] = True
             t = self.tourneys.create(tname, pid, rules)
             self.say("tournament %d \"%s\" made by %s (web)%s" % (t.id, tname, name, time.strftime(", starts %Y-%m-%d %H:%M UTC", time.gmtime(rules["start_at"])) if rules.get("start_at") else ""))
             self.t_changed(t, now)
@@ -1705,6 +1841,14 @@ class TourneyMixin:
                 t.changed()
         elif action == "schedule":                        # (2026-12-05) the start time (0: none)
             t.set_start(int(a.get("start_at") or 0))
+        elif action == "prizes":                          # (2026-12-08) the prizes (rating points of the top 3), its banner on / off
+            if t.state in ("done", "cancelled"):
+                raise tournament_mod.Error("the tournament is over")
+            if "prizes" in a:
+                t.rules["prizes"] = tournament_mod.prizes_of(a.get("prizes"))
+            if "announce" in a:
+                t.rules["no_ad"] = not a.get("announce")
+            t.changed()
         elif action == "decide":                  # 2.6: a set's current game: side 0 / 1 wins it, -1 played again
             t.decide(int(a["set"]), int(a["side"]))
         elif action == "hold":
@@ -1721,6 +1865,9 @@ class Lobby(TourneyMixin):
     def __init__(self, sock, verbose, search_for=SEARCH_FOR, match_for=MATCH_FOR, ladder=None, arena_streak=3, tourney_admins=None):
         self.sock, self.verbose, self.ladder = sock, verbose, ladder
         self.tourneys = tournament_mod.Store(ladder.db) if ladder is not None and tournament_mod is not None else None
+        # (2026-12-08, owner) the main menu's banners (tournament.py Announcements; "an" lines of TOURNEY_STATE)
+        self.ads = tournament_mod.Announcements(ladder.db) if self.tourneys is not None else None
+        self.media_dir = ""           # (2026-12-08) pictures the game fetches at launch (main: --media-dir)
         self.icons_dir = ""           # (2026-11-03) the tournament pages' fighter icons (main: --icons-dir)
         self.tourney_admins = {x.lower() for x in tourney_admins} if tourney_admins else None   # (None: any account may organize)
         self.tourney_admin_ids = set()                # (2026-12-05) their account ids: resolve_tadmins
@@ -1729,6 +1876,7 @@ class Lobby(TourneyMixin):
         self.t_reports = {}       # match seed -> {"at", "tid", "sid", "by": {side: report}}
         self.t_counted = set()    # match seeds already counted (both games send their RESULT)
         self.t_play_at = {}       # 2.6: (tournament, set, game) -> since when it is "playing" (no result at all: T_PLAY_FOR)
+        self.rb_match = {}        # 3.2: RB_GROUP key -> (a fighter's MATCH as sent, build part, when): for late watchers
         self.t_go_at = {}         # 2.9: (tournament, set, game) -> since when both players are ready (the watchers' wait)
         self.t_go_open = set()    # 2.9: those whose wait is over (their players were told "go 1")
         self.lq = {}              # (2026-11-03) the ladder queue: client -> when it began waiting (monotonic)
@@ -1925,14 +2073,33 @@ class Lobby(TourneyMixin):
             joined = (key or None) != c.rb_group
             c.rb_group = key or None
             if joined and getattr(c, "hall", None) is not None:   # 2.3: a line's spectator came (the hall screens show it)
+                ln = c.hall.line_of(c) if key else None
+                if ln is not None and ln.playing and ln.gid == key and c not in ln.watchers and c.hall_back:
+                    c.hall_back, c.hall_back_at = False, now      # 3.2: in line to play, it watches the match on from late: its next match waits for it (HALL_BACK_FOR)
                 self.hall_changed(c.hall, now)
             if key:
                 c.room_gid, c.room_seen = key, now
             if key and len(p) > 20:
                 out = hdr(RB_GROUP) + struct.pack(">I", c.ip) + p[20:]
+                if p[20] == RBS_MATCH_TYPE:          # 3.2 (2026-12-08, owner: "join a match already on"): its MATCH kept for late watchers
+                    if len(self.rb_match) > 400:
+                        for k_ in [k_ for k_, v_ in self.rb_match.items() if now - v_[2] > 900]:
+                            del self.rb_match[k_]
+                    self.rb_match[key] = (out, c.part, now)
                 for x in list(self.by_at.values()):
                     if x is not c and x.part == c.part and x.rb_group == key:
                         self.send(out, x.at)
+            if key and joined and key in self.rb_match and self.rb_match[key][1] == c.part and now - self.rb_match[key][2] < 900:
+                self.send(self.rb_match[key][0], c.at)      # 3.2: a game that joins a match's group late gets its MATCH at once (older fighters send it only at the start)
+        elif kind == CRASHED and len(p) >= 13 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
+            if self.ladder is not None and c.ladder_id is not None and time.time() - self.ladder.crashed.get(c.ladder_id, 0) > 5:
+                self.ladder.note_crash(c.ladder_id)
+                self.say("ranked: %s's game is ending in an error (%s): its game now is not counted as left"
+                         % (c.ladder_why or c.name, "a crash" if p[12] == 1 else "a fight left for a game error" if p[12] == 2 else "kind %d" % p[12]))
+        elif kind == LEFT_SEEN and len(p) >= 16 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
+            gid = struct.unpack_from(">I", p, 12)[0]
+            if self.ladder is not None and c.ladder_id is not None and self.ladder.left_seen(c.ladder_id, gid):
+                self.say("ranked: %s saw the warning of game %d (lost by leaving)" % (c.ladder_why or c.name, gid))
         elif kind == RESULT and len(p) >= RESULT_LEN and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             # (2026-11-03) ratings change only with a whole set of the ladder queue (or of a rated tournament: t_rate);
             # a casual rollback match (Smash, a Battle Arena) is never ranked. The ack ends the game's resending.
@@ -1953,6 +2120,10 @@ class Lobby(TourneyMixin):
             self.on_arena(c, p[12], now)
         elif kind == HALL and self.halls_on and len(p) >= 17 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
             self.on_hall(c, p[12], struct.unpack_from(">I", p, 13)[0], p[17:22].rstrip(b"\0").decode("ascii", "replace").upper() if len(p) >= 22 else "", now)
+            if len(p) >= 30:                            # 3.4: a game with the chat: the lines it misses
+                self.chat_sync(c, *struct.unpack_from(">II", p, 22), now=now)
+        elif kind == HALL_CHAT and self.halls_on and len(p) >= 17 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
+            self.on_hall_chat(c, p, now)
         elif kind == DATA and len(p) >= 16:
             self.on_data(c, p, 4, now, ())
         elif kind == BCAST and len(p) >= 5:
@@ -2583,6 +2754,16 @@ class Lobby(TourneyMixin):
         if self.ladder is not None:                  # (2026-12-01) games whose second report never came: left, or disputed
             for seed, out in self.ladder.sweep():
                 self.rate_told(seed, out)
+        if self.ladder is not None and now - getattr(self, "_left_notice_at", 0.0) >= LEFT_NOTICE_EVERY:
+            self._left_notice_at = now                   # (2026-12-09) the leavers' warnings, until their games show them
+            for c in list(self.by_at.values()):
+                if c.ladder_id is None:
+                    continue
+                for n in self.ladder.left_notices(c.ladder_id)[:1]:
+                    row = self.ladder.player(c.ladder_id)
+                    self.send(hdr(LEFT_NOTICE) + struct.pack(">IBhIH", n["gid"] & 0xFFFFFFFF, n["kind"], max(-32768, min(32767, int(round(n["delta"])))),
+                                                              int(n["at"]) & 0xFFFFFFFF, max(0, min(65535, int(round(row[1])))) if row else 0)
+                              + n["opp"].encode("utf-8", "replace")[:NAME_LEN].ljust(NAME_LEN, b"\0"), c.at)
         for a in list(self.arenas.values()):
             if a.pair and not a.playing and now - a.at > ARENA_TURN_FOR:
                 # (a turn not started in time: whoever did not even search is away and leaves the arena; the other keeps its place)
@@ -2634,11 +2815,11 @@ class Lobby(TourneyMixin):
         if ws is None:
             out += b"SP" + struct.pack(">IBBBBB", 0, 255, 0, 0, 0, 0)
         else:
-            seat = ws.players.index(c) if c in ws.players else 2 + ws.queue.index(c)
+            seat = ws.players.index(c) if c in ws.players else min(2 + ws.queue.index(c), 254)      # 3.1: past seat 7 = fed, not waited for (255 = none)
             both = 1 if self.hall_go(ws, now) else 0     # 2.5: only HALL_GO_AFTER s after both pressed +
-            out += b"SP" + struct.pack(">IBBBBB", ws.gid, seat, ws.n, 1 if ws.playing else 0, both, len(ws.queue))
+            out += b"SP" + struct.pack(">IBBBBB", ws.gid, seat, ws.n, 1 if ws.playing else 0, both, min(len(ws.queue), HALL_WAIT_SEATS))      # 3.1: player 1 waits for these
         lines = [s_ for s_ in rows if s_.queue]
-        out += b"QU" + bytes((len(lines),)) + b"".join(bytes((s_.n, len(s_.queue))) + b"".join(struct.pack(">I", x.ip) for x in s_.queue) for s_ in lines)
+        out += b"QU" + bytes((len(lines),)) + b"".join(bytes((s_.n, min(len(s_.queue), HALL_WAIT_SEATS))) + b"".join(struct.pack(">I", x.ip) for x in s_.queue[:HALL_WAIT_SEATS]) for s_ in lines)      # 3.1: the first 6 (the rest: "WN")
         # 2.3 (2026-12-04, the hall screen's animations): every station: number u8, its players' flags u8 each (bit 0 ready,
         # bit 1 its game is at its match's start: searching / in the match group, bit 2 not back from its last match), its line's
         # flags u8 each (bit 1: at the start, bit 2: not back), then the seconds left to press + u8 (0: no countdown)
@@ -2652,11 +2833,14 @@ class Lobby(TourneyMixin):
         for s_ in rows:
             pl = (s_.players + [None, None])[:2]
             left = 0 if s_.ready_since is None else max(1, min(254, int(HALL_READY_FOR - (now - s_.ready_since) + 0.999)))
-            out += bytes((s_.n,) + tuple(fl(x, s_) if x is not None else 0 for x in pl) + (len(s_.queue),) + tuple((2 if (s_.gid and x.rb_group == s_.gid) else 0) | (0 if x.hall_back else 4) for x in s_.queue) + (left,))
+            out += bytes((s_.n,) + tuple(fl(x, s_) if x is not None else 0 for x in pl) + (min(len(s_.queue), HALL_WAIT_SEATS),) + tuple((2 if (s_.gid and x.rb_group == s_.gid) else 0) | (0 if x.hall_back else 4) for x in s_.queue[:HALL_WAIT_SEATS]) + (left,))
         out += b"NM" + bytes((min(len(h.members), 255),))   # 2.4: the whole count (the list below may hold fewer)
         out += b"CH" + bytes((len(rows),)) + b"".join(bytes((s_.n,)) + struct.pack(">II", *[(x.hall_chara if x is not None else 0) & 0xffffffff
                                                                                           for x in (s_.players + [None, None])[:2]])
                                                        for s_ in rows)      # 2.8: every station's fighters
+        wl = [s_ for s_ in rows if s_.watchers]  # 3.0: "WA" + count u8 + count x (station u8, mask u8: bit k = the k-th of its QU line only watches)
+        out += b"WA" + bytes((len(wl),)) + b"".join(bytes((s_.n, sum(1 << k for k, x in enumerate(s_.queue[:8]) if x in s_.watchers))) for s_ in wl)
+        out += b"WN" + bytes((len(wl),)) + b"".join(bytes((s_.n, min(len(s_.watchers), 255))) for s_ in wl)      # 3.1: every station's watchers, all of them
         # 2.4: the members, the ones that matter to this player first: itself, its rival, its challenges, its station's line,
         # the players at stations, the ones in lines, then the rest in the order they came; as many as fit in one packet
         order, seen = [], set()
@@ -2727,13 +2911,15 @@ class Lobby(TourneyMixin):
         if st is None:
             return False
         st.queue.remove(c)
+        st.watchers.discard(c)
         self.say("hall %s: %s out of the line of station %d (%s)" % (h.code, c.name, st.n, why))
         return True
 
     def hall_line_in(self, h, st, now):
         """2.2: the first ones in line take the free seats of st"""
-        while not st.full() and st.queue:
-            x = st.queue.pop(0)
+        while not st.full() and st.line():
+            x = st.line()[0]
+            st.queue.remove(x)
             st.players.append(x)
             x.hall_ready, x.hall_to = False, None   # (2.3, owner: everyone presses + for the next match, within HALL_READY_FOR s)
             st.playing, st.at, st.wins, st.last_seed = False, now, {}, None
@@ -2800,6 +2986,99 @@ class Lobby(TourneyMixin):
             h.owner = "Everyone"
             self.say("hall %s: the Custom Room of everyone opened" % HALL_ONE)
         return h
+
+    # ---- 3.4 (2026-12-08, owner: "a chat in the Ranked Room"): see HALL_CHAT at the top of this file
+    def chat_packets(self, h, lines):
+        """HALL_CHAT_LOG packets (about 1100 bytes at most each) carrying these (number, kind, name, text) lines"""
+        outs, cur, n = [], b"", 0
+        head = lambda k: hdr(HALL_CHAT_LOG) + struct.pack(">IIB", h.chat_epoch, h.chat_seq, k)
+        for seq, kind, name, text in lines:
+            nb, tb = name.encode("utf-8")[:NAME_LEN], text.encode("utf-8")[:250]
+            e = struct.pack(">IBB", seq, kind, len(nb)) + nb + bytes((len(tb),)) + tb
+            if n and len(cur) + len(e) > 1100:
+                outs.append(head(n) + cur)
+                cur, n = b"", 0
+            cur += e
+            n += 1
+        outs.append(head(n) + cur)
+        return outs
+
+    def chat_to(self, c, text):
+        """a line to c only (never kept)"""
+        if c.hall is not None:
+            for out in self.chat_packets(c.hall, [(0, 2, "", text)]):
+                self.send(out, c.at)
+
+    def chat_sync(self, c, seen, epoch, now):
+        """c's HALL said the last line it has (seen) of the chat whose epoch it knows: the ones after it, if any"""
+        c.chat_ok = True
+        h = c.hall
+        if h is None or (epoch == h.chat_epoch and seen >= h.chat_seq) or now - c.chat_sync_at < 0.9:
+            return
+        c.chat_sync_at = now
+        if epoch != h.chat_epoch:
+            seen = 0
+        for out in self.chat_packets(h, [x for x in h.chat if x[0] > seen][-CHAT_SEND:]):
+            self.send(out, c.at)
+
+    def chat_muted_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(self.ladder.path)) if self.ladder is not None else ".", "chat_muted.json")
+
+    def chat_muted_names(self):
+        if getattr(self, "_chat_muted", None) is None:
+            try:
+                with open(self.chat_muted_path(), encoding="utf-8") as f:
+                    self._chat_muted = set(json.load(f))
+            except (OSError, ValueError):
+                self._chat_muted = set()
+        return self._chat_muted
+
+    def chat_mute(self, name, on):
+        """-> None, or why not: the admin mutes / unmutes a player in the chat (by its shown name, kept in chat_muted.json)"""
+        name = name.strip().lower()
+        if not name:
+            return "no name"
+        m = self.chat_muted_names()
+        if on:
+            m.add(name)
+        else:
+            m.discard(name)
+        try:
+            with open(self.chat_muted_path(), "w", encoding="utf-8") as f:
+                json.dump(sorted(m), f)
+        except OSError as e:
+            return "could not save: %s" % e
+        return None
+
+    def on_hall_chat(self, c, p, now):
+        h = c.hall
+        if h is None or len(p) < 17:
+            return
+        nonce, ln = struct.unpack_from(">IB", p, 12)
+        if nonce in c.chat_nonces:
+            return                                      # (the same message again: it is sent 3 times)
+        c.chat_nonces.append(nonce)
+        c.chat_ok = True
+        text = chat_tidy(p[17:17 + ln].decode("utf-8", "replace"))
+        if not text:
+            return
+        name = shown_name(c)
+        if name.lower() in self.chat_muted_names():
+            self.say("chat %s: %s (muted): %s" % (h.code, name, text))
+            return self.chat_to(c, "You are muted in the chat.")
+        if now - c.chat_at < CHAT_EVERY:
+            return self.chat_to(c, "Too fast: one message every %d seconds." % CHAT_EVERY)
+        c.chat_at = now
+        clean = chat_filter(text)
+        h.chat_seq += 1
+        h.chat.append((h.chat_seq, 0, name, clean))
+        del h.chat[:-CHAT_KEEP]
+        self.say("chat %s: %s: %s%s" % (h.code, name, clean, "  (filtered: %s)" % text if clean != text else ""))
+        outs = self.chat_packets(h, h.chat[-3:])
+        for x in h.members:
+            if x.chat_ok:
+                for out in outs:
+                    self.send(out, x.at)
 
     def on_hall(self, c, op, arg, code, now):
         """HALL from a game (see the top of this file)."""
@@ -2880,16 +3159,32 @@ class Lobby(TourneyMixin):
             changed = self.hall_stand(h, c, "stood up")
         elif op == H_QUEUE:                         # 2.2: in line at a full station (a free seat: sits there)
             st = h.stations.get(arg & 0xff)
-            if st is not None and c not in st.players and c not in st.queue:
-                if not st.full():
+            watch = bool(arg & H_AS_WATCHER)        # 3.0: only to watch (an older game never asks)
+            if st is not None and c not in st.players and (c not in st.queue or (c in st.watchers) != watch):
+                if not st.full() and not watch:
                     changed = self.hall_sit(h, c, st.n, now)
-                elif len(st.queue) < HALL_LINE_MOST:
-                    self.hall_unqueue(h, c, "to another line")
-                    self.hall_stand(h, c, "in line at station %d" % st.n)
-                    c.hall_to = None
+                elif watch and (c in st.watchers or len(st.watchers) < (HALL_WATCH_MANY if arg & H_MANY_WATCHERS else HALL_WATCH_MOST)):
+                    if c not in st.queue:
+                        self.hall_unqueue(h, c, "to watch another station")
+                        self.hall_stand(h, c, "watching station %d" % st.n)
+                        c.hall_to = None
+                        c.hall_back = True              # (2.3: not in the match on)
+                    else:
+                        st.queue.remove(c)
                     st.queue.append(c)
-                    c.hall_back = True                  # (2.3: not in the match on)
-                    self.say("hall %s: %s in line at station %d (place %d)" % (h.code, c.name, st.n, len(st.queue)))
+                    st.watchers.add(c)
+                    self.say("hall %s: %s watches station %d (%d watching)" % (h.code, c.name, st.n, len(st.watchers)))
+                    changed = True
+                elif not watch and len(st.line()) < HALL_LINE_MOST:
+                    if c not in st.queue:
+                        self.hall_unqueue(h, c, "to another line")
+                        self.hall_stand(h, c, "in line at station %d" % st.n)
+                        c.hall_to = None
+                        c.hall_back = True              # (2.3: not in the match on)
+                    st.to_line(c)
+                    self.say("hall %s: %s in line at station %d (place %d)" % (h.code, c.name, st.n, len(st.line())))
+                    if not st.full():
+                        self.hall_line_in(h, st, now)
                     changed = True
         elif op == H_UNQUEUE:
             changed = self.hall_unqueue(h, c, "left the line")
@@ -2923,7 +3218,7 @@ class Lobby(TourneyMixin):
     def hall_gate(st):
         """2.3 (2026-12-04, owner: "everyone waits for everyone, some PCs are much slower"): the station's next match starts
         only when the games of its two players and of everyone in its line are back in the hall after the last one"""
-        return all(x.hall_back for x in list(st.players) + list(st.queue))
+        return all(x.hall_back for x in list(st.players) + list(st.queue[:HALL_WAIT_SEATS]))      # 3.1: later watchers are not waited for
 
     def hall_playing(self, hc, g, now):
         h = hc.hall
@@ -2962,13 +3257,13 @@ class Lobby(TourneyMixin):
             st.wins[w] = st.wins.get(w, 0) + 1
             self.say("hall %s: station %d: %s beat %s (%d-%d)" % (h.code, st.n, w.name, (other if w is c else c).name,
                                                                  st.wins.get(st.players[0], 0), st.wins.get(st.players[1], 0)))
-            if st.queue:                            # 2.2: the winner stays (player 1), the loser to the back of the line
+            if st.line():                           # 2.2: the winner stays (player 1), the loser to the back of the line
                 loser = other if w is c else c
                 st.players.remove(loser)
                 loser.hall_ready = False
                 st.players.remove(w)
                 st.players.insert(0, w)
-                st.queue.append(loser)
+                st.to_line(loser)
                 self.say("hall %s: station %d: %s stays, %s to the back of the line" % (h.code, st.n, w.name, loser.name))
                 self.hall_line_in(h, st, now)
                 st.wins = {}
@@ -3022,7 +3317,7 @@ class Lobby(TourneyMixin):
                     self.say("hall %s: station %d: both ready for %.0f s: the match starts" % (h.code, st.n, HALL_GO_AFTER))
                     self.hall_try_pair(st, now)
             for st in list(h.stations.values()):       # 2.3: + within HALL_READY_FOR s once everyone is back (only with a line: someone waits)
-                waits = st.full() and not st.playing and bool(st.queue) and self.hall_gate(st) and not all(x.hall_ready for x in st.players)
+                waits = st.full() and not st.playing and bool(st.line()) and self.hall_gate(st) and not all(x.hall_ready for x in st.players)
                 if not waits:
                     st.ready_since = None
                 elif st.ready_since is None:
@@ -3032,7 +3327,7 @@ class Lobby(TourneyMixin):
                     for x in idle:
                         st.players.remove(x)
                         x.hall_ready = False
-                        st.queue.append(x)
+                        st.to_line(x)
                         self.say("hall %s: station %d: %s did not press + in %d s: to the back of the line" % (h.code, st.n, x.name, HALL_READY_FOR))
                     st.ready_since, st.wins = None, {}
                     st.new_match()
@@ -3180,6 +3475,37 @@ class Lobby(TourneyMixin):
 FIGHT_SEEN = 5.0      # s: a player sent a rollback message this recently: it is fighting
 
 
+# (3.4, 2026-12-08, owner: "a swear-word filter") a word of a chat message that is one of these (lower case, accents off,
+# 0 1 3 4 5 7 @ $ read as o i e a s t a s, a letter said twice or more read once, only its letters) shows as ****
+CHAT_BAD = [re.compile(x) for x in (
+    r"put[aoi][a-z]*", r"hi[jy]o?(de)?(la)?put[a-z]*", r"hijueput[a-z]*", r"jueput[a-z]*", r"mierd[a-z]*", r"pende[jh][a-z]*",
+    r"verga", r"vergas", r"vergon", r"vergones", r"vergazo[s]?", r"vergita[s]?", r"culer[oa]s?", r"cul[oa]s?", r"cabron[a-z]*",
+    r"ching[a-z]*", r"marica[a-z]*", r"maricon[a-z]*", r"jot[oa]s?", r"malparid[a-z]*", r"gonorea[s]?", r"cerot[ea]s?",
+    r"zora[s]?", r"pera[s]?", r"mamon[a-z]*", r"chupal[a-z]*", r"chupame[a-z]*", r"ctm", r"csm", r"hdp", r"hpta", r"hpt", r"mrd",
+    r"vrg", r"ptm", r"hdlgp", r"qlo", r"culiao[s]?", r"culiad[oa]s?",
+    r"[a-z]*fuck[a-z]*", r"fck[a-z]*", r"shit[a-z]*", r"bitch[a-z]*", r"cunt[a-z]*", r"nig(a|as|er|ers|uh)", r"fag[a-z]*", r"dick[s]?",
+    r"as+hole[s]?", r"whore[s]?", r"slut[s]?", r"pus+y", r"retard[a-z]*", r"wtf", r"stfu")]
+CHAT_LEET = str.maketrans("0134578@$", "oieastbas")
+
+
+def chat_norm(word):
+    w = unicodedata.normalize("NFKD", word.lower().translate(CHAT_LEET))
+    w = "".join(ch for ch in w if "a" <= ch <= "z")
+    return re.sub(r"(.)\1+", r"\1", w)
+
+
+def chat_filter(text):
+    """the message with its bad words as ****"""
+    return re.sub(r"\S+", lambda m: "*" * len(m.group(0)) if any(b.fullmatch(chat_norm(m.group(0))) for b in CHAT_BAD) else m.group(0), text)
+
+
+def chat_tidy(text):
+    """letters the game's font has (Latin-1 and a few marks) and single spaces, at most CHAT_MOST characters"""
+    out = "".join(ch if ch == " " or (0x20 < ord(ch) < 0x7f) or (0xa1 <= ord(ch) <= 0xff) or ch in "\u2013\u2014\u2018\u2019\u201c\u201d\u2026" else
+                  " " if ch.isspace() else "" for ch in text)
+    return " ".join(out.split())[:CHAT_MOST]
+
+
 def shown_name(c):
     """the name a player is shown by: its ladder name when it is ranked"""
     return c.ladder_why if c.ladder_id is not None and c.ladder_why else c.name
@@ -3197,9 +3523,27 @@ def online_json(lobby, now):
         fighting = c.rb_to and now - c.rb_at <= FIGHT_SEEN
         opp = lobby.by_ip.get(c.rb_to) if fighting else None
         in_arena = c.room_gid and now - c.room_seen <= ROOM_SCORE_FOR
-        who.append({"name": shown_name(c), "rank": lobby.rank_of(c), "state": "fight" if fighting else "arena" if in_arena else "online",
+        state, stn = "fight" if fighting else "arena" if in_arena else "online", 0
+        h = c.hall
+        if not fighting and h is not None:          # (2026-12-08, owner: "there are no arenas now, they are stations") the Ranked Room
+            st, ln = h.station_of(c), h.line_of(c)
+            if st is not None:
+                state, stn = "station", st.n
+            elif ln is not None:
+                state, stn = ("watch" if c in ln.watchers else "line"), ln.n
+            else:
+                state = "room"
+        who.append({"name": shown_name(c), "rank": lobby.rank_of(c), "state": state, "station": stn,
                     "vs": shown_name(opp) if opp is not None else ""})
-    who.sort(key=lambda w: ({"fight": 0, "arena": 1}.get(w["state"], 2), -w["rank"], w["name"].lower()))
+    who.sort(key=lambda w: ({"fight": 0, "station": 1, "line": 2, "watch": 3, "room": 4, "arena": 5}.get(w["state"], 6), -w["rank"], w["name"].lower()))
+    stations = []                                   # (2026-12-08) every Ranked Room station with someone at it
+    for h in list(lobby.halls.values()):
+        for st in sorted(h.stations.values(), key=lambda x: x.n):
+            if not st.players:
+                continue
+            stations.append({"n": st.n, "playing": bool(st.playing and st.full()),
+                             "players": [{"name": shown_name(x), "rank": lobby.rank_of(x), "wins": st.wins.get(x, 0)} for x in st.players],
+                             "line": [shown_name(x) for x in st.line()], "watchers": len(st.watchers)})
     arenas = []
     for r in rows:
         names = [shown_name(x) for x in clients if x.room_gid == r["gid"] and now - x.room_seen <= ROOM_SCORE_FOR and x.at[0] != r["ip"]]
@@ -3210,7 +3554,7 @@ def online_json(lobby, now):
                                    for r in rows if r["members"] == 1],
                        "playing": sum(1 for r in rows if r["members"] >= 2),
                        "fighting": sum(1 for w in who if w["state"] == "fight"),
-                       "arenas": arenas, "who": who})
+                       "arenas": arenas, "who": who, "stations": stations})
 
 
 def live_json(lobby, now):
@@ -3379,6 +3723,7 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .how { margin-top: 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: color-mix(in srgb, var(--accent2) 14%, var(--card));
        border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--line)); border-radius: 12px; padding: 10px 14px; font-size: 14px; }
 .how .rival { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 800; letter-spacing: 3px; color: var(--accent); }
+.wait .stp b { display: inline; } .wait .stp small { color: var(--muted); } .wait .stp span { color: var(--muted); font-size: 12.5px; margin: 0 4px; }
 .wait.full { opacity: .92; } .wait .ppl { display: block; color: var(--fg); font-size: 13px; margin-top: 2px; }
 .who { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .who .p { display: flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px 3px 4px; font-size: 13.5px; }
@@ -3392,6 +3737,36 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .nav { position: absolute; top: 12px; left: 16px; display: flex; gap: 6px; }
 .nav a { color: #fff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 3px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); opacity: .8; }
 .nav a.on, .nav a:hover { background: rgba(255,255,255,.25); opacity: 1; }
+/* (2026-12-08, owner) the player's profile: its own view of /ladder (#<name>) */
+body.pmode main > :not(.hero):not(#hist) { display: none !important; }
+.pback { display: inline-block; margin-top: 18px; font-weight: 700; text-decoration: none; }
+.pfil { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin: 14px 0 2px; }
+.pfil label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-top: 12px; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.kpi span { display: block; color: var(--muted); font-size: 12.5px; }
+.kpi b { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.25; } .kpi small { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.pgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } @media (max-width: 720px) { .pgrid { grid-template-columns: 1fr; } }
+.pgrid > .card, .card.pc { margin-top: 12px; min-width: 0; }
+.card h3 { margin: 0 0 10px; font-size: 15px; } .card h3 small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.chart { position: relative; } .chart svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.tip { position: absolute; pointer-events: none; background: var(--fg); color: var(--bg); font-size: 12.5px; padding: 6px 9px; border-radius: 8px; white-space: nowrap;
+       transform: translate(-50%, calc(-100% - 10px)); box-shadow: var(--shadow); z-index: 2; }
+.brow { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(50px, 1fr) auto; gap: 10px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.brow:last-child { border-bottom: 0; }
+.brow .nm { display: flex; gap: 8px; align-items: center; min-width: 0; } .brow .nm > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.track { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; } .track i { display: block; height: 100%; border-radius: 4px; }
+.brow .v { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); text-align: right; white-space: nowrap; } .brow .v b { color: var(--fg); }
+.form { display: flex; gap: 4px; flex-wrap: wrap; }
+.form i { width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-style: normal; font-size: 11px; font-weight: 800; color: #fff; }
+.form i.fw { background: var(--win); } .form i.fl { background: var(--loss); }
+.heat { display: grid; grid-template-columns: 30px repeat(24, minmax(0, 1fr)); gap: 2px; font-size: 10.5px; color: var(--muted); }
+.heat i { aspect-ratio: 1; border-radius: 3px; background: var(--card2); } .heat span { align-self: center; } .heat .hh { text-align: left; }
+.badge { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, var(--card)); color: var(--accent); margin-left: 6px; white-space: nowrap; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+.fact { background: var(--card2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; font-size: 13.5px; } .fact > span:first-child { display: block; color: var(--muted); font-size: 12px; }
+.pn { cursor: pointer; color: var(--accent); font-weight: 650; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 </style></head><body><main>
 <header class="hero"><nav class="nav"><a href="ladder" class="on" data-i="navLadder"></a><a href="live" data-i="navLive"></a></nav>
 <div class="lang" role="group" aria-label="Idioma / Language"><button data-lang="es">ES</button><button data-lang="en">EN</button></div>
@@ -3400,7 +3775,7 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
 <p class="rd" id="livec"></p>
 <div class="live" id="live"></div>
 <div class="who" id="who"></div>
-<div class="how"><span data-i="rivalHow"></span><span class="rival">RIVAL</span></div>
+<div class="how"><span data-i="rivalHow"></span></div>
 <div class="podium" id="podium"></div>
 <h2 data-i="table"></h2>
 <div class="list" id="t"></div>
@@ -3421,7 +3796,10 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp
 // ---- (2026-12-01) the page's language: Spanish or English (the ES | EN switch; kept in the browser; else the browser's own)
 const TX = {
   es: {
-    navLadder: "Ranking", navLive: "&#128308; En vivo", live: "Ahora en línea", rivalHow: "Para jugar con quien espera: en el juego <b>Online &gt; Battle Arenas &gt; buscar por Arena ID</b> y escribe",
+    navLadder: "Ranking", navLive: "&#128308; En vivo", live: "Ahora en línea", rivalHow: "Para jugar: en el juego abre la <b>Ranked Room</b> (el botón verde de abajo a la izquierda) y siéntate en una estación o en la de quien espera.",
+    noStation: "Nadie está en una estación ahora. Abre la Ranked Room en el juego y siéntate en una: a todos los que están en línea les sale tu nombre y tu rango.", stName: "Estación", stWaitR: "esperando rival", stPlay: "peleando", stReady: "entre peleas", stLineW: "en fila", stWatchW: "mirando",
+    stStation: "en la estación", stLine: "en fila en la estación", stWatch: "mirando la estación", stRoom: "en la Ranked Room",
+    liveCount3: (p, a, f) => "<span class=dot></span>" + p + " en línea · " + a + " estaci" + (a === 1 ? "ón" : "ones") + " · " + f + " pelea" + (f === 1 ? "" : "s") + " ahora",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " en línea · " + w + " esperando rival · " + g + " arena" + (g === 1 ? "" : "s") + " jugando",
     waiting: "esperando", noWait: "Nadie espera ahora. Crea una arena en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
     noArena: "No hay arenas abiertas ahora. Crea una en el juego: a todos los que están en línea les sale tu nombre y tu rango.",
@@ -3429,7 +3807,7 @@ const TX = {
     liveCount2: (p, a, f) => "<span class=dot></span>" + p + " en línea · " + a + " arena" + (a === 1 ? "" : "s") + " abierta" + (a === 1 ? "" : "s") + " · " + f + " peleando ahora",
     title: "Ranking SSBU", table: "Tabla", latest: "Últimos games", ranks: "Rangos", rules: "Reglas", sets: "Últimos sets de la cola",
     how: "&#128214; Cómo funciona", fair: "&#129309; Juego limpio",
-    howList: "<li><b>Cuenta cada game 1 contra 1 online</b>: Battle Arenas, Smash online, la cola del ladder y torneos. Nada que hacer: juega normal.</li>" +
+    howList: "<li><b>Cuenta cada game 1 contra 1 online</b>: la Ranked Room y los torneos. Nada que hacer: juega normal.</li>" +
       "<li>Tu rango es <b>tu PC</b>. Si reinstalas el juego o cambias de nombre, conservas tu rango.</li>" +
       "<li>Primero juegas <b>10 games de clasificación</b> (\\"Sin rango 4/10\\"); después aparece tu rango.</li>" +
       "<li>Ganar sube tu rating y perder lo baja. Ganarle a alguien de más nivel da más puntos.</li>" +
@@ -3454,10 +3832,13 @@ const TX = {
     done: "Hecho.", adminKey: "La clave de admin del servidor. No se envía: el navegador solo firma una prueba.", enter: "Entrar",
     reviewT: "Games en revisión y que no sumaron", game: "Game", state: "Estado", count: "Contar", reject: "Rechazar", nothing: "Nada pendiente.",
     mergeT: "Unir cuentas", mergeD: "(la segunda pasa a ser parte de la primera; se queda el rating de la primera)", merge: "Unir",
-    voidT: "Anular un game ya contado", gameNo: "# del game", voidB: "Anular", account: "Cuenta", ban: "Banear", unban: "Quitar ban", logout: "salir"
+    voidT: "Anular un game ya contado", gameNo: "# del game", voidB: "Anular", account: "Cuenta", ban: "Banear", unban: "Quitar ban", chatT: "Chat de la Ranked Room", mute: "Silenciar", unmute: "Quitar silencio", mutedNow: "silenciados", logout: "salir"
   },
   en: {
-    navLadder: "Ranking", navLive: "&#128308; Live", live: "Online now", rivalHow: "To play whoever is waiting: in the game <b>Online &gt; Battle Arenas &gt; search by Arena ID</b> and type",
+    navLadder: "Ranking", navLive: "&#128308; Live", live: "Online now", rivalHow: "To play: in the game open the <b>Ranked Room</b> (the green button at the bottom left) and sit at a station, or at the one where someone waits.",
+    noStation: "Nobody is at a station now. Open the Ranked Room in the game and sit at one: everyone online sees your name and rank.", stName: "Station", stWaitR: "waiting for a rival", stPlay: "fighting", stReady: "between games", stLineW: "in line", stWatchW: "watching",
+    stStation: "at station", stLine: "in line at station", stWatch: "watching station", stRoom: "in the Ranked Room",
+    liveCount3: (p, a, f) => "<span class=dot></span>" + p + " online · " + a + " station" + (a === 1 ? "" : "s") + " · " + f + " fight" + (f === 1 ? "" : "s") + " now",
     liveCount: (p, w, g) => "<span class=dot></span>" + p + " online · " + w + " waiting for a rival · " + g + " arena" + (g === 1 ? "" : "s") + " being played",
     waiting: "waiting", noWait: "Nobody is waiting now. Create an arena in the game: everyone online sees your name and rank.",
     noArena: "No arenas open now. Create one in the game: everyone online sees your name and rank.",
@@ -3465,7 +3846,7 @@ const TX = {
     liveCount2: (p, a, f) => "<span class=dot></span>" + p + " online · " + a + " open arena" + (a === 1 ? "" : "s") + " · " + f + " fighting now",
     title: "SSBU Ranking", table: "Table", latest: "Latest games", ranks: "Ranks", rules: "Rules", sets: "Latest queue sets",
     how: "&#128214; How it works", fair: "&#129309; Fair play",
-    howList: "<li><b>Every online 1-on-1 game counts</b>: Battle Arenas, Smash online, the ladder queue and tournaments. Nothing to turn on: just play.</li>" +
+    howList: "<li><b>Every online 1-on-1 game counts</b>: the Ranked Room and tournaments. Nothing to turn on: just play.</li>" +
       "<li>Your rank belongs to <b>your PC</b>. A reinstalled game or a new name keeps it.</li>" +
       "<li>You first play <b>10 placement games</b> (\\"Unranked 4/10\\"); then your rank shows.</li>" +
       "<li>Winning raises your rating and losing lowers it. Beating a stronger player gives more points.</li>" +
@@ -3490,7 +3871,7 @@ const TX = {
     done: "Done.", adminKey: "The server's admin key. It is not sent: the browser only signs a proof.", enter: "Log in",
     reviewT: "Games under review and games that did not count", game: "Game", state: "State", count: "Count", reject: "Reject", nothing: "Nothing pending.",
     mergeT: "Merge accounts", mergeD: "(the second becomes part of the first; the first one's rating stays)", merge: "Merge",
-    voidT: "Void a counted game", gameNo: "game #", voidB: "Void", account: "Account", ban: "Ban", unban: "Unban", logout: "log out"
+    voidT: "Void a counted game", gameNo: "game #", voidB: "Void", account: "Account", ban: "Ban", unban: "Unban", chatT: "Ranked Room chat", mute: "Mute", unmute: "Unmute", mutedNow: "muted", logout: "log out"
   }
 };
 let LANG = "";
@@ -3547,25 +3928,215 @@ function rankColor(c) {
   return "";
 }
 async function show(name) {
-  const r = await fetch("player/" + encodeURIComponent(name) + ".json"); if (!r.ok) return;
-  const h = await r.json(), el = document.getElementById("hist");
-  const n = h.wins + h.losses, pct = n ? Math.round(100 * h.wins / n) : 0;
-  const former = h.former_names && h.former_names.length ? "<span class=chip>" + T.before + ": " + h.former_names.map(esc).join(", ") + "</span>" : "";
-  const seasons = (h.seasons || []).map(s => "<span class=chip>" + esc(s.season) + " " + emblem(s.rank, 16) + " " + esc(rankName(s.rank)) + " (#" + s.place + ")</span>").join("");
-  const rc = rankColor(h.rank);
-  el.innerHTML = "<h2>" + esc(h.name) + "</h2><div class='card prof' style='--rc:" + (rc || "var(--accent)") + "'>" + emblem(h.rank, 76) + "<div><div class=big>" + esc(rankName(h.rank) || T.unranked) +
-    "</div><div class=chips><span class=chip>Rating <b>" + h.rating + "</b></span><span class=chip><b class=w>" + h.wins + "</b> " + T.W + " &middot; <b class=l>" + h.losses + "</b> " + T.L + "</span>" +
-    (n ? "<span class=chip>" + pct + T.winPct + "</span>" : "") + former + seasons + "</div></div></div>" +
-    "<div class=games>" + (h.games.map(g => {
-      const cls = g.won === true ? "gw" : g.won === false ? "gl" : "gn", rated = g.state === "ok" || g.state === "left";
-      const note = esc(ST[g.state] || "") + (g.why ? " " + esc(WHY[g.why] || "") : "");
-      return "<div class='game " + cls + "'><span class=s></span><div style='min-width:0'><b>" + (g.won === true ? T.won : g.won === false ? T.lost : "-") + "</b> vs " + esc(g.opponent) +
-        " <span class=rd>" + when(g.at) + (g.stocks && g.stocks.length ? " &middot; stocks " + g.stocks.join("-") : "") + (note.trim() ? " &middot; " + note : "") + "</span></div>" +
-        "<span>" + (g.chara ? fi({key: g.chara_key, name: g.chara_name}) : "") + "</span>" +
-        "<span class='d " + (rated ? (g.delta >= 0 ? "w" : "l") : "rd") + "'>" + (rated ? (g.delta >= 0 ? "+" : "") + g.delta : "") + "</span></div>";
-    }).join("") || "<div class=empty>" + T.noRanked + "</div>") + "</div>";
-  el.scrollIntoView({behavior: "smooth"});
+  let h;
+  try { const r = await fetch("player/" + encodeURIComponent(name) + ".json"); if (!r.ok) return; h = await r.json(); } catch (e) { return; }
+  PROF = h; PF_CHARA = "";
+  PF_SEASON = h.season_now != null && (h.log || []).some(g => g.se === h.season_now) ? String(h.season_now) : "all";
+  document.body.classList.add("pmode");
+  renderProfile();
+  window.scrollTo(0, 0);
 }
+// ---- (2026-12-08, owner: "a player's profile with their wins and losses, the fighter they use most, the stage they win most
+// on, and every other stat you can think of") /ladder#<name>: computed here from player/<name>.json's "log" (every counted
+// game); the season and the fighter are filters
+const PF = {
+  es: {back: "&larr; Volver al ranking", season: "Temporada", all: "Todas", fighter: "Personaje", allF: "Todos", none: "Sin datos con estos filtros.",
+    games: "Games", winrate: "Victorias", streak: "Racha actual", best: "Mejor racha", peak: "Rating máximo", net: "Puntos ganados", perfect: "Ganados sin perder stock",
+    clutch: "Ganados en el último stock", avgLen: "Duración media", upsets: "Le ganó a alguien de más nivel", place: "Lugar", of: "de", main: "Main",
+    ratingT: "Rating game a game", formT: "Últimos 10 games", fightersT: "Sus personajes", vsBest: "Le va mejor contra", vsWorst: "Le cuesta contra", vsAll: "Contra cada personaje",
+    stagesT: "Escenarios", rivalsT: "Rivales", whenT: "Cuándo juega", whenS: "(hora de tu computadora)", factsT: "Datos curiosos", latestT: "Últimos games",
+    min3: "(mínimo 3 games)", rival: "Rival", pts: "Puntos", nemesis: "Némesis", victim: "Víctima favorita", fewGames: "Todavía pocos games para la gráfica.",
+    fastest: "Victoria más rápida", longest: "Game más largo", bigUpset: "Mayor sorpresa", bigUpsetV: (o, n) => "le ganó a " + o + " con " + n + " puntos más",
+    bigGain: "Más puntos en un game", bigLoss: "Más puntos perdidos en un game", oppLeft: "Rivales que se salieron", youLeft: "Veces que se salió",
+    topRival: "Rival más frecuente", winStage: "Escenario donde más gana", bestStage: "Mejor escenario", first: "Primer game", busiest: "Día con más games",
+    perDay: "Games por día que juega", hour: "Hora favorita", wins: "victorias", gamesW: "games", ofGames: "de sus games",
+    days: ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"], wl: (w, l) => w + "G " + l + "P", streakW: "G", streakL: "P"},
+  en: {back: "&larr; Back to the ranking", season: "Season", all: "All", fighter: "Fighter", allF: "All", none: "No data with these filters.",
+    games: "Games", winrate: "Wins", streak: "Current streak", best: "Best streak", peak: "Peak rating", net: "Points won", perfect: "Wins without losing a stock",
+    clutch: "Wins on the last stock", avgLen: "Average length", upsets: "Wins over higher-rated players", place: "Place", of: "of", main: "Main",
+    ratingT: "Rating game by game", formT: "Last 10 games", fightersT: "Fighters", vsBest: "Does best against", vsWorst: "Struggles against", vsAll: "Against each fighter",
+    stagesT: "Stages", rivalsT: "Rivals", whenT: "When they play", whenS: "(your computer's time)", factsT: "Fun facts", latestT: "Latest games",
+    min3: "(3 games or more)", rival: "Rival", pts: "Points", nemesis: "Nemesis", victim: "Favourite victim", fewGames: "Not enough games for the chart yet.",
+    fastest: "Fastest win", longest: "Longest game", bigUpset: "Biggest upset", bigUpsetV: (o, n) => "beat " + o + ", " + n + " points higher",
+    bigGain: "Most points in one game", bigLoss: "Most points lost in one game", oppLeft: "Opponents who left", youLeft: "Times they left",
+    topRival: "Most frequent rival", winStage: "Stage with the most wins", bestStage: "Best stage", first: "First game", busiest: "Busiest day",
+    perDay: "Games per day played", hour: "Favourite hour", wins: "wins", gamesW: "games", ofGames: "of their games",
+    days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], wl: (w, l) => w + "W " + l + "L", streakW: "W", streakL: "L"}
+};
+const PT = PF[LANG];
+let PROF = null, PF_SEASON = "all", PF_CHARA = "", PCH = null;
+const pct = (w, n) => n ? Math.round(100 * w / n) : 0;
+const secs = f => { const t = Math.round(f / 60); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
+const day = t => new Date(t * 1000).toLocaleDateString(T.locale, {day: "numeric", month: "short"});
+const sgn = v => (v >= 0 ? "+" : "") + Math.round(v);
+function agg(list, key) {
+  const m = new Map();
+  for (const g of list) {
+    const k = key(g); if (k == null || k === "") continue;
+    let a = m.get(k); if (!a) m.set(k, a = {k, n: 0, w: 0, d: 0});
+    a.n++; a.w += g.w; a.d += g.d;
+  }
+  return [...m.values()];
+}
+function bars(rows, label) {
+  if (!rows.length) return "<div class=rd>" + PT.none + "</div>";
+  return rows.map(a => {
+    const p = pct(a.w, a.n);
+    return `<div class=brow title="${esc(a.n + " " + PT.gamesW + " · " + p + "%")}"><div class=nm>${label(a)}</div>` +
+      `<div class=track><i style="width:${p}%;background:${p >= 50 ? "var(--win)" : "var(--loss)"}"></i></div>` +
+      `<div class=v><b>${p}%</b> · ${PT.wl(a.w, a.n - a.w)}</div></div>`;
+  }).join("");
+}
+function ratingChart(pts) {
+  PCH = null;
+  if (pts.length < 2) return "<div class=rd>" + PT.fewGames + "</div>";
+  const W = 640, H = 200, l = 44, r = 12, t = 22, b = 22;
+  const vs = pts.map(p => p.v), lo0 = Math.min(...vs), hi0 = Math.max(...vs), pad = Math.max(10, (hi0 - lo0) * 0.08), lo = lo0 - pad, hi = hi0 + pad;
+  const X = i => l + (W - l - r) * i / (pts.length - 1), Y = v => t + (H - t - b) * (1 - (v - lo) / (hi - lo));
+  PCH = {pts, X, Y, W, H, l, r};
+  let grid = "";
+  for (let k = 0; k <= 3; k++) {
+    const v = lo + (hi - lo) * k / 3, y = Y(v).toFixed(1);
+    grid += `<line x1=${l} x2=${W - r} y1=${y} y2=${y} stroke="var(--line)" stroke-width=1 /><text x=${l - 6} y=${(+y + 4).toFixed(1)} text-anchor=end font-size=11 fill="var(--muted)">${Math.round(v)}</text>`;
+  }
+  const d = pts.map((p, i) => (i ? "L" : "M") + X(i).toFixed(1) + " " + Y(p.v).toFixed(1)).join(" ");
+  const ip = vs.lastIndexOf(hi0);
+  return `<div class=chart id=pch><svg viewBox="0 0 ${W} ${H}" role=img aria-label="${esc(PT.ratingT)}">` +
+    `<defs><linearGradient id=pgr x1=0 x2=0 y1=0 y2=1><stop offset=0 stop-color="var(--accent)" stop-opacity=.22 /><stop offset=1 stop-color="var(--accent)" stop-opacity=0 /></linearGradient></defs>` +
+    grid + `<path d="${d} L${X(pts.length - 1).toFixed(1)} ${H - b} L${l} ${H - b} Z" fill="url(#pgr)" />` +
+    `<path d="${d}" fill=none stroke="var(--accent)" stroke-width=2 stroke-linejoin=round stroke-linecap=round />` +
+    `<circle cx=${X(ip).toFixed(1)} cy=${Y(hi0).toFixed(1)} r=4 fill="var(--accent)" stroke="var(--card)" stroke-width=2 />` +
+    `<text x=${X(ip).toFixed(1)} y=${(Y(hi0) - 9).toFixed(1)} text-anchor=${ip > pts.length * 0.85 ? "end" : ip < pts.length * 0.15 ? "start" : "middle"} font-size=11 font-weight=700 fill="var(--fg)">${PT.peak} ${Math.round(hi0)}</text>` +
+    `<text x=${l} y=${H - 5} font-size=11 fill="var(--muted)">${esc(day(pts[0].t))}</text>` +
+    `<text x=${W - r} y=${H - 5} text-anchor=end font-size=11 fill="var(--muted)">${esc(day(pts[pts.length - 1].t))}</text>` +
+    `<line id=pcx y1=${t} y2=${H - b} stroke="var(--muted)" stroke-width=1 stroke-dasharray="3 3" visibility=hidden />` +
+    `<circle id=pcd r=5 fill="var(--accent)" stroke="var(--card)" stroke-width=2 visibility=hidden />` +
+    `<rect x=${l} y=0 width=${W - l - r} height=${H} fill=transparent /></svg><div class=tip id=pct hidden></div></div>`;
+}
+function chartHover() {
+  const box = document.getElementById("pch"); if (!box || !PCH) return;
+  const svg = box.querySelector("svg"), tip = document.getElementById("pct"), cx = document.getElementById("pcx"), dot = document.getElementById("pcd");
+  const hide = () => { tip.hidden = true; cx.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); };
+  const move = e => {
+    const rc = svg.getBoundingClientRect(), x = (e.clientX - rc.left) * PCH.W / rc.width, n = PCH.pts.length;
+    const i = Math.max(0, Math.min(n - 1, Math.round((x - PCH.l) / (PCH.W - PCH.l - PCH.r) * (n - 1))));
+    const p = PCH.pts[i], px = PCH.X(i), py = PCH.Y(p.v);
+    cx.setAttribute("x1", px); cx.setAttribute("x2", px); cx.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", px); dot.setAttribute("cy", py); dot.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>${Math.round(p.v)}</b> (${sgn(p.g.d)}) · ${p.g.w ? T.won : T.lost} vs ${esc(p.g.o)}<br>${esc(when(p.g.t))}`;
+    tip.style.left = Math.min(Math.max(px * rc.width / PCH.W, 80), rc.width - 80) + "px"; tip.style.top = (py * rc.height / PCH.H) + "px"; tip.hidden = false;
+  };
+  svg.addEventListener("pointermove", move); svg.addEventListener("pointerdown", move); svg.addEventListener("pointerleave", hide);
+}
+function renderProfile() {
+  const h = PROF, el = document.getElementById("hist"), FN = h.fighter_names || {}, SN = h.stage_names || {};
+  const fo = k => ({key: k, name: FN[k] || k}), fname = k => FN[k] || k, sname = k => SN[k] || k;
+  const log = h.log || [];
+  const inSeason = log.filter(g => PF_SEASON === "all" || String(g.se) === PF_SEASON);
+  const L = inSeason.filter(g => !PF_CHARA || g.c === PF_CHARA), n = L.length, w = L.reduce((a, g) => a + g.w, 0);
+  let run = 0, best = 0, worst = 0;
+  for (const g of L) { run = g.w ? (run > 0 ? run + 1 : 1) : (run < 0 ? run - 1 : -1); best = Math.max(best, run); worst = Math.min(worst, run); }
+  const pts = inSeason.map(g => ({t: g.t, v: g.r + g.d, g}));
+  const peak = pts.length ? Math.max(...pts.map(p => p.v)) : null;
+  const net = L.reduce((a, g) => a + g.d, 0), perfect = L.filter(g => g.w && g.k && g.s === g.k).length, clutch = L.filter(g => g.w && g.k > 1 && g.s === 1).length;
+  const avgF = n ? L.reduce((a, g) => a + g.f, 0) / n : 0, upsets = L.filter(g => g.w && g.orr > g.r);
+  const fighters = agg(inSeason, g => g.c).sort((a, b) => b.n - a.n);
+  const main = fighters[0];
+  const vs = agg(L, g => g.oc), vs3 = vs.filter(a => a.n >= 3);
+  const byP = (a, b) => pct(b.w, b.n) - pct(a.w, a.n) || b.n - a.n;
+  const stages = agg(L, g => g.st).sort((a, b) => b.n - a.n);
+  const rivals = agg(L, g => g.o).sort((a, b) => b.n - a.n), riv3 = rivals.filter(a => a.n >= 3);
+  const nem = riv3.filter(a => a.w < a.n - a.w).sort((a, b) => (b.n - b.w) - (a.n - a.w))[0];
+  const vic = riv3.filter(a => a.w > a.n - a.w).sort((a, b) => b.w - a.w)[0];
+  // the header: the rank card of before, the place and the main
+  const tot = h.wins + h.losses, rc = rankColor(h.rank);
+  const former = h.former_names && h.former_names.length ? "<span class=chip>" + T.before + ": " + h.former_names.map(esc).join(", ") + "</span>" : "";
+  const seasons = (h.seasons || []).map(x => "<span class=chip>" + esc(x.season) + " " + emblem(x.rank, 16) + " " + esc(rankName(x.rank)) + " (#" + x.place + ")</span>").join("");
+  let html = `<a class=pback href="#">${PT.back}</a><h2>${esc(h.name)}</h2><div class='card prof' style='--rc:${rc || "var(--accent)"}'>${emblem(h.rank, 76)}<div>` +
+    `<div class=big>${esc(rankName(h.rank) || T.unranked)}</div><div class=chips><span class=chip>Rating <b>${h.rating}</b></span>` +
+    (h.place ? `<span class=chip>${PT.place} <b>#${h.place}</b> ${PT.of} ${h.of}</span>` : "") +
+    `<span class=chip><b class=w>${h.wins}</b> ${T.W} &middot; <b class=l>${h.losses}</b> ${T.L}</span>` + (tot ? `<span class=chip>${pct(h.wins, tot)}${T.winPct}</span>` : "") +
+    (main ? `<span class=chip>${PT.main} ${fi(fo(main.k))} ${esc(fname(main.k))}</span>` : "") + former + seasons + "</div></div></div>";
+  // the filters
+  const sopts = (h.season_list || []).filter(x => log.some(g => g.se === x.id)).map(x => `<option value="${x.id}"${String(x.id) === PF_SEASON ? " selected" : ""}>${esc(x.name)}</option>`).join("");
+  const fopts = fighters.map(a => `<option value="${esc(a.k)}"${a.k === PF_CHARA ? " selected" : ""}>${esc(fname(a.k))}</option>`).join("");
+  html += `<div class=pfil><label>${PT.season} <select id=pfs><option value=all>${PT.all}</option>${sopts}</select></label>` +
+    `<label>${PT.fighter} <select id=pff><option value="">${PT.allF}</option>${fopts}</select></label></div>`;
+  if (!n) {
+    html += "<div class=empty style='margin-top:12px'>" + PT.none + "</div>";
+  } else {
+    const kpi = (label, val, small) => `<div class=kpi><span>${label}</span><b>${val}</b>${small ? "<small>" + small + "</small>" : ""}</div>`;
+    const streak = run > 0 ? run + " " + PT.streakW : run < 0 ? -run + " " + PT.streakL : "-";
+    html += "<div class=kpis>" + kpi(PT.games, n, PT.wl(w, n - w)) + kpi(PT.winrate, pct(w, n) + "%") + kpi(PT.streak, streak) +
+      kpi(PT.best, best + " " + PT.streakW, worst < 0 ? "· " + -worst + " " + PT.streakL : "") + (peak != null ? kpi(PT.peak, Math.round(peak)) : "") +
+      kpi(PT.net, sgn(net)) + kpi(PT.perfect, perfect, pct(perfect, w) + "% " + PT.wins) + kpi(PT.clutch, clutch) + kpi(PT.avgLen, secs(avgF)) +
+      kpi(PT.upsets, upsets.length) + "</div>";
+    html += `<div class='card pc'><h3>${PT.ratingT}</h3>${ratingChart(pts)}</div>`;
+    html += `<div class=pgrid><div class=card><h3>${PT.formT}</h3><div class=form>` +
+      L.slice(-10).map(g => `<i class=${g.w ? "fw" : "fl"} title="${esc((g.w ? T.won : T.lost) + " vs " + g.o + " · " + when(g.t))}">${g.w ? PT.streakW : PT.streakL}</i>`).join("") + "</div></div>";
+    // when: day of the week x hour, in this computer's time
+    const cell = Array.from({length: 7}, () => Array(24).fill(0)), cw = Array.from({length: 7}, () => Array(24).fill(0));
+    for (const g of L) { const d = new Date(g.t * 1000); cell[d.getDay()][d.getHours()]++; cw[d.getDay()][d.getHours()] += g.w; }
+    const mx = Math.max(1, ...cell.flat());
+    let heat = "<span></span>" + Array.from({length: 24}, (_, i) => `<span class=hh>${i % 6 ? "" : i}</span>`).join("");
+    for (const di of [1, 2, 3, 4, 5, 6, 0]) {
+      heat += `<span>${PT.days[di]}</span>` + cell[di].map((c, hr) => c ? `<i style="background:color-mix(in srgb, var(--accent) ${Math.round(18 + 82 * c / mx)}%, var(--card2))" title="${PT.days[di]} ${hr}:00 · ${c} ${PT.gamesW} · ${pct(cw[di][hr], c)}%"></i>` :
+        `<i title="${PT.days[di]} ${hr}:00 · 0"></i>`).join("");
+    }
+    html += `<div class=card><h3>${PT.whenT} <small>${PT.whenS}</small></h3><div class=heat>${heat}</div></div></div>`;
+    html += `<div class=pgrid><div class=card><h3>${PT.fightersT}</h3>` + bars(agg(L, g => g.c).sort((a, b) => b.n - a.n),
+      a => fi(fo(a.k)) + `<span>${esc(fname(a.k))} <small class=rd>${pct(a.n, n)}%</small></span>`) + "</div>" +
+      `<div class=card><h3>${PT.stagesT}</h3>` + bars(stages, a => `<span>${esc(sname(a.k))} <small class=rd>${a.n} ${PT.gamesW}</small></span>`) + "</div></div>";
+    const vlab = a => fi(fo(a.k)) + `<span>${esc(fname(a.k))} <small class=rd>${a.n} ${PT.gamesW}</small></span>`;
+    html += `<div class=pgrid><div class=card><h3>${PT.vsBest} <small>${PT.min3}</small></h3>` + bars(vs3.slice().sort(byP).slice(0, 5), vlab) + "</div>" +
+      `<div class=card><h3>${PT.vsWorst} <small>${PT.min3}</small></h3>` + bars(vs3.slice().sort(byP).reverse().slice(0, 5), vlab) + "</div></div>";
+    html += `<details class='card pc'><summary>${PT.vsAll} (${vs.length})</summary><div>` + bars(vs.sort((a, b) => b.n - a.n), vlab) + "</div></details>";
+    html += `<div class='card pc'><h3>${PT.rivalsT}</h3><div class=wrap><table><thead><tr><th>${PT.rival}</th><th class=r>${PT.games}</th><th class=r>${T.W}-${T.L}</th><th class=r>%</th><th class=r>${PT.pts}</th></tr></thead><tbody>` +
+      rivals.map(a => `<tr><td><span class=pn data-n="${esc(a.k)}">${esc(a.k)}</span>${a === nem ? `<span class=badge>${PT.nemesis}</span>` : ""}${a === vic ? `<span class=badge>${PT.victim}</span>` : ""}</td>` +
+        `<td class=r>${a.n}</td><td class=r><span class=w>${a.w}</span>-<span class=l>${a.n - a.w}</span></td><td class=r>${pct(a.w, a.n)}%</td>` +
+        `<td class=r><span class=${a.d >= 0 ? "w" : "l"}>${sgn(a.d)}</span></td></tr>`).join("") + "</tbody></table></div></div>";
+    // fun facts
+    const wins = L.filter(g => g.w && g.f > 0), facts = [];
+    const fact = (k, v) => facts.push(`<div class=fact><span>${k}</span>${v}</div>`);
+    const vsd = g => ` vs <span class=pn data-n="${esc(g.o)}">${esc(g.o)}</span>` + (g.st ? " · " + esc(sname(g.st)) : "");
+    if (wins.length) { const g = wins.reduce((a, b) => b.f < a.f ? b : a); fact(PT.fastest, "<b>" + secs(g.f) + "</b>" + vsd(g)); }
+    const lg = L.filter(g => g.f > 0).reduce((a, b) => !a || b.f > a.f ? b : a, null); if (lg) fact(PT.longest, "<b>" + secs(lg.f) + "</b>" + vsd(lg));
+    if (upsets.length) { const g = upsets.reduce((a, b) => (b.orr - b.r) > (a.orr - a.r) ? b : a); fact(PT.bigUpset, PT.bigUpsetV(`<span class=pn data-n="${esc(g.o)}">${esc(g.o)}</span>`, "<b>" + (g.orr - g.r) + "</b>") + " · " + esc(day(g.t))); }
+    const gg = L.reduce((a, b) => b.d > a.d ? b : a), gl = L.reduce((a, b) => b.d < a.d ? b : a);
+    if (gg.d > 0) fact(PT.bigGain, "<b class=w>" + sgn(gg.d) + "</b>" + vsd(gg));
+    if (gl.d < 0) fact(PT.bigLoss, "<b class=l>" + sgn(gl.d) + "</b>" + vsd(gl));
+    if (rivals.length) fact(PT.topRival, `<span class=pn data-n="${esc(rivals[0].k)}">${esc(rivals[0].k)}</span> · <b>${rivals[0].n}</b> ${PT.gamesW} (${PT.wl(rivals[0].w, rivals[0].n - rivals[0].w)})`);
+    const sw = stages.slice().sort((a, b) => b.w - a.w || byP(a, b))[0]; if (sw && sw.w) fact(PT.winStage, "<b>" + esc(sname(sw.k)) + "</b> · " + sw.w + " " + PT.wins);
+    const sb = stages.filter(a => a.n >= 3).sort(byP)[0]; if (sb) fact(PT.bestStage, "<b>" + esc(sname(sb.k)) + "</b> · " + pct(sb.w, sb.n) + "% (" + sb.n + " " + PT.gamesW + ")");
+    const left1 = L.filter(g => g.x && g.w).length, left2 = L.filter(g => g.x && !g.w).length;
+    if (left1) fact(PT.oppLeft, "<b>" + left1 + "</b>"); if (left2) fact(PT.youLeft, "<b>" + left2 + "</b>");
+    const byDay = agg(L, g => new Date(g.t * 1000).toDateString()).sort((a, b) => b.n - a.n);
+    fact(PT.first, esc(when(L[0].t)));
+    if (byDay.length) fact(PT.busiest, "<b>" + byDay[0].n + "</b> " + PT.gamesW + " · " + esc(new Date(byDay[0].k).toLocaleDateString(T.locale, {weekday: "long", day: "numeric", month: "long"})));
+    if (byDay.length) fact(PT.perDay, "<b>" + (n / byDay.length).toFixed(1) + "</b>");
+    const hrs = agg(L, g => String(new Date(g.t * 1000).getHours())).sort((a, b) => b.n - a.n)[0];
+    if (hrs) fact(PT.hour, "<b>" + hrs.k + ":00</b> · " + hrs.n + " " + PT.gamesW);
+    html += `<div class='card pc'><h3>${PT.factsT}</h3><div class=facts>${facts.join("")}</div></div>`;
+  }
+  // the latest games (as before)
+  html += `<h2>${PT.latestT}</h2><div class=games>` + ((h.games || []).slice(0, 30).map(g => {
+    const cls = g.won === true ? "gw" : g.won === false ? "gl" : "gn", rated = g.state === "ok" || g.state === "left";
+    const note = esc(ST[g.state] || "") + (g.why ? " " + esc(WHY[g.why] || "") : "");
+    return "<div class='game " + cls + "'><span class=s></span><div style='min-width:0'><b>" + (g.won === true ? T.won : g.won === false ? T.lost : "-") + "</b> vs <span class=pn data-n=\\"" + esc(g.opponent) + "\\">" + esc(g.opponent) + "</span>" +
+      " <span class=rd>" + when(g.at) + (g.stocks && g.stocks.length ? " &middot; stocks " + g.stocks.join("-") : "") + (note.trim() ? " &middot; " + note : "") + "</span></div>" +
+      "<span>" + (g.chara ? fi({key: g.chara_key, name: g.chara_name}) : "") + "</span>" +
+      "<span class='d " + (rated ? (g.delta >= 0 ? "w" : "l") : "rd") + "'>" + (rated ? (g.delta >= 0 ? "+" : "") + g.delta : "") + "</span></div>";
+  }).join("") || "<div class=empty>" + T.noRanked + "</div>") + "</div>";
+  el.innerHTML = html;
+  el.querySelector(".pback").onclick = e => { e.preventDefault(); history.pushState("", "", location.pathname + location.search); closeProfile(); };
+  el.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); });
+  const fs = document.getElementById("pfs"), ff = document.getElementById("pff");
+  if (fs) fs.onchange = () => { PF_SEASON = fs.value; renderProfile(); };
+  if (ff) ff.onchange = () => { PF_CHARA = ff.value; renderProfile(); };
+  chartHover();
+}
+function closeProfile() { document.body.classList.remove("pmode"); document.getElementById("hist").innerHTML = ""; PROF = null; }
+window.addEventListener("hashchange", () => { const q = location.hash.slice(1); if (q) show(decodeURIComponent(q)); else closeProfile(); });
 // ---- the admin panel (the lobby's admin key: the browser signs a nonce with it; the key is never sent)
 /*SHA_JS*/
 const hex = b => b.map(x => x.toString(16).padStart(2, "0")).join("");
@@ -3605,12 +4176,15 @@ async function admin() {
     "<div class=card><b>" + T.mergeT + "</b> " + T.mergeD + "<p><select id=mk>" + opts + "</select> &larr; <select id=mo>" + opts +
     "</select> <button id=mb>" + T.merge + "</button></p><b>" + T.voidT + "</b><p><input id=vg placeholder='" + T.gameNo + "' size=8> <button id=vb>" + T.voidB + "</button></p>" +
     "<b>" + T.account + "</b><p><select id=bn>" + opts + "</select> <button id=bb>" + T.ban + "</button> <button id=ub>" + T.unban + "</button></p>" +
+    "<b>" + T.chatT + "</b><p><select id=cn>" + opts + "</select> <button id=cmb>" + T.mute + "</button> <button id=cub>" + T.unmute + "</button> <span class=rd>" + T.mutedNow + ": " + ((r.muted || []).map(esc).join(", ") || "-") + "</span></p>" +
     "<p><a href='#' id=alo>" + T.logout + "</a></p></div>";
   el.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => adminAct(b.dataset.a, {id: +b.dataset.i}));
   document.getElementById("mb").onclick = () => adminAct("merge", {keep: document.getElementById("mk").value, other: document.getElementById("mo").value});
   document.getElementById("vb").onclick = () => adminAct("void", {id: +document.getElementById("vg").value});
   document.getElementById("bb").onclick = () => adminAct("ban", {name: document.getElementById("bn").value});
   document.getElementById("ub").onclick = () => adminAct("unban", {name: document.getElementById("bn").value});
+  document.getElementById("cmb").onclick = () => adminAct("mute", {name: document.getElementById("cn").value});
+  document.getElementById("cub").onclick = () => adminAct("unmute", {name: document.getElementById("cn").value});
   document.getElementById("alo").onclick = e => { e.preventDefault(); tok = ""; try { localStorage.removeItem("ssbu_ladder_admin"); } catch (x) {} admin(); };
 }
 // (2026-12-01) who waits for a rival now (/online.json), refreshed every 15 s
@@ -3620,6 +4194,34 @@ async function live() {
     // (a lobby before "arenas": the waiting ones only)
     const all = o.arenas || (o.waiting || []).map(a => Object.assign({members: 1, players: [a.host]}, a));
     const who = o.who || [];
+    if (o.stations) {                    // (2026-12-08) the Ranked Room's stations (a lobby before them: the arenas below)
+      const sts = o.stations;
+      const nf = new Set(who.filter(p => p.state === "fight").map(p => [p.name, p.vs].sort().join("|"))).size;
+      document.getElementById("livec").innerHTML = T.liveCount3(o.players, sts.length, nf);
+      document.getElementById("live").innerHTML = sts.map(st => {
+        const ps = st.players, two = ps.length > 1, top = ps.reduce((m, p) => Math.max(m, p.rank || 0), 0);
+        const who2 = ps.map(p => "<b>" + esc(p.name) + "</b>" + (two ? " <small>(" + p.wins + ")</small>" : "")).join(" <span>" + T.vs + "</span> ");
+        const st2 = !two ? T.stWaitR : st.playing ? T.stPlay : T.stReady;
+        const extra = (st.line.length ? " · " + T.stLineW + ": " + st.line.map(esc).join(", ") : "") + (st.watchers ? " · " + st.watchers + " " + T.stWatchW : "");
+        return "<div class='wait" + (two ? " full" : "") + "' style='--rc:" + (rankColor(top) || "var(--line)") + "'>" + emblem(top >= 2 ? top : 1, 40) +
+          "<div><div class=stp>" + who2 + "</div><span>" + T.stName + " " + st.n + " · " + st2 + extra + "</span></div></div>";
+      }).join("") || "<div class=empty>" + T.noStation + "</div>";
+      const shown = new Set();
+      document.getElementById("who").innerHTML = who.filter(p => {
+        if (p.state !== "fight" || !p.vs) return true;
+        const k = [p.name, p.vs].sort().join("|");
+        if (shown.has(k)) return false;
+        shown.add(k); return true;
+      }).map(p => {
+        const o2 = p.state === "fight" && p.vs ? who.find(q => q.name === p.vs) : null;
+        const lab = p.state === "fight" ? (p.vs ? "" : T.fight) : p.state === "station" ? T.stStation + " " + p.station : p.state === "line" ? T.stLine + " " + p.station :
+          p.state === "watch" ? T.stWatch + " " + p.station : p.state === "room" ? T.stRoom : p.state === "arena" ? T.stArena : T.stOnline;
+        return "<span class='p " + p.state + "'>" + emblem(p.rank >= 2 ? p.rank : 1, 24) + "<b>" + esc(p.name) + "</b>" +
+          (o2 || (p.state === "fight" && p.vs) ? "<small>" + T.vs + "</small>" + (o2 ? emblem(o2.rank >= 2 ? o2.rank : 1, 24) : "") + "<b>" + esc(p.vs) + "</b>" : "") +
+          (lab ? "<small>" + lab + "</small>" : "") + "</span>";
+      }).join("");
+      return;
+    }
     document.getElementById("livec").innerHTML = T.liveCount2(o.players, all.length, o.fighting != null ? o.fighting : 2 * (o.playing || 0));
     document.getElementById("live").innerHTML = all.map(a => {
       const m = Math.floor(a.waited / 60), sec = String(a.waited % 60).padStart(2, "0");
@@ -3662,7 +4264,7 @@ live(); setInterval(live, 15000);
       "<div class=num><b>" + (p.ranked ? p.rating : "&ndash;") + "</b><span><span class=w>" + p.wins + "</span>-<span class=l>" + p.losses + "</span></span>" +
       "<div class=bar><i style='width:" + rec(p) + "%'></i></div></div></div>";
   }).join("") || "<div class=empty>" + T.nobody + "</div>";
-  document.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); show(x.dataset.n); });
+  document.querySelectorAll("[data-n]").forEach(x => x.onclick = () => { location.hash = encodeURIComponent(x.dataset.n); });     // (the hash change opens the profile)
   try {
     const gs = await (await fetch("ladder_games.json")).json();
     const side = (g, i) => (g.fighters ? fi(g.fighters[i]) + " " : "") + "<b class=" + (g.winner === i ? "w" : "") + ">" + esc(g.players[i]) + "</b>" +
@@ -3713,6 +4315,31 @@ def game_charas(g):
 # (--icons-dir; default: "icons" beside the ladder's database), named by the fighter's internal name (mario.png,
 # captain.png, ...: tournament.FIGHTERS). Nothing of the game ships with this file; a missing icon shows the initials.
 ICON_NAME_RE = re.compile(r"^[a-z0-9_]{1,24}$")
+
+
+MEDIA_NAME_RE = re.compile(r"^[a-z0-9_-]{1,40}\.(rgba|png|dll|mp3)$")     # (dll: libopus-0.dll, the music; run.py checks its pinned SHA-256; mp3: ranked_egg.mp3, the Ranked Room easter egg)
+MEDIA_MOST = 8 * 1024 * 1024
+
+
+def media_list(folder):
+    """(2026-12-08) {name: {"sha1", "size"}} of the pictures in the media folder: run.py fetches the ones it lacks or
+    that changed and puts them beside the game's exe (the owner's logo lives on the server, not in the repository)"""
+    out = {}
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    for name in names:
+        if not MEDIA_NAME_RE.match(name):
+            continue
+        try:
+            with open(os.path.join(folder, name), "rb") as f:
+                data = f.read(MEDIA_MOST + 1)
+        except OSError:
+            continue
+        if len(data) <= MEDIA_MOST:
+            out[name] = {"sha1": hashlib.sha1(data).hexdigest(), "size": len(data)}
+    return out
 
 
 def icon_list(folder):
@@ -3811,6 +4438,8 @@ def tourney_json(path, tid):
             "seed_mode": t.seed_mode, "start_at": t.rules.get("start_at") or 0,
             "mods": [t.rules.get("mod_names", {}).get(m, "?") for m in t.rules.get("mods", [])],      # 2.9
             "rules": {k: t.rules.get(k) for k in ("bo", "bo_top8", "bo_finals", "bans", "stocks", "checkin", "rated", "noshow", "noshow_first", "turn_for")},
+            "prizes": t.rules.get("prizes") or [], "announce": not t.rules.get("no_ad"),      # (2026-12-08) rating points of the top 3; its banner
+            "prizes_paid": (t.rules.get("prizes_paid") or {}).get("who", []),
             "stages": {"starters": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["starters"]],
                        "counterpicks": [tournament_mod.STAGE_NAMES.get(x, x) for x in t.rules["counterpicks"]]},
             "entrants": [{"seed": i + 1, "name": e["name"], "dq": e["dq"], "in": bool(e.get("in")),
@@ -3915,6 +4544,8 @@ button, select, input { font: inherit; color: inherit; background: var(--card); 
 button { cursor: pointer; } button:hover { border-color: var(--accent); } button.main { background: var(--accent); color: #fff; border-color: var(--accent); }
 button.small { font-size: 12px; padding: 2px 6px; }
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 14px 0; }
+.panel .chip { background: #3a2f10; border: 1px solid #c9962b; color: #ffd27a; border-radius: 999px; padding: 1px 9px; font-size: 12px; }
+.prz { color: #ffd27a; font-size: 15px; }
 .panel h2 { margin-top: 0; } .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px 14px; }
 .grid label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); }
 .msg { margin: 8px 0 0; } .msg.err { color: var(--bad); } .msg.ok { color: var(--win); }
@@ -4103,7 +4734,54 @@ function createForm() {
     "<label>Primer set: tiempo para presentarse (minutos)<input id=f_nf type=number min=0 value=15></label>" +
     "<label>Sets siguientes: tiempo para presentarse (minutos)<input id=f_ns type=number min=0 value=5></label>" +
     "<label>Tiempo para tachar (segundos)<input id=f_tf type=number min=0 value=60></label>" +
+    "<label>Premio 1º (puntos de ranking; vacío: sin premio)<input id=f_p1 type=number min=0 max=500></label>" +
+    "<label>Premio 2º (puntos)<input id=f_p2 type=number min=0 max=500></label>" +
+    "<label>Premio 3º (puntos)<input id=f_p3 type=number min=0 max=500></label>" +
+    "<label>Banner en el juego (con hora de inicio)<select id=f_ad><option value=1 selected>Sí</option><option value=0>No</option></select></label>" +
     "</div><p><button class=main id=f_go>Crear</button></p></details>";
+}
+// (2026-12-08, owner: "the banner reusable for other announcements") the main menu's banners: the organizers write them here
+const AD_STYLES = [["gold", "Dorado"], ["red", "Rojo"], ["blue", "Azul"], ["green", "Verde"], ["purple", "Morado"]];
+const AD_ART = [["", "Ninguno"], ["stage:battle_field", "Battlefield"], ["stage:end", "Final Destination"], ["stage:animal_village", "Smashville"],
+                ["stage:poke_stadium2", "Pokemon Stadium 2"], ["stage:animal_city", "Town and City"], ["stage:battle_field_s", "Small Battlefield"],
+                ["stage:poke_kalos", "Kalos"], ["stage:trail_castle", "Hollow Bastion"]];
+function adWhen(x) { return x ? new Date(x * 1000).toLocaleString("es", {weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit"}) : ""; }
+function adsPanel(r, l) {
+  if (!r || r.error) return "";
+  const row = (ad, own) => "<li><b>" + esc(ad.title) + "</b>" + (ad.sub ? " &mdash; " + esc(ad.sub) : "") + (ad.chips || []).map(c => " <span class=chip>" + esc(c) + "</span>").join("") +
+    (ad.when ? " &middot; " + esc(adWhen(ad.when)) : "") + (ad.until ? " &middot; hasta " + esc(adWhen(ad.until)) : "") +
+    (own ? (ad.live ? "" : " &middot; <i>ya no sale</i>") + " <button class=small data-adedit=" + ad.id + ">Editar</button> <button class=small data-addel=" + ad.id + ">Quitar</button>"
+         : " &middot; <i>del torneo (se cambia en su página)</i>") + "</li>";
+  const open = l.filter(t => t.state === "signup" || t.state === "checkin");
+  return "<details class=panel" + (r.ads.length || r.auto.length ? " open" : "") + "><summary><b>Anuncios en el juego</b> (banner del menú principal)</summary>" +
+    "<p class=sub>Salen a todos en el menú principal, uno tras otro (máximo 3, el más próximo primero). Un torneo con hora de inicio pone el suyo solo.</p>" +
+    "<ul>" + r.auto.map(ad => row(ad, false)).join("") + r.ads.map(ad => row(ad, true)).join("") + "</ul>" +
+    "<div class=grid><input id=a_id type=hidden>" +
+    "<label>Título (grande)<input id=a_title maxlength=48></label><label>Texto debajo<input id=a_sub maxlength=90></label>" +
+    "<label>Recuadro 1<input id=a_c1 maxlength=28></label><label>Recuadro 2<input id=a_c2 maxlength=28></label><label>Recuadro 3<input id=a_c3 maxlength=28></label>" +
+    "<label>Fecha y hora (sale en la hora de cada jugador, con cuenta atrás; vacío: sin hora)<input id=a_when type=datetime-local></label>" +
+    "<label>Sale hasta (vacío: hasta 2 h después de la hora, o siempre)<input id=a_until type=datetime-local></label>" +
+    "<label>Color<select id=a_style>" + AD_STYLES.map(x => "<option value=" + x[0] + ">" + x[1] + "</option>").join("") + "</select></label>" +
+    "<label>Imagen de fondo<select id=a_art>" + AD_ART.map(x => "<option value='" + x[0] + "'>" + x[1] + "</option>").join("") + "</select></label>" +
+    "<label>Torneo (el banner dice cómo inscribirse)<select id=a_tid><option value=0>Ninguno</option>" + open.map(t => "<option value=" + t.id + ">" + esc(t.name) + "</option>").join("") + "</select></label>" +
+    "</div><p><button class=main id=a_go>Guardar anuncio</button> <button class=small id=a_new>Nuevo</button></p></details>";
+}
+function wireAds(l) {
+  const b = document.getElementById("a_go"); if (!b) return;
+  const g = x => document.getElementById(x), loc = x => { if (!x) return ""; const d = new Date(x * 1000), p = n => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes()); };
+  const ep = x => x ? Math.floor(new Date(x).getTime() / 1000) : 0;
+  const send = async (action, args) => { const r = await api("tournament/ads/" + action, args); msg = r.error || "Hecho."; msgOk = !r.error; await load(); };
+  b.onclick = () => send("save", {id: +g("a_id").value || 0, title: g("a_title").value, sub: g("a_sub").value, chips: [g("a_c1").value, g("a_c2").value, g("a_c3").value],
+                                  when: ep(g("a_when").value), until: ep(g("a_until").value), style: g("a_style").value, art: g("a_art").value, tid: +g("a_tid").value});
+  g("a_new").onclick = () => ["a_id", "a_title", "a_sub", "a_c1", "a_c2", "a_c3", "a_when", "a_until"].forEach(x => g(x).value = "");
+  document.querySelectorAll("[data-addel]").forEach(x => x.onclick = () => { if (confirm("¿Quitar este anuncio?")) send("delete", {id: +x.dataset.addel}); });
+  document.querySelectorAll("[data-adedit]").forEach(x => x.onclick = async () => {
+    const r = await api("tournament/ads/list", {}), ad = (r.ads || []).find(a => a.id === +x.dataset.adedit); if (!ad) return;
+    g("a_id").value = ad.id; g("a_title").value = ad.title; g("a_sub").value = ad.sub || ""; ["a_c1", "a_c2", "a_c3"].forEach((k, i) => g(k).value = (ad.chips || [])[i] || "");
+    g("a_when").value = loc(ad.when); g("a_until").value = loc(ad.until); g("a_style").value = ad.style; g("a_art").value = ad.art || ""; g("a_tid").value = ad.tid || 0;
+    g("a_title").scrollIntoView({block: "center"});
+  });
 }
 function wireCreate() {
   const b = document.getElementById("f_go"); if (!b) return;
@@ -4112,7 +4790,8 @@ function wireCreate() {
     const r = await act("create", {name: v("f_name"), bo: +v("f_bo"), bo_top8: +v("f_b8"), bo_finals: +v("f_bf"), bans: +v("f_bans"), stocks: +v("f_stocks"),
                                    checkin: v("f_ci") === "1", rated: v("f_rated") === "1", noshow: Math.round(+v("f_ns") * 60),
                                    noshow_first: Math.round(+v("f_nf") * 60), turn_for: +v("f_tf"),
-                                   start_at: v("f_start") ? Math.floor(new Date(v("f_start")).getTime() / 1000) : 0});
+                                   start_at: v("f_start") ? Math.floor(new Date(v("f_start")).getTime() / 1000) : 0,
+                                   prizes: [v("f_p1"), v("f_p2"), v("f_p3")].map(x => +x || 0), announce: v("f_ad") === "1"});
     if (r.id) location.href = base + "tournament/" + r.id;
   };
 }
@@ -4141,6 +4820,11 @@ function orgPanel(t) {
       const loc = d ? d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) : "";
       h += "<p class=sub style='margin-top:10px'>Empieza solo el <input id=st type=datetime-local value='" + loc + "'> <button class=small id=stb>Guardar hora</button> " +
            "<button class=small id=stc>Sin hora (lo empiezo yo)</button>. Si a esa hora hay menos de 2 inscritos, se cancela.</p>";
+      const pz = t.prizes || [], pv = i => pz[i] ? pz[i] : "";
+      h += "<p class=sub style='margin-top:10px'>Premios en puntos de ranking (se suman solos al terminar): 1º <input id=pz1 type=number min=0 max=500 style='width:70px' value='" + pv(0) +
+           "'> 2º <input id=pz2 type=number min=0 max=500 style='width:70px' value='" + pv(1) + "'> 3º <input id=pz3 type=number min=0 max=500 style='width:70px' value='" + pv(2) +
+           "'> &middot; Banner en el juego: <select id=pzad><option value=1" + (t.announce ? " selected" : "") + ">Sí</option><option value=0" + (t.announce ? "" : " selected") +
+           ">No</option></select> <button class=small id=pzb>Guardar</button><br>El banner sale en el menú principal de todos mientras las inscripciones están abiertas (necesita hora de inicio).</p>";
     }
     h += "<p class=sub style='margin-top:10px'>Si tu rival no llega a Smash en <input id=nf type=number min=0 max=120 style='width:70px' value=" +
          Math.round((t.rules.noshow_first || t.rules.noshow || 0) / 60) + "> minutos en su primer set y <input id=ns type=number min=0 max=120 style='width:70px' value=" +
@@ -4211,6 +4895,8 @@ function wire(t) {
   const nsb = document.getElementById("nsb"); if (nsb) nsb.onclick = () => act("noshow", {minutes: +document.getElementById("ns").value, first: +document.getElementById("nf").value});
   const stb = document.getElementById("stb"); if (stb) stb.onclick = () => { const x = document.getElementById("st").value; if (x) act("schedule", {start_at: Math.floor(new Date(x).getTime() / 1000)}); };
   const stc = document.getElementById("stc"); if (stc) stc.onclick = () => act("schedule", {start_at: 0});
+  const pzb = document.getElementById("pzb"); if (pzb) pzb.onclick = () => act("prizes", {prizes: ["pz1", "pz2", "pz3"].map(x => +document.getElementById(x).value || 0),
+                                                                                       announce: document.getElementById("pzad").value === "1"});
   document.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => act("move", {i: +b.dataset.mv, j: +b.dataset.to}));
   document.querySelectorAll("[data-ci]").forEach(b => b.onclick = () => act("check_in", {i: +b.dataset.ci}));
   document.querySelectorAll("[data-dq]").forEach(b => b.onclick = () => {
@@ -4231,9 +4917,10 @@ async function load() {
   clearTimeout(timer);
   if (!id) {
     const l = await (await fetch(base + "tournaments.json")).json();
-    m.innerHTML = "<h1>Torneos</h1><p class=sub>Se juegan dentro del juego: inscríbete desde el aviso que sale al abrirlo.</p>" + createForm() + msgHtml() + "<ul>" +
+    const ads = me && me.admin ? await api("tournament/ads/list", {}) : null;
+    m.innerHTML = "<h1>Torneos</h1><p class=sub>Se juegan dentro del juego: inscríbete desde el banner del menú principal o en el menú Torneo.</p>" + createForm() + adsPanel(ads, l) + msgHtml() + "<ul>" +
       l.map(t => "<li><a href='tournament/" + t.id + "'>" + esc(t.name) + "</a> - " + esc(ST[t.state] || t.state) + whenTxt(t) + "</li>").join("") + "</ul>";
-    wireCreate();
+    wireCreate(); wireAds(l);
     return;
   }
   const r = await fetch(id + ".json"); if (!r.ok) { m.innerHTML = "<p>Ese torneo no existe.</p>"; return; }
@@ -4254,6 +4941,8 @@ async function load() {
   m.innerHTML = "<p><a href='../tournaments'>&larr; Torneos</a></p><h1>" + esc(t.name) + "</h1><p class=sub>" + esc(ST[t.state] || t.state) + whenTxt(t) + " &middot; organiza " + esc(t.organizer) +
     " &middot; mejor de " + t.rules.bo + " (top 8: " + t.rules.bo_top8 + ", finales: " + t.rules.bo_finals + ") &middot; " + t.rules.stocks + " stocks &middot; " + t.rules.bans + " bans &middot; " +
     (t.rules.noshow ? "no se presentó: " + Math.round(t.rules.noshow / 60) + " min" : "no se presentó: lo decide el organizador") + "</p>" +
+    ((t.prizes || []).length ? "<p class=prz>Premios: " + t.prizes.map((p, i) => p ? "<b>" + ["1º", "2º", "3º"][i] + "</b> +" + p + " pts" : "").filter(x => x).join(" &middot; ") +
+      ((t.prizes_paid || []).length ? " &middot; entregados: " + t.prizes_paid.map(w => esc(w.name) + " +" + w.points).join(", ") : "") + "</p>" : "") +
     (org ? orgPanel(t) : "") +
     (t.standings.length ? "<h2>Posiciones</h2><ol>" + t.standings.map(s => "<li value=" + s.place + ">" + esc(s.name) + "<span class=fis>" + (mn[s.name] || []).map(fi).join("") + "</span></li>").join("") + "</ol>" : "") +
     bracket(t, "W", "Winners", org) + bracket(t, "L", "Losers", org) + bracket(t, "G", "Gran final", org) + players(t, org) +
@@ -4318,6 +5007,11 @@ def replay_chara_name(c):
 
 
 _STAGE_BY_HASH = None
+
+# (2026-12-08) the stage of a ladder game (the game's RESULT: match block +0x420, the stage kind) -> its internal name;
+# read off the 2132 rated games that have a replay (the replay's ui_stage id), one name for each number
+LADDER_STAGE_KIND = {0: "battle_field", 3: "end", 95: "animal_village", 107: "poke_stadium2", 242: "poke_kalos", 257: "animal_city",
+                     347: "battle_field_s", 361: "trail_castle"}
 
 
 def replay_stage_name(st):
@@ -4443,12 +5137,15 @@ def start_status_server(lobby, bind, port, started):
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Cache-Control", "public, max-age=86400" if ctype == "image/png" else "no-store")   # (pictures: a day)
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Robots-Tag", "noindex, nofollow, noimageindex, noarchive")   # (2026-12-08) low profile: no search engine
             self.end_headers()
 
         def route(self):
             """(code, body, content type) of a GET. The ladder documents never hold ids, keys or addresses."""
             path = self.path.split("?", 1)[0].rstrip("/")
             ld = lobby.ladder
+            if path == "/robots.txt":                                     # (2026-12-08) no search engine lists anything here
+                return 200, b"User-agent: *\nDisallow: /\n", "text/plain"
             if path == "/status":
                 return 200, status_json(lobby, started, time.monotonic()).encode(), "application/json"
             if path == "/online.json":                                    # (2026-12-01) who waits for a rival now
@@ -4514,6 +5211,18 @@ def start_status_server(lobby, bind, port, started):
                             return 200, data, "image/png"
                     except OSError:
                         pass
+            if path == "/media.json" and lobby.media_dir:      # (2026-12-08) the game's pictures kept on the server (the owner's logo)
+                return 200, json.dumps(media_list(lobby.media_dir)).encode(), "application/json"
+            if path.startswith("/media/") and lobby.media_dir:
+                name = path[len("/media/"):]
+                if MEDIA_NAME_RE.match(name):
+                    try:
+                        with open(os.path.join(lobby.media_dir, name), "rb") as f:
+                            data = f.read(MEDIA_MOST + 1)
+                        if len(data) <= MEDIA_MOST:
+                            return 200, data, "application/octet-stream"
+                    except OSError:
+                        pass
             if lobby.tourneys is not None and path == "/tournaments.json":
                 return 200, json.dumps(tourney_list_json(ld.path)).encode(), "application/json"
             if lobby.tourneys is not None and path in ("/api", "/api/", "/tournaments/api"):      # (2026-12-05) the overlay data, explained
@@ -4577,7 +5286,21 @@ def start_status_server(lobby, bind, port, started):
                         if isinstance(c, int) and tournament_mod is not None:
                             g["chara_key"], g["chara_name"] = tournament_mod.chara_key(c), tournament_mod.chara_name(c)
                         g["chara"] = bool(g.get("chara_name"))
-                    return 200, json.dumps(h).encode(), "application/json"
+                    # (2026-12-08) the profile's log: fighters and stages by name (the ids are 64-bit: a browser rounds them)
+                    fighters, stages = {}, {}
+                    for g in h.get("log", []):
+                        for f in ("c", "oc"):
+                            c = g.get(f)
+                            key = tournament_mod.chara_key(c) if isinstance(c, int) and c and tournament_mod is not None else ""
+                            if key:
+                                fighters[key] = tournament_mod.chara_name(c)
+                            g[f] = key
+                        st = LADDER_STAGE_KIND.get(g.get("st"))
+                        g["st"] = st or ""
+                        if st:
+                            stages[st] = tournament_mod.STAGE_NAMES.get(st, st) if tournament_mod is not None else st
+                    h["fighter_names"], h["stage_names"] = fighters, stages
+                    return 200, json.dumps(h, separators=(",", ":")).encode(), "application/json"
             return 404, b'{"error":"not found"}', "application/json"
 
         def do_GET(self):
@@ -4677,7 +5400,10 @@ def start_status_server(lobby, bind, port, started):
                         code = 200
                     elif path.startswith("/api/tournament/"):
                         parts = path[len("/api/tournament/"):].split("/")
-                        if len(parts) == 2 and (parts[0].isdigit() or parts[0] == "new"):
+                        if len(parts) == 2 and parts[0] == "ads":          # (2026-12-08) the main menu's banners
+                            out = lobby.web_call(lambda now: lobby.web_ads(tok, parts[1], a, now))
+                            code = 200
+                        elif len(parts) == 2 and (parts[0].isdigit() or parts[0] == "new"):
                             tid = int(parts[0]) if parts[0].isdigit() else 0
                             act = "create" if parts[0] == "new" else parts[1]
                             out = lobby.web_call(lambda now: lobby.web_action(tok, tid, act, a, now))
@@ -4732,6 +5458,7 @@ def main():
     ap.add_argument("--game-void", type=int, metavar="ID", help="ranks: take a counted game back (its rating changes undone), and exit")
     ap.add_argument("--ladder-admin-key", default="", help="ranks: a file with the secret of the admin panel of /ladder (empty: no panel)")
     ap.add_argument("--tournament-admins", default="", help="tournaments: the account names that may make them, comma-separated (empty: any account)")
+    ap.add_argument("--media-dir", default="", help="the game's pictures served at /media/<name> and listed in /media.json (default: media beside --ladder-db)")
     ap.add_argument("--icons-dir", default="", help="tournament pages: folder of fighter icons <name>.png (default: icons beside --ladder-db)")
     ap.add_argument("--relay-secret", default="", help="a file with the key of the relay near the players (ssbu_relay.py); empty: no relay")
     ap.add_argument("--arena-streak", type=int, default=3, help="arena: wins in a row after which the winner goes to the back of the queue too (default 3, 0: no limit)")
@@ -4795,6 +5522,7 @@ def main():
         with open(o.relay_secret, "rb") as f:
             lobby.relay_secret = f.read().strip()
         lobby.say("relay near the players: RELAY_HB accepted (key from %s)" % o.relay_secret)
+    lobby.media_dir = o.media_dir or (os.path.join(os.path.dirname(os.path.abspath(o.ladder_db)), "media") if o.ladder_db else "")
     lobby.icons_dir = o.icons_dir or (os.path.join(os.path.dirname(os.path.abspath(o.ladder_db)), "icons") if o.ladder_db else "")
     lobby.replays = None
     if o.replays_dir and replays_mod is not None:      # (2026-12-05) every online fight's replay

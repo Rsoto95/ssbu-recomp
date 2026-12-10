@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../net_stats.h"
+#include "../rollback.h"
 
 int rbn_started(void);
 int rbn_local_player(void);
@@ -65,8 +66,24 @@ void ladder_pass(long long f) {
     for (int k = 0; k < 2; k++) { int e = lr_entry(k); s->stocks[k] = dm_ladder_stocks(e); s->deaths[k] = dm_ladder_deaths(e); s->dmg[k] = g_lr_dmg[k]; }
 }
 /* net_session.c rbn_finalize: frame f is final */
+/* (2026-12-09, owner: "if someone leaves with pause and he has one stock left, that takes his points away") the pause
+ * as the final pads show it, the same on both games: a + of player k opens it, his next + closes it (the other's + in
+ * between is not his to close). A match left from the pause (abandoned) tells the lobby whose pause it was. */
+/* (2026-12-09) rb_input_get, NOT rbn_pad: rbn_pad notes the read for the frame's checksum (net_session.c hash_pads), and a read
+ * here, at the finalization, made this game's checksums differ from the other's from frame 4 on (runtime-a2fbb39: every game desynced) */
+static int g_lr_pauser = -1;
+static uint64_t g_lr_prevb[2];
 void ladder_final(long long f) {
     if (f <= 0 || !lr_on()) return;
+    if (rbn_started() && !rbn_spectating())
+        for (int k = 0; k < 2; k++) {
+            uint64_t b = rb_input_get(k, (int)f, NULL).buttons;
+            if ((b & (1ull << 10)) && !(g_lr_prevb[k] & (1ull << 10))) {
+                if (g_lr_pauser < 0) g_lr_pauser = k;
+                else if (g_lr_pauser == k) g_lr_pauser = -1;
+            }
+            g_lr_prevb[k] = b;
+        }
     const LrSample *s = &g_lr_ring[f % LR_RING];
     if (s->frame == f && s->stocks[0] >= 0 && s->stocks[1] >= 0) { g_lr_last = *s; g_lr_have = 1; }
     if (rbn_peer_gone()) g_lr_gone = 1;
@@ -78,7 +95,8 @@ void ladder_fight_off(void) {
     int have = g_lr_have;
     LrSample s = g_lr_last;
     g_lr_have = 0; g_lr_result_ok = 0;
-    int gone = g_lr_gone, pad_lost = g_lr_pad_lost, stalled = g_lr_peer_stalled;
+    int gone = g_lr_gone, pad_lost = g_lr_pad_lost, stalled = g_lr_peer_stalled, pauser = g_lr_pauser;
+    g_lr_pauser = -1; g_lr_prevb[0] = g_lr_prevb[1] = 0;
     g_lr_gone = 0; g_lr_pad_lost = 0; g_lr_peer_stalled = 0;
     memset(g_lr_ring, 0, sizeof g_lr_ring);
     memset(g_lr_dmg, 0, sizeof g_lr_dmg);
@@ -128,7 +146,11 @@ void ladder_fight_off(void) {
     if (gone) r.flags |= NET_LADDER_F_DISCONNECT;
     if (pad_lost) r.flags |= NET_LADDER_F_PAD_LOST;
     if (stalled) r.flags |= NET_LADDER_F_PEER_STALLED;
-    if (r.stocks[0] > 0 && r.stocks[1] > 0 && s.frame < LR_TIME_LIMIT - 60) r.flags |= NET_LADDER_F_ABANDON;
+    if (r.stocks[0] > 0 && r.stocks[1] > 0 && s.frame < LR_TIME_LIMIT - 60) {
+        r.flags |= NET_LADDER_F_ABANDON;
+        if (pauser == 0 || pauser == 1) { r.flags |= pauser ? NET_LADDER_F_PAUSED_P2 : NET_LADDER_F_PAUSED_P1;
+            printf("[online] result: left from the pause of player %d (stocks left %d / %d)\n", pauser + 1, r.stocks[0], r.stocks[1]); fflush(stdout); }
+    }
     g_lr_result = r; g_lr_result_ok = 1;
     net_ladder_result(&r);
 }

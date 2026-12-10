@@ -42,6 +42,9 @@ int net_account_code(char *out, int n) { if (n > 0) out[0] = 0; return 0; }     
 void net_ladder_get(NetLadder *o) { memset(o, 0, sizeof *o); o->state = NET_LADDER_OFF; o->last_outcome = -1; }   /* (ladder: off without online play) */
 void net_open_arenas_get(NetOpenArenas *o) { memset(o, 0, sizeof *o); o->age_ms = 1 << 30; }      /* (2026-12-01: no lobby without online play) */
 void net_ladder_result(const NetLadderResult *r) { (void)r; }
+int net_left_notice_get(NetLeftNotice *o) { memset(o, 0, sizeof *o); return 0; }
+void net_left_notice_seen(unsigned gid) { (void)gid; }
+void net_crash_notice(int kind) { (void)kind; }
 void net_arena_get(NetArena *o) { memset(o, 0, sizeof *o); }            /* (arena: nothing without online play) */
 void net_arena_join(int in) { (void)in; }
 int net_arena_turn(void) { return 0; }
@@ -73,6 +76,7 @@ void net_tourney_watch(int tid, int set) { (void)tid; (void)set; }
 void net_tourney_watch_ready(int ready) { (void)ready; }
 void net_tourney_cut(int tid, int choice) { (void)tid; (void)choice; }
 int net_tourney_watch_start(void) { return 0; }
+uint32_t net_tourney_late_gid(void) { return 0; }
 int net_tourney_watch_pending(uint32_t *gid, int *seat) { (void)gid; (void)seat; return 0; }
 int net_tourney_spec(uint32_t *gid, int *n) { (void)gid; (void)n; return 0; }
 void net_hall_op(int op, uint32_t arg, const char *code) { (void)op; (void)arg; (void)code; }
@@ -93,6 +97,7 @@ uint64_t net_hall_stage_music(uint64_t stage_id) { (void)stage_id; return 0; }
 int net_hall_member(void) { return 0; }
 int net_hall_watch(uint32_t *gid, int *seat, int *nq, int *go) { (void)gid; (void)seat; (void)nq; (void)go; return 0; }
 void net_hall_watch_now(void) { }
+uint32_t net_hall_late_gid(void) { return 0; }
 void net_hall_get_ready(void) { }
 int net_hall_ready(void) { return 1; }
 void net_hall_ready_set(int on) { (void)on; }
@@ -101,3 +106,6 @@ void net_hall_parked(uint64_t chara, int by_pilot) { (void)chara; (void)by_pilot
 void net_arena_create(void) {}
 void net_arena_close(void) {}
 void net_arena_kick(const char *name) { (void)name; }
+void net_relay_prefer(uint32_t peer, int on) { (void)peer; (void)on; }      /* (2026-12-09) net_session.c: an owner's match through the relay */
+int net_relay_preferred(void) { return 0; }
+int net_relay_in_use(void) { return 0; }

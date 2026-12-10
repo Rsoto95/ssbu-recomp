@@ -14,7 +14,7 @@
  * no PNG, no gdiplus.dll, a test window off-screen or SSBU_LOADING_ANIM=0: the window stays black as before. Host only:
  * nothing the game reads changes. */
 
-/* ---- the art, as the owner approved it (2026-10-21; his reference: Pictures\OpenSmash\loading\kong_arm_v4_fast.gif):
+/* ---- the art, as the owner approved it (2026-10-21; his reference: kong_arm_v4_fast.gif):
  * the arm's point LA_ARM_PIN (arm SVG units; bottom-left of the arm, outside its shape) is put on Kong's shoulder
  * LA_KONG_PIN (kong SVG units) and the arm turns around it, counter-clockwise, one turn in LA_TURN_MS. Drawn in this
  * order: the arm (behind), Kong's solid black silhouette (media/loading_kong_back.png: Kong's outline closed and filled,

@@ -53,6 +53,7 @@ NAME_MIN, NAME_MAX = 2, 24        # an account name: printable, no spaces at its
 PLACEHOLDER = re.compile(r"^Player-[0-9a-fA-F]{4}$")   # (net_relay.c: the name of a game without one, new at each start)
 VARIANT = re.compile(r"^(.*\S) (\d+)$")                # "Name 2": free_variant's name for a taken one
 F_ABANDON, F_DISCONNECT, F_STOCKS_FALLS = 1, 2, 4      # RESULT flags
+F_PAUSED_P1, F_PAUSED_P2 = 32, 64                    # (2026-12-09) an abandoned game: whose pause it was left from
 
 # (2026-12-01) ranks and the rules against boosting (see the top of this file)
 PLACEMENT_GAMES = 10
@@ -72,6 +73,12 @@ PAIR_NET_CAP_PLACEMENT = 0.0
 PLACEMENT_OPP_WEIGHT = 0.5
 SUSPECT_FRAMES = 15 * 60          # frames per stock taken: faster, with no stock lost, is a game to review
 LEAVE_MIN_FRAMES = 60 * 60        # a game left after this much fight is lost by the one who left
+# (2026-12-09, owner: "que quiten 40 pts esos casos y que salga un warning grande al jugador que se le quitaron y dandole la
+# razon") the one who left a game ("left": a disconnection, a ragequit) loses at least LEAVE_PENALTY points, and his game
+# shows a big warning with the reason the next time it is on the lobby (games.told: 0 = not shown yet, 1 = shown)
+LEAVE_PENALTY = 40.0
+LEFT_KINDS = {"left from the pause on the last stock": 1, "dropped on the last stock": 2,
+              "finished, the other game sent no result": 3, "the other game left": 4}
 WEEK = 7 * 24 * 3600.0
 
 # why a game counted the way it did, per player (RESULT_ACK 'G''M' block; the game shows a sentence for each)
@@ -202,6 +209,16 @@ def variety_cap(beaten):
 
 
 # ---- one game's result
+def pause_quit_loser(r, flags):
+    """(2026-12-09, owner: "if someone leaves with pause and he has one stock left, that takes his points away") the slot
+    that left an abandoned stock match from his own pause while on his last stock (the other still had stocks), or None"""
+    q = (0 if flags & F_PAUSED_P1 else 1) if (flags & (F_PAUSED_P1 | F_PAUSED_P2)) in (F_PAUSED_P1, F_PAUSED_P2) else None
+    if (q is None or not flags & F_ABANDON or not flags & F_STOCKS_FALLS or r.get("rule_kind") != 1
+            or r["frames"] < LEAVE_MIN_FRAMES or r["stocks"][q] != 1 or r["stocks"][1 - q] < 1):
+        return None
+    return q
+
+
 def game_winner(stocks, dmg):
     """0 / 1: the slot that won (more stocks; equal stocks, time out: less damage), None: a draw (it does not count)."""
     if stocks[0] != stocks[1]:
@@ -259,6 +276,7 @@ ADD_COLUMNS = (
     ("players", "active", "REAL"),          # (2026-12-03) the last counted game against its level (rule 1; NULL: `played`)
     # (2026-12-04) live streams (live.py): the account's stream on this server (its path, public, and its key, secret) and
     # its YouTube channel (the id UC..., and the channel's title as YouTube shows it)
+    ("games", "told", "INTEGER"),          # (2026-12-09) the leaver's warning: 0 = not shown yet, 1 = shown (NULL: none)
     ("players", "stream_id", "TEXT"), ("players", "stream_key", "TEXT"), ("players", "yt_channel", "TEXT"), ("players", "yt_title", "TEXT"),
 )
 
@@ -290,6 +308,7 @@ class Ladder:
         self.pending = {}         # match seed -> {"at": time, "reports": {account: report}, "pair": the two accounts, "ips": {account: address}}
         self.settled = {}         # match seed -> outcome (a game sends its RESULT again until it is acknowledged)
         self.last = {}            # account -> the outcome of its last game for it (RESULT_ACK's 'G''M' block): see apply()
+        self.crashed = {}         # (2026-12-09) account -> when its game said it is ending in an error (note_crash)
 
     def season(self):
         return self.db.execute("SELECT id FROM seasons WHERE ended IS NULL ORDER BY id DESC").fetchone()[0]
@@ -676,6 +695,17 @@ class Ladder:
         return self.db.execute("SELECT COUNT(DISTINCT CASE WHEN winner = 0 THEN p2 ELSE p1 END) FROM games WHERE season = ? AND state IN ('ok', 'left')"
                                " AND ((p1 = ? AND winner = 0) OR (p2 = ? AND winner = 1))", (season, acc, acc)).fetchone()[0]
 
+    def bonus(self, acc, points):
+        """(2026-12-08, owner: a tournament's prizes are rating points) points added to acc's rating; its rank follows (as
+        after a game: placement, the variety the rank needs). Returns (rating before, after, rank) or None (no such player)."""
+        row = self.db.execute("SELECT rating FROM players WHERE id = ?", (acc,)).fetchone()
+        if row is None:
+            return None
+        self.db.execute("UPDATE players SET rating = ? WHERE id = ?", (row[0] + points, acc))
+        code = self.update_rank(acc)
+        self.db.commit()
+        return row[0], row[0] + points, code
+
     def update_rank(self, acc):
         """the rank stored for acc after a change of its rating (placement, the line's margin, the variety the rank
         needs). Returns it."""
@@ -771,6 +801,17 @@ class Ladder:
                 out.append((seed, self.settle(seed, p)))
         return out
 
+    def note_crash(self, acc):
+        """(2026-12-09, owner: a game that ends in OUR error must not cost its player the leaver's 40) acc's game said it is
+        ending in an error (a crash, or a fight left because a game error could not be repaired): a game it does not
+        report now is not "left" (check)"""
+        self.crashed[acc] = self.now()
+
+    def crashed_in(self, acc, r):
+        """acc's game ended in an error during the game of report r (or after it, before it was settled)"""
+        t = self.crashed.get(acc)
+        return t is not None and t >= self.now() - (r.get("frames", 0) / 60.0 + REPORT_WAIT + 120.0)
+
     def check(self, reports, pair=None):
         """(state, why text, accounts by slot, the agreed report, winner slot). state: "ok", "left", "draw", "disputed"."""
         if len(reports) != 2:
@@ -779,8 +820,39 @@ class Ladder:
             if pair is not None and len(pair) == 2 and ra["slot"] in (0, 1):
                 b = next(x for x in pair if x != a)
                 by_slot = (a, b) if ra["slot"] == 0 else (b, a)
+                if self.crashed_in(b, ra) and not ra["desyncs"]:
+                    # (2026-12-09) the other game ended in an error: not a leaver. A game played to its end counts as
+                    # played (an ordinary result, no LEAVE_PENALTY); one cut in the fight is not counted
+                    if (not ra["flags"] & (F_ABANDON | F_DISCONNECT) and ra["flags"] & F_STOCKS_FALLS and ra.get("rule_kind") == 1
+                            and ra["frames"] >= LEAVE_MIN_FRAMES and min(ra["stocks"]) == 0 and max(ra["stocks"]) > 0
+                            and game_winner(ra["stocks"], ra["dmg"]) is not None):
+                        return "ok", "finished; the other game ended in an error after it", by_slot, ra, game_winner(ra["stocks"], ra["dmg"])
+                    return "disputed", "the other game ended in an error", by_slot, ra, None
             if by_slot and ra["flags"] & F_DISCONNECT and ra["frames"] >= LEAVE_MIN_FRAMES and not ra["desyncs"]:
                 return "left", "the other game left", by_slot, ra, ra["slot"]
+            q = pause_quit_loser(ra, ra["flags"])
+            if by_slot and not ra["desyncs"] and q is not None:
+                return "left", "left from the pause on the last stock", by_slot, ra, 1 - q
+            # (2026-12-09, owner: "if there is a disconnection and it is your fault, on the last stock, the one who stayed wins")
+            # one report only of a stock match left before its end (abandoned, nobody's pause): the game that did not report
+            # is the one that dropped (its game or its internet: the other's game stayed and sent this). Its player on his
+            # last stock: the one who stayed wins. With more stocks: not counted, as before. (Both games reporting = both
+            # stayed: nobody's fault, not counted.)
+            q = 1 - ra["slot"] if ra["slot"] in (0, 1) else None
+            if (by_slot and q is not None and not ra["desyncs"] and ra["flags"] & F_ABANDON and ra["flags"] & F_STOCKS_FALLS
+                    and not ra["flags"] & (F_PAUSED_P1 | F_PAUSED_P2) and ra.get("rule_kind") == 1
+                    and ra["frames"] >= LEAVE_MIN_FRAMES and ra["stocks"][q] == 1 and ra["stocks"][ra["slot"]] >= 1):
+                return "left", "dropped on the last stock", by_slot, ra, ra["slot"]
+            # (2026-12-09, owner: "people ragequit so as not to lose points": GLOW ON closed his game as he lost his last
+            # stock, so only Porky's report came and the game was not counted) a game played to its end (a stock match with
+            # one side at 0 stocks, the falls counted, nothing abandoned or cut, no desync) counts with the one report: the
+            # loser's report is the one that never comes when he closes the game on the results screen
+            if (by_slot and not ra["desyncs"] and not ra["flags"] & (F_ABANDON | F_DISCONNECT) and ra["flags"] & F_STOCKS_FALLS
+                    and ra["frames"] >= LEAVE_MIN_FRAMES and ra.get("rule_kind") == 1 and min(ra["stocks"]) == 0
+                    and max(ra["stocks"]) > 0):
+                w = game_winner(ra["stocks"], ra["dmg"])
+                if w is not None:
+                    return ("left" if w == ra["slot"] else "ok"), "finished, the other game sent no result", by_slot, ra, w      # (the winner left: an ordinary win)
             return "disputed", "one report only", by_slot, ra, None
         (a, ra), (b, rb) = reports.items()
         if {ra["slot"], rb["slot"]} != {0, 1}:
@@ -793,6 +865,9 @@ class Ladder:
             ra = dict(ra, chara=[0, 0])                  # two reports that differ there keep none
         if ra["desyncs"] or rb["desyncs"]:
             return "disputed", "desync", by_slot, ra, None
+        q = pause_quit_loser(ra, ra["flags"] | rb["flags"])
+        if q is not None and not (ra["flags"] | rb["flags"]) & F_DISCONNECT:
+            return "left", "left from the pause on the last stock", by_slot, ra, 1 - q
         if (ra["flags"] | rb["flags"]) & (F_ABANDON | F_DISCONNECT):
             return "disputed", "abandoned", by_slot, ra, None
         if self.legal_stages is not None and ra["stage"] not in self.legal_stages:
@@ -856,6 +931,8 @@ class Ladder:
         gid = cur.lastrowid
         if state in ("ok", "left"):
             deltas, weights, why_side = self.rate(gid, a, b, winner, state)
+            if state == "left":
+                self.db.execute("UPDATE games SET told = 0 WHERE id = ?", (gid,))
         self.db.commit()
         out = {}
         for acc, opp in ((a, b), (b, a)):
@@ -898,6 +975,8 @@ class Ladder:
                 d, capped = max(0.0, cap - net), True
             elif d < 0 and -d > cap + net:
                 d, capped = -max(0.0, cap + net), True
+            if state == "left" and not s:               # (2026-12-09) the one who left: LEAVE_PENALTY at least
+                d = min(d, -LEAVE_PENALTY)
             deltas[x], weights[x] = d, w
             why[x] = (WHY_OPP_LEFT if s else WHY_YOU_LEFT) if state == "left" else WHY_PAIR_CAP if capped else WHY_REDUCED if pair_w < 1.0 \
                 else WHY_PLACEMENT_OPP if w < 1.0 else WHY_COUNTED
@@ -949,7 +1028,7 @@ class Ladder:
                 if acc is not None:
                     self.db.execute("UPDATE players SET rating = rating - ?, wins = MAX(0, wins - ?), losses = MAX(0, losses - ?) WHERE id = ?",
                                     (d or 0.0, int(won), int(not won), acc))
-        self.db.execute("UPDATE games SET state = 'void', why = 'taken back by the admin' WHERE id = ?", (gid,))
+        self.db.execute("UPDATE games SET state = 'void', why = 'taken back by the admin', told = NULL WHERE id = ?", (gid,))
         for acc in (row[1], row[2]):
             if acc is not None:
                 self.update_rank(bytes(acc))
@@ -988,6 +1067,26 @@ class Ladder:
         cur = self.db.execute("INSERT INTO sets (season, p1, p2, opened) VALUES (?, ?, ?, ?)", (self.season(), p1, p2, self.now()))
         self.db.commit()
         return cur.lastrowid
+
+    # ---- (2026-12-09) the leaver's warning
+    def left_notices(self, acc):
+        """acc's games lost by leaving that his game has not shown yet: [{gid, at, kind (LEFT_KINDS, 0 other), delta, opp}]"""
+        rows = self.db.execute("SELECT id, at, why, p1, p2, d1, d2, winner FROM games WHERE state = 'left' AND told = 0 AND"
+                               " ((p1 = ? AND winner = 1) OR (p2 = ? AND winner = 0)) ORDER BY id", (acc, acc)).fetchall()
+        out = []
+        for gid, at, why, p1, p2, d1, d2, w in rows:
+            mine = w == 1                                # (p1 left: player 2 won)
+            opp = bytes(p2 if mine else p1) if (p2 if mine else p1) is not None else None
+            out.append({"gid": gid, "at": at, "kind": LEFT_KINDS.get(why, 0), "delta": (d1 if mine else d2) or 0.0,
+                        "opp": (self.player(opp) or ("",))[0] if opp else ""})
+        return out
+
+    def left_seen(self, acc, gid):
+        """acc's game showed the warning of game gid"""
+        n = self.db.execute("UPDATE games SET told = 1 WHERE id = ? AND told = 0 AND state = 'left' AND"
+                            " ((p1 = ? AND winner = 1) OR (p2 = ? AND winner = 0))", (gid, acc, acc)).rowcount
+        self.db.commit()
+        return n > 0
 
     def void_sets(self, pid, why="left"):
         n = self.db.execute("UPDATE sets SET state = 'void', closed = ? WHERE state = 'open' AND (p1 = ? OR p2 = ?)",
@@ -1105,7 +1204,29 @@ class Ladder:
             board = self.board(db)
             mine = next((r for r in board if bytes(r[0]) == bytes(pid)), None)
             code = T_LEYENDA if self.board_leader(board) == bytes(pid) else mine[8] if mine else row[3]
+            # (2026-12-08, owner: "a player's profile with their wins and losses, the fighter they use most, the stage they win
+            # most on ... every stat you can think of") every counted game of the player, oldest first, for the profile's
+            # stats (the page computes them: seasons and fighters are filters there). t: time, w: won, o: the opponent's
+            # name, c / oc: the fighters (ui_chara ids; the lobby turns them into names), st: the stage (match block +0x420),
+            # s / os: stocks left, k: the rule's stocks, f: frames, r / orr: the ratings before, d: the points, x: someone
+            # left (the loser), se: the season
+            log = []
+            for at, state, p1, n1, n2, winner, s1, s2, frames, stock, stage, c1, c2, r1, r2, d1, d2, sn in db.execute(
+                    "SELECT g.at, g.state, g.p1, a.name, b.name, g.winner, g.stocks1, g.stocks2, g.frames, g.stock, g.stage, g.chara1, g.chara2,"
+                    " g.r1, g.r2, g.d1, g.d2, g.season FROM games g LEFT JOIN players a ON a.id = g.p1 LEFT JOIN players b ON b.id = g.p2"
+                    " WHERE (g.p1 = ? OR g.p2 = ?) AND g.state IN ('ok', 'left') AND g.winner IN (0, 1) ORDER BY g.id", (pid, pid)):
+                me1 = p1 == pid
+                log.append({"t": round(at), "w": int((winner == 0) == me1), "o": (n2 if me1 else n1) or "?",
+                            "c": (c1 if me1 else c2) or 0, "oc": (c2 if me1 else c1) or 0, "st": stage,
+                            "s": s1 if me1 else s2, "os": s2 if me1 else s1, "k": stock or 0, "f": frames or 0,
+                            "r": round((r1 if me1 else r2) or 0), "orr": round((r2 if me1 else r1) or 0),
+                            "d": round(((d1 if me1 else d2) or 0) * 10) / 10.0, "x": int(state == "left"), "se": sn})
+            season_list = [{"id": sid, "name": sname} for sid, sname in db.execute("SELECT id, name FROM seasons ORDER BY id")]
+            cur = db.execute("SELECT id FROM seasons WHERE ended IS NULL ORDER BY id DESC").fetchone()
+            ranked = [r for r in board if r[8] >= T_FIRST]
+            place = next((i + 1 for i, r in enumerate(ranked) if bytes(r[0]) == bytes(pid)), 0)
             return {"name": row[1], "rating": round(row[2]), "rank": code, "rank_name": rank_name(code), "wins": row[4], "losses": row[5],
-                    "games": gout, "sets": sout, "former_names": former, "seasons": seasons}
+                    "games": gout, "sets": sout, "former_names": former, "seasons": seasons,
+                    "log": log, "season_list": season_list, "season_now": cur[0] if cur else None, "place": place, "of": len(ranked)}
         finally:
             db.close()

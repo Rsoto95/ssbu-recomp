@@ -43,19 +43,19 @@ jobs:
       - name: Build the app
         run: |
           flatpak-builder --user --install --force-clean build-flatpak \
-            packaging/flatpak/io.github.Rsoto95.OpenSmashUltimate.yml
+            packaging/flatpak/io.github.Rsoto95.LatamSmashClub.yml
 
       - name: Smoke test the launcher in the sandbox
         run: |
-          xvfb-run -a flatpak run --user --socket=x11 io.github.Rsoto95.OpenSmashUltimate --self-test
+          xvfb-run -a flatpak run --user --socket=x11 io.github.Rsoto95.LatamSmashClub --self-test
 
       - name: Bundle
         run: |
-          flatpak build-bundle ~/.local/share/flatpak/repo OpenSmashUltimate.flatpak \
-            io.github.Rsoto95.OpenSmashUltimate
+          flatpak build-bundle ~/.local/share/flatpak/repo LatamSmashClub.flatpak \
+            io.github.Rsoto95.LatamSmashClub
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenSmashUltimate-flatpak
-          path: OpenSmashUltimate.flatpak
+          name: LatamSmashClub-flatpak
+          path: LatamSmashClub.flatpak
           if-no-files-found: error

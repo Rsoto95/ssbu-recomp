@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build, install and start the OpenSmash Ultimate Flatpak. Run from anywhere:
+# Build, install and start the Latam Smash Club Flatpak. Run from anywhere:
 #
 #   ./build_flatpak.sh                 build, install, open the launcher
-#   ./build_flatpak.sh --bundle        also write OpenSmashUltimate.flatpak
+#   ./build_flatpak.sh --bundle        also write LatamSmashClub.flatpak
 #   ./build_flatpak.sh --self-test     build, install, run the launcher's self-test
 #   ./build_flatpak.sh --no-run        build and install, do not start it
 #
@@ -12,10 +12,10 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_ID=io.github.Rsoto95.OpenSmashUltimate
+APP_ID=io.github.Rsoto95.LatamSmashClub
 MANIFEST="$REPO/packaging/flatpak/$APP_ID.yml"
 BUILD="$REPO/build-flatpak"
-BUNDLE="$REPO/OpenSmashUltimate.flatpak"
+BUNDLE="$REPO/LatamSmashClub.flatpak"
 SDK=org.freedesktop.Sdk//25.08
 LLVM=org.freedesktop.Sdk.Extension.llvm20//25.08
 

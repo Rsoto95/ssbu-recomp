@@ -24,7 +24,7 @@ static volatile LONG g_init, g_init_first, g_loaded, g_missing;
 static ULONGLONG g_t0;
 
 static const char *fighter_file(const char *id) {      /* the hall's id -> the name of its pictures */
-    if (!strcmp(id, "element")) return "eflame_first";  /* Pyra / Mythra: Pyra's pictures */
+    if (!strcmp(id, "element")) return "flame_first";   /* Pyra / Mythra: Pyra's pictures */
     return id;
 }
 static const char *stage_file(const char *id) {
@@ -34,11 +34,32 @@ static const char *stage_file(const char *id) {
 }
 static int art_load(Art *a) {
     char p[160];
+    if (a->kind == ART_OURS) {                          /* (2026-12-08) <exe folder>/<id>.rgba */
+        char path[MAX_PATH + 64]; DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
+        while (n && path[n - 1] != '\\' && path[n - 1] != '/') n--;
+        if (!n) return 0;
+        snprintf(path + n, sizeof path - n, "%s.rgba", a->id);
+        FILE *f = fopen(path, "rb");
+        if (!f) return 0;
+        unsigned char hd[12]; uint32_t w = 0, h = 0; unsigned char *px = NULL;
+        if (fread(hd, 1, 12, f) == 12 && !memcmp(hd, "RGBA", 4)) {
+            memcpy(&w, hd + 4, 4); memcpy(&h, hd + 8, 4);
+            if (w && h && w <= 4096 && h <= 4096 && (px = (unsigned char *)malloc((size_t)w * h * 4)) && fread(px, 1, (size_t)w * h * 4, f) != (size_t)w * h * 4) { free(px); px = NULL; }
+        }
+        fclose(f);
+        if (!px) return 0;
+        a->rgba = px; a->w = (int)w; a->h = (int)h;
+        return 1;
+    }
     static const char *const dirs[2] = {"replace", "replace_patch"};
     uint8_t *d = NULL; size_t n = 0;
-    for (int k = 0; k < 2 && !d; k++) {
-        if (a->kind == ART_STAGE) snprintf(p, sizeof p, "ui/%s/stage/stage_2/stage_2_%s.bntx", dirs[k], stage_file(a->id));
-        else { int c = a->kind == ART_WIDE ? 6 : 4; snprintf(p, sizeof p, "ui/%s/chara/chara_%d/chara_%d_%s_00.bntx", dirs[k], c, c, fighter_file(a->id)); }
+    char alt[32] = "";                                  /* (2026-12-09) Pyra / Mythra: the pictures may carry the "e" the ui_chara names do not */
+    if (a->kind != ART_STAGE && (!strcmp(fighter_file(a->id), "flame_first") || !strcmp(fighter_file(a->id), "light_first"))) snprintf(alt, sizeof alt, "e%s", fighter_file(a->id));
+    for (int k = 0; k < 4 && !d; k++) {
+        const char *fid = k < 2 ? fighter_file(a->id) : alt;
+        if (k >= 2 && !alt[0]) break;
+        if (a->kind == ART_STAGE) snprintf(p, sizeof p, "ui/%s/stage/stage_2/stage_2_%s.bntx", dirs[k & 1], stage_file(a->id));
+        else { int c = a->kind == ART_WIDE ? 6 : 4; snprintf(p, sizeof p, "ui/%s/chara/chara_%d/chara_%d_%s_00.bntx", dirs[k & 1], c, c, fid); }
         if (!arc_read(p, &d, &n)) d = NULL;
     }
     if (!d) return 0;

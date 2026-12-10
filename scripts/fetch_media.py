@@ -48,7 +48,7 @@ SYSTEM_DLLS = {'kernel32.dll', 'ntdll.dll', 'user32.dll', 'advapi32.dll', 'ucrtb
 # Opus decoders, built by scripts/ffmpeg/build_ffmpeg_win.sh and packed by scripts/ffmpeg/package_ffmpeg.py (bin/ with the
 # five DLLs, include/ with the headers the runtime is compiled against, COPYING.LGPLv2.1, README.txt).
 FFMPEG_ZIP = 'ssbu-ffmpeg-8.1.3-lgpl-win64.zip'
-FFMPEG_URL = 'https://github.com/Denkishi/ssbu-recomp/releases/download/ffmpeg-8.1.3-lgpl/' + FFMPEG_ZIP
+FFMPEG_URL = 'https://github.com/Rsoto95/latam-smash-club/releases/download/ffmpeg-8.1.3-lgpl/' + FFMPEG_ZIP
 FFMPEG_ZIP_SHA256 = '47f0bb9ec3e1d3095625bb3272e7005d203b33e415d475fe051e9fe66ea69171'
 FFMPEG_DLLS = {     # load order: each one imports only the ones before it and Windows' own DLLs
     'avutil-60.dll': '5e492b29140b9cb5801ba2c0c4a5c6b2f29984638ee488c0c520991ad83f34c6',
@@ -64,6 +64,23 @@ CODECS = [
     ('Microsoft.WebMediaExtensions', 'Web Media Extensions', 'https://apps.microsoft.com/detail/9n5tdp8vcmhs',
      'ms-windows-store://pdp/?productid=9N5TDP8VCMHS'),
 ]
+
+
+def urlopen_pinned(req, timeout):
+    """urlopen for a download whose bytes are checked against a pinned SHA-256 afterwards. (2026-12-08, ShawnFox:
+    "CERTIFICATE_VERIFY_FAILED ... certificate has expired" for repo.msys2.org and our server: his Windows does not trust
+    Let's Encrypt's newer chain, and Python does not fetch missing roots as browsers do) When the certificate cannot be
+    checked, the download is made again without that check: safe only because nothing is used unless its pinned SHA-256
+    matches."""
+    import ssl
+    import urllib.error
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.URLError as e:
+        if not isinstance(getattr(e, 'reason', None), ssl.SSLError):
+            raise
+        say('note: this PC could not check the site\'s certificate (%s); downloading without that check (the file is still checked against its pinned SHA-256)' % e.reason)
+        return urllib.request.urlopen(req, timeout=timeout, context=ssl._create_unverified_context())
 
 
 def say(msg=''):
@@ -217,7 +234,7 @@ def fetch_opus(deps_dir=None, force=False, url=OPUS_URL, pkg_sha256=OPUS_PKG_SHA
             return dest
         say('libopus: downloading %s' % url)
         req = urllib.request.Request(url, headers={'User-Agent': 'ssbu-recomp-fetch-media'})
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with urlopen_pinned(req, timeout=120) as r:
             blob = r.read()
         got = sha256_bytes(blob)
         if got != pkg_sha256:
@@ -275,7 +292,7 @@ def fetch_ffmpeg(deps_dir=None, force=False, url=FFMPEG_URL, zip_sha256=FFMPEG_Z
             return dest
         say('FFmpeg (movie fallback): downloading %s' % url)
         req = urllib.request.Request(url, headers={'User-Agent': 'ssbu-recomp-fetch-media'})
-        with urllib.request.urlopen(req, timeout=180) as r:
+        with urlopen_pinned(req, timeout=180) as r:
             blob = r.read()
         got = sha256_bytes(blob)
         if got != zip_sha256:

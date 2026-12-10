@@ -306,7 +306,7 @@ def main(argv=None):
     if not a.dry_run:
         os.makedirs(storage, exist_ok=True)
         LOG = open(os.path.join(storage, 'install.log'), 'w', encoding='utf-8', errors='replace')
-    say('OpenSmash Ultimate: Linux install')
+    say('Latam Smash Club: Linux install')
     say('storage: %s' % storage)
     build = os.path.join(storage, 'build-linux')
     userdata = os.path.join(storage, 'userdata')

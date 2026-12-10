@@ -103,7 +103,7 @@ enum { T_MATCH = 20, T_MATCH_STATE };                 /* O2 matchmaking */
 #define PUNCH_FOR_MS 5000          /* hellos every 200 ms this long; no answer -> relayed (hello every 5 s in case it opens) */
 #define FRESH_MS 1200              /* a direct path is used while its last answer is younger than this */
 #define NET_BUILD_DEFAULT "ssbu-recomp-ldn1"
-#define NET_PUBLIC_LOBBY "opensmash-lobby.duckdns.org:39500"     /* the project's public lobby (menu.cpp ONLINE_DEFAULT_LOBBY): the default without online_mode / online_server */
+#define NET_PUBLIC_LOBBY "160.34.219.118:39500"     /* the project's public lobby (menu.cpp ONLINE_DEFAULT_LOBBY): the default without online_mode / online_server */
 
 static uint16_t g16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static uint32_t g32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -1387,6 +1387,18 @@ int net_relay_path_rtt_ms(void) {                       /* (2026-12-02) the roun
     int a = relay_rtt(), b = g_peer_relay_rtt;
     return a >= 0 && b >= 0 ? a + b : -1;
 }
+/* (2026-12-09, owner: "como podemos hacer para que me ponga en relay por miami cuando sea necesario?" and "que este cambio sea
+ * solo para mi ahorita") only in a match of the owner's (net_session.c RB_OWNER_NAME, rbn_owner_match): both games ping the
+ * relay and register there for the whole match, not only without a direct path. The owner's game alone decides
+ * (net_session.c opp_path_learn: the direct path jittered in the last match against this opponent): it sends through the
+ * relay (net_relay_prefer for that pairing); the other game follows while the owner's messages come through it
+ * (g_relay_follow). Both still send 1 message in 30 the direct way, so the direct path stays open and is there to go back to.
+ * Any other match: as before (the relay only without a direct path). */
+static volatile LONG64 g_relay_data_rx_ms;             /* (2026-12-02) when the opponent's last message came through the relay */
+static volatile LONG g_relay_pref_peer, g_relay_pref_on, g_relay_follow;
+void net_relay_prefer(uint32_t peer, int on) { InterlockedExchange(&g_relay_pref_peer, (LONG)peer); InterlockedExchange(&g_relay_pref_on, on ? 1 : 0); }
+static int relay_pref_now(uint32_t mp) { return g_relay_pref_on && mp && (uint32_t)g_relay_pref_peer == mp; }
+int net_relay_preferred(void) { return relay_pref_now(g_rb_match_peer) && relay_rtt() >= 0; }      /* net_session.c: the auto delay from its round trip */
 static void relay_tick(uint64_t t) {                    /* (client thread, joined) */
     static uint64_t last_ping, last_reg;
     static int started;
@@ -1404,7 +1416,10 @@ static void relay_tick(uint64_t t) {                    /* (client thread, joine
     int sending = g_rbd_first_tx != 0;
     if (mp != ping_mp || (was_sending && !sending)) ping_pair_at = t;     /* a new pairing (rbd_set clears the first send) */
     ping_mp = mp; was_sending = sending;
-    int want_ping = mp && !rb_direct_both() && (t - (uint64_t)g_rbd_last_tx < 2000 || (!sending && t - ping_pair_at < 60000));
+    int rbn_owner_match(void), rbn_i_am_owner(void);
+    int own = mp && rbn_owner_match(), pref = relay_pref_now(mp);
+    int follow = own && !rbn_i_am_owner() && g_relay_data_rx_ms && t - (uint64_t)g_relay_data_rx_ms < 1500;
+    int want_ping = mp && (!rb_direct_both() || own) && (t - (uint64_t)g_rbd_last_tx < 2000 || (!sending && t - ping_pair_at < 60000));
     if (want_ping && (!pinging || t - last_ping >= 1000)) { uint8_t p[12]; hdr(p, T_RLY_PING); s64(p + 4, t); last_ping = t; tx(p, sizeof p, &g_relay); }
     pinging = want_ping;
     /* (2026-12-02, Lenzzz vs Hitboy at ~250 ms through Queretaro, the relay never used) the NAT message of the pairing went
@@ -1414,18 +1429,21 @@ static void relay_tick(uint64_t t) {                    /* (client thread, joine
     if (want_ping && relay_rtt() >= 0 && (told_mp != mp || told_rr < 0 || t - told_at >= 5000)) {
         nat_tell(mp); told_mp = mp; told_at = t; told_rr = relay_rtt();
     } else if (told_mp != mp) { told_mp = mp; told_rr = -1; told_at = t; }
-    int use = mp && !rb_direct_both() && relay_better() && t - (uint64_t)g_rbd_last_tx < 2000;
+    int use = mp && (!rb_direct_both() || pref || follow) && relay_better() && t - (uint64_t)g_rbd_last_tx < 2000;
+    if (follow != (int)g_relay_follow) {
+        InterlockedExchange(&g_relay_follow, follow);
+        say(follow ? "relay: the owner's game sends this match through the relay: this game too" : "relay: the owner's messages no longer come through the relay: this game sends the usual way");
+    }
     if (use != (int)g_relay_used) {
         InterlockedExchange(&g_relay_used, use);
         say(use ? "relay: the match goes through the relay %s (round trips: relay %d + %d ms, lobby %d + %d ms)" : "relay: the match no longer goes through the relay %s (%d + %d / %d + %d ms)",
             g_relay_name, relay_rtt(), (int)g_peer_relay_rtt, (int)g_ping, (int)g_peer_lobby_rtt);
     }
-    if (use && t - last_reg >= 1000) {
+    if ((use || (own && want_ping)) && t - last_reg >= 1000) {      /* (an owner's match: registered all along, see above) */
         uint8_t p[16]; hdr(p, T_RLY_REG); s32(p + 4, ntohl(g_lobby.sin_addr.s_addr)); s32(p + 8, g_ip); s32(p + 12, mp);
         last_reg = t; tx(p, sizeof p, &g_relay);
     }
 }
-static volatile LONG64 g_relay_data_rx_ms;             /* (2026-12-02) when the opponent's last message came through the relay */
 static int relay_send(uint32_t dst, const void *msg, int n) {  /* 1 = sent through the relay AND the opponent is there */
     if (!g_relay_used || !g_relay.sin_port || dst != g_rb_match_peer || n > 1400) return 0;
     uint8_t b[1500];
@@ -1445,6 +1463,7 @@ static void relay_rx(const uint8_t *b, int n) {         /* (client thread) a dat
     g_rb_peer = from;
     rbn_rx_one(b + 16, n - 16);
 }
+int net_relay_in_use(void) { return g_relay_used && g_relay_data_rx_ms && ms_now() - (uint64_t)g_relay_data_rx_ms < 1500; }      /* (2026-12-09) net_session.c opp_path_learn */
 
 /* (2026-12-02, Kaine vs Porky at 200 ms through the relay when they are ~20 ms apart) a provider that hands out its public
  * addresses from a pool: Kaine's router went out as 154.12.109.158 to the lobby and as .157 to the other servers, so the
@@ -1503,6 +1522,11 @@ int net_rb_send(const void *p, int n) {
     if (!dst && g_mode == NET_MODE_LOBBY && !_stricmp(g_code, "public")) { InterlockedIncrement(&g_rb_nodst); return 0; }
     if (dst && dst != g_rb_dst_said) { char a[16]; g_rb_dst_said = dst; printf("[rbnet] rollback messages go to %s (%s)\n", ip_text(dst, a), room ? "the other player of this Local Wireless room" : dst == g_rb_match_peer ? "the opponent the lobby found" : "the game that wrote to this one"); fflush(stdout); }
     uint8_t b[1500];
+    /* (2026-12-09) an owner's match sent through the relay on purpose (relay_tick): the relay first, 1 in 30 the direct way too */
+    if (dst && !room && dst == g_rb_match_peer && (g_relay_follow || relay_pref_now(dst)) && relay_send(dst, p, n)) {
+        static unsigned rf;
+        if (++rf % 30) return 1;
+    }
     if (dst && !room && dst == g_rb_match_peer) {       /* (direct) straight to the opponent */
         struct sockaddr_in at; uint32_t peer;
         AcquireSRWLockShared(&g_rbd_lock); at = g_rbd_at; peer = g_rbd_peer; ReleaseSRWLockShared(&g_rbd_lock);
@@ -1622,6 +1646,53 @@ static void ladder_ack(const uint8_t *p, int n) {       /* (client thread) a RES
     ReleaseSRWLockExclusive(&g_ld_lock);
     if (was != o) say("ladder: match %016llx: %s; set %d-%d", (unsigned long long)g64(p), out[o], p[19], p[20]);
     if (gm) say("ranked: match %016llx: rank %d -> %d, rating %+d, why %d", (unsigned long long)g64(p), rb, ra, d, why);
+}
+/* (2026-12-09) the leaver's warning (tools/net/ssbu_lobby.py LEFT_NOTICE / LEFT_SEEN):
+ *   49 LEFT_NOTICE lobby: game id u32, kind u8, rating change i16, when u32 (unix s), rating now u16, the opponent's name[32]
+ *   50 LEFT_SEEN   game:  cookie u64, game id u32 (the warning was shown: the lobby stops sending it)
+ * The lobby sends it every 5 s until LEFT_SEEN; the games already shown are kept here so a late copy is not shown again. */
+#define T_LEFT_NOTICE 49
+#define T_LEFT_SEEN 50
+static NetLeftNotice g_left;                            /* (g_ld_lock) gid 0: none waiting */
+static unsigned g_left_done[8];                         /* (g_ld_lock) the last ones shown */
+static void left_notice_rx(const uint8_t *p, int n) {   /* (client thread) a LEFT_NOTICE body */
+    if (n < 13 + 32) return;
+    unsigned gid = g32(p);
+    AcquireSRWLockExclusive(&g_ld_lock);
+    int done = !gid;
+    for (int i = 0; i < 8; i++) if (g_left_done[i] == gid) done = 1;
+    if (!done && g_left.gid != gid) {
+        memset(&g_left, 0, sizeof g_left);
+        g_left.gid = gid; g_left.kind = p[4]; g_left.delta = (int16_t)g16(p + 5); g_left.at = g32(p + 7); g_left.rating = g16(p + 11);
+        for (int i = 0; i < 32; i++) g_left.opp[i] = p[13 + i] && p[13 + i] < 0x20 ? '?' : (char)p[13 + i];
+        say("ranked: game %u lost by leaving (kind %d, rating %+d, against %s): the warning is shown", gid, g_left.kind, g_left.delta, g_left.opp);
+    }
+    ReleaseSRWLockExclusive(&g_ld_lock);
+}
+int net_left_notice_get(NetLeftNotice *o) {
+    AcquireSRWLockShared(&g_ld_lock); *o = g_left; ReleaseSRWLockShared(&g_ld_lock);
+    return o->gid != 0;
+}
+void net_left_notice_seen(unsigned gid) {               /* (any thread) */
+    static int k;
+    AcquireSRWLockExclusive(&g_ld_lock);
+    g_left_done[k++ & 7] = gid;
+    if (g_left.gid == gid) g_left.gid = 0;
+    ReleaseSRWLockExclusive(&g_ld_lock);
+    if (!g_joined) return;
+    uint8_t p[16];
+    hdr(p, T_LEFT_SEEN); s64(p + 4, g_cookie); s32(p + 12, gid);
+    for (int i = 0; i < 2; i++) tx_now(p, sizeof p, &g_lobby);      /* (tx_now: this is not the client thread) */
+    say("ranked: the warning of game %u was shown", gid);
+}
+/* (2026-12-09) 51 CRASHED game: cookie u64, kind u8 (1 a crash, 2 a fight left for a game error): see net_crash_notice */
+#define T_CRASHED 51
+void net_crash_notice(int kind) {
+    if (!g_joined) return;
+    uint8_t p[13];
+    hdr(p, T_CRASHED); s64(p + 4, g_cookie); p[12] = (uint8_t)kind;
+    for (int i = 0; i < 3; i++) tx_now(p, sizeof p, &g_lobby);
+    printf("[net] the lobby was told this game is ending in an error (kind %d)\n", kind); fflush(stdout);
 }
 /* (2026-11-07, lobby 1.8) the score over online fights: the lobby counts each player's wins and losses of the session (per
  * ladder id or name: the port and the lobby name of a match do not matter) and tells both fighters at the start of their
@@ -2300,6 +2371,17 @@ void net_arena_kick(const char *name) {
 #define T_HALL_STATE 42
 #define T_HALL_ROSTER 46                                /* (2026-12-05, lobby 2.5) the whole room: page u8, pages u8, members u8, n u8, n x {address u32, name[32], state u8, station u8, rank u8, rating u16} */
 #define T_HALL_LIST 45                                  /* (2026-12-04, lobby 2.1) the open halls: n u8 + n x {code[5], members u8, playing u8, name length u8, name} */
+#define T_HALL_CHAT 47                                  /* (2026-12-08, lobby 3.4) a chat message: cookie u64, nonce u32, length u8, UTF-8 */
+#define T_HALL_CHAT_LOG 48                              /* (lobby 3.4) chat lines: epoch u32, latest u32, n u8, n x {number u32, kind u8, name length u8, name, text length u8, text} */
+static SRWLOCK g_chat_lock = SRWLOCK_INIT;
+static NetChatLine g_chat[NET_CHAT_KEEP];               /* (g_chat_lock) oldest first */
+static int g_chat_n;
+static uint32_t g_chat_epoch, g_chat_max;               /* (g_chat_lock) the lobby's chat epoch, the highest line number held */
+static volatile LONG g_chat_ver;
+static char g_chat_out[256];                            /* (g_chat_lock) the message being sent, its nonce, sends left */
+static uint32_t g_chat_nonce;
+static volatile LONG g_chat_out_left;
+static uint64_t g_chat_tx;
 static SRWLOCK g_hall_lock = SRWLOCK_INIT;
 static NetHall g_hall;                                  /* (g_hall_lock) the lobby's last HALL_STATE */
 static char g_hall_want[6];                             /* (g_hall_lock) the hall this game is in or asks for ("" = the one it makes) */
@@ -2314,7 +2396,8 @@ static volatile LONG64 g_hall_pick_chara;
 void net_hall_pick_set(const char *internal) {
     uint64_t v = 0;
     char nm[48];
-    if (internal && !strcmp(internal, "element")) internal = "eflame_first";      /* (2026-12-05) the panel is no fighter: Pyra (the match got Mario) */
+    if (internal && (!strcmp(internal, "element") || !strcmp(internal, "eflame_first"))) internal = "flame_first";      /* (2026-12-05) the panel is no fighter: Pyra (the match got Mario); (2026-12-09) the game's names are flame_first / light_first (eflame_first got Mario too) */
+    if (internal && !strcmp(internal, "elight_first")) internal = "light_first";
     if (internal && !strcmp(internal, "ptrainer")) internal = "pzenigame";        /* (2026-12-06, Laslow) the same with Pokemon Trainer: the trainer who starts with Squirtle (the game's own order) */
     AcquireSRWLockExclusive(&g_hall_lock);
     snprintf(g_hall_pick, sizeof g_hall_pick, "%s", internal ? internal : "");
@@ -2591,14 +2674,81 @@ void net_hall_op(int op, uint32_t arg, const char *code) {
     g_hall_tx = 0;
 }
 static void hall_send(int op, uint32_t arg) {           /* (client thread) */
-    uint8_t p[4 + 8 + 1 + 4 + 5];
+    uint8_t p[4 + 8 + 1 + 4 + 5 + 8];                   /* (lobby 3.4: + the last chat line held and the chat's epoch: the lobby sends the ones missing) */
     hdr(p, T_HALL);
     s64(p + 4, g_cookie);
     p[12] = (uint8_t)op;
     s32(p + 13, arg);
     AcquireSRWLockShared(&g_hall_lock); memcpy(p + 17, g_hall_want, 5); ReleaseSRWLockShared(&g_hall_lock);
+    AcquireSRWLockShared(&g_chat_lock); s32(p + 22, g_chat_max); s32(p + 26, g_chat_epoch); ReleaseSRWLockShared(&g_chat_lock);
     tx(p, sizeof p, &g_lobby);
 }
+/* ---------------------------------------------------------------- (2026-12-08, lobby 3.4) the Ranked Room's chat */
+int net_hall_chat_say(const char *utf8) {
+    static uint32_t ctr;
+    if (!net_online() || !g_hall_in || !utf8 || !utf8[0]) return 0;
+    AcquireSRWLockExclusive(&g_chat_lock);
+    size_t n = strlen(utf8);
+    if (n > 250) { n = 250; while (n && ((unsigned char)utf8[n] & 0xc0) == 0x80) n--; }      /* (cut on a character's start) */
+    memcpy(g_chat_out, utf8, n); g_chat_out[n] = 0;
+    g_chat_nonce = (uint32_t)ms_now() * 2654435761u ^ (++ctr * 40503u) ^ (uint32_t)GetCurrentProcessId();
+    ReleaseSRWLockExclusive(&g_chat_lock);
+    g_chat_tx = 0; InterlockedExchange(&g_chat_out_left, 3);      /* (3 times, 300 ms apart: the lobby keeps it once) */
+    say("hall chat: sending \"%.120s\"", utf8);
+    return 1;
+}
+static void chat_send(void) {                           /* (client thread) */
+    uint8_t p[4 + 8 + 4 + 1 + 256];
+    hdr(p, T_HALL_CHAT);
+    s64(p + 4, g_cookie);
+    AcquireSRWLockShared(&g_chat_lock);
+    size_t n = strlen(g_chat_out);
+    s32(p + 12, g_chat_nonce); p[16] = (uint8_t)n; memcpy(p + 17, g_chat_out, n);
+    ReleaseSRWLockShared(&g_chat_lock);
+    tx(p, (int)(17 + n), &g_lobby);
+}
+static void chat_log(const uint8_t *p, int n) {         /* (client thread) a HALL_CHAT_LOG body */
+    if (n < 9) return;
+    uint32_t ep = g32(p);
+    int k = p[8], o = 9, added = 0;
+    AcquireSRWLockExclusive(&g_chat_lock);
+    if (ep != g_chat_epoch) { g_chat_epoch = ep; g_chat_n = 0; g_chat_max = 0; }      /* (the lobby started again: its lines only) */
+    for (int i = 0; i < k; i++) {
+        if (o + 6 > n) break;
+        NetChatLine L; memset(&L, 0, sizeof L);
+        L.seq = g32(p + o); L.kind = p[o + 4];
+        int nl = p[o + 5]; o += 6;
+        if (o + nl + 1 > n) break;
+        memcpy(L.name, p + o, nl > 32 ? 32 : nl); o += nl;
+        int tl = p[o++];
+        if (o + tl > n) break;
+        memcpy(L.text, p + o, tl > 255 ? 255 : tl); o += tl;
+        for (char *c = L.name; *c; c++) if ((unsigned char)*c < 32) *c = ' ';
+        for (char *c = L.text; *c; c++) if ((unsigned char)*c < 32) *c = ' ';
+        int at = g_chat_n;                              /* where it goes: after every numbered line below it (a line to this player only: at the end) */
+        if (L.seq) {
+            int dup = 0;
+            for (int j = 0; j < g_chat_n; j++) if (g_chat[j].seq == L.seq) dup = 1;
+            if (dup) continue;
+            if (L.seq < g_chat_max) { at = 0; for (int j = 0; j < g_chat_n; j++) if (g_chat[j].seq && g_chat[j].seq < L.seq) at = j + 1; }
+            if (L.seq > g_chat_max) g_chat_max = L.seq;
+        }
+        if (g_chat_n == NET_CHAT_KEEP) { memmove(g_chat, g_chat + 1, sizeof g_chat[0] * (NET_CHAT_KEEP - 1)); g_chat_n--; if (at > 0) at--; }
+        memmove(g_chat + at + 1, g_chat + at, sizeof g_chat[0] * (size_t)(g_chat_n - at));
+        g_chat[at] = L; g_chat_n++; added++;
+        say("hall chat: %s%s%s", L.name, L.name[0] ? ": " : "", L.text);
+    }
+    ReleaseSRWLockExclusive(&g_chat_lock);
+    if (added) InterlockedIncrement(&g_chat_ver);
+}
+int net_hall_chat_get(NetChatLine *out, int max) {
+    AcquireSRWLockShared(&g_chat_lock);
+    int n = g_chat_n < max ? g_chat_n : max;
+    memcpy(out, g_chat + (g_chat_n - n), sizeof g_chat[0] * (size_t)n);
+    ReleaseSRWLockShared(&g_chat_lock);
+    return n;
+}
+long net_hall_chat_version(void) { return g_chat_ver; }
 /* TEST ONLY: SSBU_HALL_TEST=make | <code> | list (this game makes a hall / enters that one / (2026-12-04) the first one of the
  * lobby's list of open halls, as soon as it is in the lobby), SSBU_HALL_TEST_READY=<s> (its station full, it gets ready
  * s seconds later, as + on the hall's screen),
@@ -2622,6 +2772,7 @@ static void hall_test(uint64_t t) {
 }
 static void hall_tick(uint64_t t) {                     /* (client thread, joined) */
     hall_test(t);
+    if (g_chat_out_left > 0 && g_hall_in && t - g_chat_tx >= 300) { chat_send(); g_chat_tx = t; InterlockedDecrement(&g_chat_out_left); }      /* (lobby 3.4) */
     if (!gfx_hall() && g_hall_in) net_hall_op(NET_HALL_LEAVE, 0, "");      /* (turned off in F1 while in a hall: out of it) */
     if (g_hall_op_left > 0) {
         if (t - g_hall_tx >= 300) { hall_send((int)g_hall_op, g_hall_arg); g_hall_tx = t; InterlockedDecrement(&g_hall_op_left); }
@@ -2636,6 +2787,8 @@ static void hall_tick(uint64_t t) {                     /* (client thread, joine
 static void hall_name(char *out, const uint8_t *p) { memcpy(out, p, NAME_LEN); out[NAME_LEN] = 0; }
 uint32_t g_hall_ok_gid;                                  /* (2.2) the hall match this player may watch (in line before it started, or asked to) */
 volatile LONG g_hall_watch_now;                          /* (2.2) the player asked to watch the match already on (the next state takes it) */
+static uint32_t g_hall_late_gid;                         /* (2026-12-08) the match id watched late (already on when this player came): its MATCH wait is short */
+uint32_t net_hall_late_gid(void) { return g_hall_late_gid; }
 void net_hall_watch_now(void) { InterlockedExchange(&g_hall_watch_now, 1); say("hall: watch the match already on (asked)"); }
 static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HALL_STATE body */
     if (n < 91 || !gfx_hall()) return;
@@ -2668,7 +2821,7 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
         uint32_t ok_gid = g_hall_ok_gid;
         if (h.sp_known && h.sp_seat >= 2 && h.sp_seat != 255 && !h.sp_playing) ok_gid = h.sp_gid;      /* (2026-12-04: "both ready" too: since lobby 2.2+ the winner and the one from the line are ready at once, and the loser, put in line at that moment, missed the match) */
         if (g_hall_watch_now && h.sp_known && h.sp_seat >= 2 && h.sp_seat != 255) {      /* (the player chose to watch the match already on) */
-            if (h.sp_playing || h.sp_both) { ok_gid = h.sp_gid; say("hall %s: the match on at station %d is watched from its start (the view catches up)", h.code, h.sp_station); }
+            if (h.sp_playing || h.sp_both) { ok_gid = h.sp_gid; if (h.sp_playing) g_hall_late_gid = h.sp_gid; say("hall %s: the match on at station %d is watched from its start (the view catches up)", h.code, h.sp_station); }
             InterlockedExchange(&g_hall_watch_now, 0);
         }
         g_hall_ok_gid = ok_gid;
@@ -2700,6 +2853,20 @@ static void hall_state(const uint8_t *p, int n) {       /* (client thread) a HAL
         for (int i = 0; i < ns && o + 9 <= n; i++, o += 9) {
             NetHallStation *s = NULL; for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == p[o]) s = &h.stations[j];
             if (s) { s->ch[0] = g32(p + o + 1); s->ch[1] = g32(p + o + 5); }
+        }
+    }
+    if (o + 3 <= n && p[o] == 'W' && p[o + 1] == 'A') {      /* (lobby 3.0) every station's watchers: a mask over its line */
+        int ns = p[o + 2]; o += 3;
+        for (int j = 0; j < h.nstations; j++) h.stations[j].wa_known = 1;
+        for (int i = 0; i < ns && o + 2 <= n; i++, o += 2) {
+            for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == p[o]) h.stations[j].wmask = p[o + 1];
+        }
+    }
+    if (o + 3 <= n && p[o] == 'W' && p[o + 1] == 'N') {      /* (lobby 3.1) every station's whole count of watchers (QU lists only the first 6) */
+        int ns = p[o + 2]; o += 3;
+        for (int j = 0; j < h.nstations; j++) h.stations[j].wn_known = 1;
+        for (int i = 0; i < ns && o + 2 <= n; i++, o += 2) {
+            for (int j = 0; j < h.nstations; j++) if (h.stations[j].number == p[o]) h.stations[j].nwatch = p[o + 1];
         }
     }
     if (!g_hall_in && h.status == NET_HALL_IN) return;  /* (a state of the hall this game just left) */
@@ -2899,6 +3066,13 @@ static volatile LONG64 g_t_watch;                       /* when the Tournament s
 static volatile LONG g_t_watch_stop;                    /* (lobby 2.7) this player stopped watching (no "set over" popup) */
 static uint32_t g_t_watched_gid;                        /* (lobby 2.7) the watched game whose start this game went to (0: none since its go ended) */
 static uint32_t g_t_wpend_gid; static int g_t_wpend_seat;      /* (lobby 2.7) this game's fight watches that game (0: no) */
+/* (2026-12-09, owner: "join a set's game in the middle, as in the ranked matches") a watcher who comes while the set's game
+ * is on ("wt" on, not go) goes to it at once: the fighters (this version on) always feed the game's group, the lobby keeps
+ * its MATCH, and the view catches up at x4 as a Ranked Room late watcher's does. A game is entered once (a view that ended
+ * or failed never goes back to the same game). SSBU_TOURNEY_LATE_WATCH=0: off (the next game, as before). */
+static uint32_t g_t_entered_gid;                        /* the last set's game this game went to (never cleared: one try per game) */
+static uint32_t g_t_late_gid;                           /* that game, when it was already on (rbs_spectate: a short MATCH wait) */
+static int net_tourney_late_on(void) { const char *e = getenv("SSBU_TOURNEY_LATE_WATCH"); return !(e && e[0] == '0'); }
 static uint8_t g_t_req[96]; static int g_t_req_n;      /* (g_t_lock) the request waiting for its acknowledgement: op + its arguments */
 static uint16_t g_t_seq; static int g_t_req_tid;        /* (g_t_lock) */
 static volatile LONG g_t_focus_want;
@@ -2973,6 +3147,7 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
     a->dcw_who = -1; a->dcw_secs = 0; a->review[0] = 0; a->nlog = 0; a->nflags = 0; a->ns_secs = -1; a->ns_me = 0;
     a->w_tid = 0; a->w_set = -1; a->w_go = a->w_game = a->w_on = 0; a->w_seat = 255; a->w_gid = 0; a->w_names[0] = 0; a->sp_gid = 0; a->sp_n = 0;
     a->cut_secs = -1; a->cut_culprit = 0; a->cut_mine = a->cut_theirs = -1; a->cut_cmine = a->cut_ctheirs = 0; a->cut_why[0] = 0; a->spw_n = a->spw_secs = 0;
+    a->nads = 0;
     int focus = 0; char *ctx = NULL;
     for (char *line = strtok_s(text, "\n", &ctx); line; line = strtok_s(NULL, "\n", &ctx)) {
         char *rest = strchr(line, ' '); if (rest) *rest++ = 0; else rest = line + strlen(line);
@@ -3011,6 +3186,22 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
             if (sscanf(rest, "%d %d %d %d %d %d", &a->cut_secs, &a->cut_culprit, &a->cut_mine, &a->cut_theirs, &a->cut_cmine, &a->cut_ctheirs) == 6) t_rest(rest, 6, a->cut_why, sizeof a->cut_why);
             else a->cut_secs = -1;
         }
+        else if (!strcmp(line, "an") && a->nads < NET_ADS) {      /* (2026-12-08) a main-menu banner: id tid when style signed art titlelinechips.. */
+            NetAd *d = &a->ads[a->nads]; memset(d, 0, sizeof *d);
+            if (sscanf(rest, "%d %d %lld %11s %d %43s", &d->id, &d->tid, &d->when, d->style, &d->signed_up, d->art) == 6) {
+                static char txt[700]; t_rest(rest, 6, txt, sizeof txt);
+                if (!strcmp(d->art, "-")) d->art[0] = 0;
+                char *p = txt;
+                for (int k = 0; p; k++) {
+                    char *e = strchr(p, ''); if (e) *e++ = 0;
+                    if (k == 0) snprintf(d->title, sizeof d->title, "%s", p);
+                    else if (k == 1) snprintf(d->sub, sizeof d->sub, "%s", p);
+                    else if (d->nchips < 3 && p[0]) snprintf(d->chips[d->nchips++], sizeof d->chips[0], "%s", p);
+                    p = e;
+                }
+                if (d->title[0]) a->nads++;
+            }
+        }
         else if (!strcmp(line, "spw")) { if (sscanf(rest, "%d %d", &a->spw_n, &a->spw_secs) != 2) a->spw_n = 0; }   /* (2.9) */
         else if (!strcmp(line, "log") && a->nlog < 3) snprintf(a->log[a->nlog++], sizeof a->log[0], "%s", rest);
         else if (!strcmp(line, "rv") && a->nflags < NET_T_FLAGS) {     /* (2.6) the organizer: tournament, set, in review, text */
@@ -3030,7 +3221,7 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
             if (strcmp(hex, "-")) { a->their_chara = strtoull(hex, NULL, 16); t_rest(rest, 3, a->their_chara_name, sizeof a->their_chara_name); }
         } else if (!strcmp(line, "go")) sscanf(rest, "%d", &a->go);
     }
-    if (focus != a->focus) { a->focus = focus; a->version = 0; a->nent = a->nsets = a->nplaces = 0; a->tstate[0] = 0; }
+    if (focus != a->focus) { a->focus = focus; a->version = 0; a->nent = a->nsets = a->nplaces = a->nprizes = 0; a->tstate[0] = 0; }
     if (a->own_id != focus) a->me = a->set = -1;          /* ("me" is about the player's own tournament: not another one the list looks at) */
     if (ack == g_t_seq) a->pending = 0;
     NetTourney now = *a;
@@ -3045,7 +3236,8 @@ static void tourney_state(const uint8_t *p, int n) {    /* (client thread) a TOU
     if (!now.w_go) g_t_watched_gid = 0;                 /* (lobby 2.7) the watched game's start is over: its next start may be watched */
     if (now.w_tid && (old.w_tid != now.w_tid || old.w_set != now.w_set)) {      /* (lobby 2.7) watching a set now: the steps */
         say("tournament: watching set %d of tournament %d (%s; seat %d)", now.w_set, now.w_tid, now.w_names, now.w_seat);
-        if (now.w_on) snprintf(m, sizeof m, "You are watching %s.\nTheir game %d is already on: you watch from their next game.\nStay on the main menu (or in the Tournament screen): your game goes to the fight by itself.\nTo stop: Tournament > Bracket > the set > Y.", now.w_names, now.w_game);
+        if (now.w_on && net_tourney_late_on()) snprintf(m, sizeof m, "You are watching %s.\nTheir game %d is already on: your game joins it now and plays it fast\nuntil it reaches them (a few seconds behind, as in the Ranked Room).\nTo stop: hold B, or Tournament > Bracket > the set > Y.", now.w_names, now.w_game);
+        else if (now.w_on) snprintf(m, sizeof m, "You are watching %s.\nTheir game %d is already on: you watch from their next game.\nStay on the main menu (or in the Tournament screen): your game goes to the fight by itself.\nTo stop: Tournament > Bracket > the set > Y.", now.w_names, now.w_game);
         else snprintf(m, sizeof m, "You are watching %s.\nWhen their next game starts your game goes to the fight by itself.\nStay on the main menu (or in the Tournament screen).\nTo stop: Tournament > Bracket > the set > Y.", now.w_names);
         menu_popup("Tournament", m);
     }
@@ -3082,6 +3274,7 @@ static void tourney_doc_parse(int tid, uint32_t ver, char *text) {   /* (client 
         case 'T': { int id; if (sscanf(rest, "%d %11s %9s %d %d %d %d %d", &id, d.tstate, d.seed_mode, &d.bo, &d.bo_top8, &d.bo_finals, &d.bans, &d.stocks) == 8) t_rest(rest, 8, d.organizer, sizeof d.organizer); break; }
         case 'N': snprintf(d.name, sizeof d.name, "%s", rest); break;
         case 'W': d.start_at = strtoll(rest, NULL, 10); break;      /* (2026-12-05) its start time */
+        case 'Z': d.nprizes = sscanf(rest, "%d %d %d", &d.prizes[0], &d.prizes[1], &d.prizes[2]); if (d.nprizes < 0) d.nprizes = 0; break;      /* (2026-12-08) its prizes */
         case 'P': if (rest[0] == 's') d.nstarters = t_words(cp + 2, d.starters, NET_T_STAGES); else d.ncps = t_words(cp + 2, d.cps, NET_T_STAGES); break;
         case 'E': if (d.nent < NET_T_MAX) { NetTourneyEntrant *e = &d.ent[d.nent]; int idx; char r[16];
                       if (sscanf(rest, "%d %d %15s", &idx, &e->dq, r) == 3) { e->rating = strcmp(r, "-") ? atoi(r) : -1; t_rest(rest, 3, e->name, sizeof e->name); d.nent++; } } break;
@@ -3106,6 +3299,7 @@ static void tourney_doc_parse(int tid, uint32_t ver, char *text) {   /* (client 
         g_t.version = (int)ver;
         memcpy(g_t.tstate, d.tstate, sizeof d.tstate); memcpy(g_t.seed_mode, d.seed_mode, sizeof d.seed_mode);
         memcpy(g_t.organizer, d.organizer, sizeof d.organizer); memcpy(g_t.name, d.name, sizeof d.name); g_t.start_at = d.start_at;
+        g_t.nprizes = d.nprizes; memcpy(g_t.prizes, d.prizes, sizeof d.prizes);
         g_t.bo = d.bo; g_t.bo_top8 = d.bo_top8; g_t.bo_finals = d.bo_finals; g_t.bans = d.bans; g_t.stocks = d.stocks;
         g_t.nstarters = d.nstarters; g_t.ncps = d.ncps; memcpy(g_t.starters, d.starters, sizeof d.starters); memcpy(g_t.cps, d.cps, sizeof d.cps);
         g_t.nent = d.nent; memcpy(g_t.ent, d.ent, sizeof d.ent);
@@ -3252,17 +3446,21 @@ void net_tourney_watch_ready(int ready) {
 int net_tourney_watch_start(void) {
     int match_start_now(void);
     AcquireSRWLockShared(&g_t_lock);
-    int ok = g_joined && g_t.known && g_t.w_tid && g_t.w_go && g_t.w_gid && g_t.set < 0;
+    int late = g_t.w_on && !g_t.w_go && net_tourney_late_on();      /* (2026-12-09) the set's game is on already: joined, caught up at x4 */
+    int ok = g_joined && g_t.known && g_t.w_tid && (g_t.w_go || late) && g_t.w_gid && g_t.set < 0;
     uint32_t gid = g_t.w_gid; int seat = g_t.w_seat, game = g_t.w_game; char names[80]; snprintf(names, sizeof names, "%s", g_t.w_names);
     ReleaseSRWLockShared(&g_t_lock);
-    if (!ok || g_t_in_match || gid == g_t_watched_gid || rbn_hs_waiting() || nnhid_pilot_on()) return 0;
+    if (!ok || g_t_in_match || gid == g_t_watched_gid || gid == g_t_entered_gid || rbn_hs_waiting() || nnhid_pilot_on()) return 0;
     g_t_wpend_gid = gid; g_t_wpend_seat = seat;
-    if (!match_start_now()) { g_t_wpend_gid = 0; return 0; }
-    g_t_watched_gid = gid;
+    g_t_late_gid = late ? gid : 0;
+    if (!match_start_now()) { g_t_wpend_gid = 0; g_t_late_gid = 0; return 0; }
+    g_t_watched_gid = g_t_entered_gid = gid;
     InterlockedExchange(&g_t_in_match, 1);
-    say("tournament: game %d of %s starts: this game goes from the main menu to watch it (group %08x, seat %d)", game, names, gid, seat);
+    if (late) say("tournament: game %d of %s is on already: this game goes from the main menu to join it in progress (group %08x, seat %d; it plays fast until it reaches the players)", game, names, gid, seat);
+    else say("tournament: game %d of %s starts: this game goes from the main menu to watch it (group %08x, seat %d)", game, names, gid, seat);
     return 1;
 }
+uint32_t net_tourney_late_gid(void) { return g_t_late_gid; }
 int net_tourney_watch_pending(uint32_t *gid, int *seat) {
     if (!g_t_in_match || !g_t_wpend_gid) return 0;
     *gid = g_t_wpend_gid; *seat = g_t_wpend_seat;
@@ -3885,6 +4083,9 @@ static DWORD WINAPI client_thread(LPVOID unused) {
         case T_RESULT_ACK:
             if (g_joined) ladder_ack(buf + 4, n - 4);
             break;
+        case T_LEFT_NOTICE:                              /* (2026-12-09) a game this player lost by leaving it */
+            if (g_joined) left_notice_rx(buf + 4, n - 4);
+            break;
         case T_SCORE:                                    /* (lobby 1.8) the score of this match's two fighters */
             if (g_joined) score_rx(buf + 4, n - 4);
             break;
@@ -3916,6 +4117,9 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_HALL_LIST:
             if (g_joined) hall_list(buf + 4, n - 4);
+            break;
+        case T_HALL_CHAT_LOG:                           /* (lobby 3.4) */
+            if (g_joined) chat_log(buf + 4, n - 4);
             break;
         case T_HALL_ROSTER:
             if (g_joined) hall_roster(buf + 4, n - 4);

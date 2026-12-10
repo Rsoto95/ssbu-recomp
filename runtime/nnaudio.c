@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <windows.h>
 #include <mmsystem.h>
 #include "runtime.h"
@@ -199,14 +200,25 @@ static int collect_finished(int everything) {
     return n;
 }
 
+static volatile LONG g_device_changes;
+static volatile LONGLONG g_device_change_at;
+static void reopen_after_device_change(void);
+
 static DWORD WINAPI audio_thread(LPVOID arg) {
     (void)arg;
+    LONG device_seen = 0;
     LONGLONG next_report = now_ticks() + g_freq.QuadPart;
     unsigned seconds = 0;
     int every_second = getenv("SSBU_AUDIO_LOG") != NULL;
     unsigned acc_appended = 0, acc_released = 0, acc_peak = 0, acc_polls = 0, acc_empty = 0;
     for (;;) {
         WaitForSingleObject(g_wake, 2);
+        /* (2026-12-08, GLOW_ON: "the sound goes away") the Windows default output changed mid-session (Bluetooth headphones
+         * switching to their headset profile when a call app opens the mic, headphones plugged or unplugged): the waveOut
+         * stream opened at the start stays on the old output and nothing is heard. Reopened on the new default once the
+         * changes settle (0.5 s after the last one). */
+        LONG dc = g_device_changes;
+        if (dc != device_seen && now_ticks() - g_device_change_at > g_freq.QuadPart / 2) { device_seen = dc; reopen_after_device_change(); }
         EnterCriticalSection(&g_lock);
         int n = g_open ? collect_finished(0) : 0;
         uint64_t ev = g_event;
@@ -495,6 +507,44 @@ static void audio_CloseAudioOut(Ctx *c) {             /* (AudioOut *) */
     printf("nn::audio: CloseAudioOut (%llu buffers appended, %llu released)\n", g_total_appended, g_total_released);
 }
 
+/* (2026-12-08) audio thread: the output device changed: what was queued is released to the game (a moment of sound is
+ * lost), the waveOut stream is closed and opened again on WAVE_MAPPER (the new default), same format, volume and state. */
+static void reopen_after_device_change(void) {
+    EnterCriticalSection(&g_lock);
+    HWAVEOUT w = g_wave;
+    if (!g_open || !w) { LeaveCriticalSection(&g_lock); return; }
+    waveOutReset(w);                                  /* every queued header done (no callback: CALLBACK_EVENT) */
+    collect_finished(1);
+    g_frames_submitted = 0;
+    waveOutClose(w);
+    WAVEFORMATEX f;
+    memset(&f, 0, sizeof f);
+    f.wFormatTag = WAVE_FORMAT_PCM;
+    f.nChannels = 2;
+    f.nSamplesPerSec = (DWORD)g_rate;
+    f.wBitsPerSample = 16;
+    f.nBlockAlign = 4;
+    f.nAvgBytesPerSec = (DWORD)g_rate * 4;
+    HWAVEOUT nw = NULL;
+    MMRESULT r = waveOutOpen(&nw, WAVE_MAPPER, &f, (DWORD_PTR)g_wake, 0, CALLBACK_EVENT);
+    if (r == MMSYSERR_NOERROR) {
+        if (!g_started) waveOutPause(nw);
+        int percent = g_host_percent < 0 ? 100 : g_host_percent;
+        DWORD level = (DWORD)(0xffff * percent / 100);
+        waveOutSetVolume(nw, level | level << 16);
+        g_wave = nw;
+    } else {
+        g_wave = NULL;                                /* no output now: buffers go by the clock, as with no device */
+        g_clock_due = now_ticks();
+    }
+    uint64_t ev = g_event;
+    LeaveCriticalSection(&g_lock);
+    if (ev) os_signal_event(ev);
+    if (r == MMSYSERR_NOERROR) printf("nn::audio: output reopened on the new Windows default device (volume %d%%)\n", g_host_percent);
+    else printf("nn::audio: the output could not be reopened after the device change (%u): no sound\n", (unsigned)r);
+    fflush(stdout);
+}
+
 /* ---------------------------------------------------------------- audio device */
 /* [sdk] 0x990f0 AcquireAudioDeviceNotificationForOutput(SystemEvent *): a second call returns 0x499 (module 153,
  * description 2; flag byte 0xc5efa2); otherwise it asks the audio device service for its output event
@@ -512,7 +562,7 @@ static const GUID k_iid_enumerator = {0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0
 static const GUID k_iid_notify = {0x7991eec9, 0x7e89, 0x4d85, {0x83, 0x90, 0x6c, 0x70, 0x3c, 0xec, 0x60, 0xc0}};
 static const GUID k_iid_unknown = {0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 #endif
-static volatile LONG g_device_acquired, g_device_changes;
+static volatile LONG g_device_acquired;
 #ifdef _WIN32
 static HRESULT STDMETHODCALLTYPE nc_query(NotifyClient *self, const GUID *iid, void **out) {
     if (!memcmp(iid, &k_iid_notify, sizeof *iid) || !memcmp(iid, &k_iid_unknown, sizeof *iid)) { *out = self; return S_OK; }
@@ -524,6 +574,7 @@ static HRESULT STDMETHODCALLTYPE nc_id(NotifyClient *self, const WCHAR *id) { (v
 static HRESULT STDMETHODCALLTYPE nc_default(NotifyClient *self, int flow, int role, const WCHAR *id) {
     (void)self; (void)id;
     if (flow == 0 && role == 0) {                             /* eRender, eConsole */
+        g_device_change_at = now_ticks();
         InterlockedIncrement(&g_device_changes);
         printf("nn::audio: the Windows default output device changed: device notification signalled\n");
         if (g_device_event) os_signal_event(g_device_event);
@@ -574,6 +625,7 @@ static void audio_SetAudioDeviceOutputVolume(Ctx *c) {   /* (const AudioDeviceNa
 /* ---------------------------------------------------------------- nn::codec::HardwareOpusDecoder */
 #define OPUS_SLOTS 10                                 /* [sdk] _ZTVN2nn5codec19HardwareOpusDecoderE has exactly 10 entries (0x00..0x48) */
 #define OPUS_HEADER 8
+#define EGG_RATE_DEC 48000
 #define OPUS_MAX_FRAMES 5760                          /* 120 ms at 48 kHz, the longest Opus packet */
 #define OBJ_VTABLE 0x00
 #define OBJ_STATE 0x08                                /* our decoder state (inside the game's work buffer) */
@@ -589,6 +641,7 @@ static int (*p_opus_decoder_get_size)(int channels);
 static int (*p_opus_decoder_init)(void *st, int rate, int channels);
 static int (*p_opus_decode)(void *st, const unsigned char *data, int len, int16_t *pcm, int frame_size, int fec);
 static volatile LONG64 g_opus_packets, g_opus_errors, g_opus_frames;
+static void egg_apply(uint64_t self, int16_t *out, int frames);     /* the Ranked Room easter egg (end of this file) */
 
 static void opus_load(void) {
     if (g_opus_tried) return;
@@ -662,6 +715,7 @@ static void opus_DecodeInterleaved(Ctx *c) {          /* (this, size_t *consumed
             RET(6);
             return;
         }
+        if (channels == 2 && rate == EGG_RATE_DEC) egg_apply(self, out, frames);
     } else {
         frames = rate / 50;                           /* a 20 ms packet of silence */
         if (frames > room) frames = room;
@@ -775,4 +829,149 @@ void nnaudio_set_volume(int percent) {
     waveOutSetVolume(g_wave, level | level << 16);
     g_host_percent = percent;
     printf("nn::audio: host volume %d%% (settings menu)\n", percent);
+}
+
+/* (2026-12-08, owner: "this OST in ranked matches, as an easter egg, once every 50 fights or so; any stage") The Ranked
+ * Room easter egg: in a chosen match (net_session.c rbn_start: 1 match id in 50, the same for both fighters and its
+ * spectators) the stage music is replaced by ranked_egg.mp3 (beside the exe; run.py fetches it from the server's /media).
+ * The replacement is done here, on the samples the game's stereo Opus decoders give back, so the game's own music volume,
+ * pauses and fades apply; nothing of the game's state changes (decoded sound is not simulation state, see r1_nosim above).
+ * Each decoder plays the song from its start (a 0.75 s crossfade from the stage music), looping; the window closes at the
+ * end of the match (rbn_match_reset). The MP3 is decoded once, on a thread of its own, by minimp3 (CC0, runtime/minimp3.h).
+ * SSBU_EGG=1 forces it on in every match (0: never), SSBU_EGG_FILE=<mp3> another file, SSBU_EGG_GAIN=<x> its loudness. */
+#define MINIMP3_IMPLEMENTATION
+#define MINIMP3_NO_SIMD
+#include "minimp3.h"
+
+#define EGG_RATE 48000
+#define EGG_FADE 36000                                /* 0.75 s */
+#define EGG_DECS 8
+#define EGG_RMS 0.63                                  /* the song's loudness (RMS of full scale) before the limiter. 0.11, then 0.21 (x1.57, "it can hardly be heard"), then x3 (2026-12-08, owner: "it can still be heard quietly, make it x3"): the song (0.134, peak 17.7k) gets x4.7, its peaks go past full scale and a soft limiter (egg_limit) rounds them off instead of clipping */
+#define EGG_KNEE 0.55                                 /* the limiter: straight up to 55% of full scale, then a tanh curve that never reaches it */
+static volatile LONG g_egg_on, g_egg_state;           /* state: 0 not loaded, 1 loading, 2 ready, -1 no file / unreadable */
+static int16_t *g_egg_pcm;                            /* stereo, 48 kHz */
+static long g_egg_frames;
+static volatile LONG g_egg_gen;                       /* +1 per chosen match: every decoder starts the song over */
+static struct { uint64_t self; LONG gen; long pos; long long n; double rms_old; } g_egg_dec[EGG_DECS];
+static CRITICAL_SECTION g_egg_lock;
+static volatile LONG g_egg_lock_init;
+
+static void egg_lock_init(void) {
+    if (InterlockedCompareExchange(&g_egg_lock_init, 1, 0) == 0) { InitializeCriticalSection(&g_egg_lock); InterlockedExchange(&g_egg_lock_init, 2); }
+    while (g_egg_lock_init != 2) Sleep(0);
+}
+
+static DWORD WINAPI egg_load_thread(LPVOID arg) {
+    (void)arg;
+    char path[1024];
+    const char *env = getenv("SSBU_EGG_FILE");
+    if (env && env[0]) snprintf(path, sizeof path, "%s", env);
+    else {
+        DWORD n = GetModuleFileNameA(NULL, path, (DWORD)sizeof path - 32);
+        char *s = n ? strrchr(path, '\\') : NULL;
+        if (!s && n) s = strrchr(path, '/');
+        if (s) strcpy(s + 1, "ranked_egg.mp3"); else strcpy(path, "ranked_egg.mp3");
+    }
+    FILE *f = fopen(path, "rb");
+    unsigned char *mp3 = NULL; long size = 0;
+    if (f) { fseek(f, 0, SEEK_END); size = ftell(f); fseek(f, 0, SEEK_SET); mp3 = size > 0 && size < (64l << 20) ? (unsigned char *)malloc((size_t)size) : NULL; if (mp3 && fread(mp3, 1, (size_t)size, f) != (size_t)size) { free(mp3); mp3 = NULL; } fclose(f); }
+    if (!mp3) { printf("nn::audio: easter egg: %s not found: the stage music stays\n", path); fflush(stdout); InterlockedExchange(&g_egg_state, -1); return 0; }
+    static mp3dec_t dec;
+    mp3dec_init(&dec);
+    long cap = 48000 * 60, got = 0; int hz = 0;
+    int16_t *pcm = (int16_t *)malloc((size_t)cap * 4);
+    int16_t fr[MINIMP3_MAX_SAMPLES_PER_FRAME];
+    long off = 0;
+    while (pcm && off < size) {
+        mp3dec_frame_info_t info;
+        int n = mp3dec_decode_frame(&dec, mp3 + off, (int)(size - off), fr, &info);
+        if (!info.frame_bytes) break;
+        off += info.frame_bytes;
+        if (n <= 0 || info.channels < 1 || info.channels > 2) continue;
+        if (!hz) hz = info.hz;
+        if (got + n > cap) { cap = (got + n) * 2; int16_t *p = (int16_t *)realloc(pcm, (size_t)cap * 4); if (!p) { free(pcm); pcm = NULL; break; } pcm = p; }
+        for (int i = 0; i < n; i++) { pcm[(got + i) * 2] = fr[i * info.channels]; pcm[(got + i) * 2 + 1] = fr[i * info.channels + info.channels - 1]; }
+        got += n;
+    }
+    free(mp3);
+    if (!pcm || got < 4800 || hz < 8000) { free(pcm); printf("nn::audio: easter egg: %s could not be decoded: the stage music stays\n", path); fflush(stdout); InterlockedExchange(&g_egg_state, -1); return 0; }
+    long frames = got;
+    if (hz != EGG_RATE) {                             /* linear resampling to the game's 48 kHz */
+        frames = (long)((double)got * EGG_RATE / hz);
+        int16_t *r = (int16_t *)malloc((size_t)frames * 4);
+        if (!r) { free(pcm); InterlockedExchange(&g_egg_state, -1); return 0; }
+        for (long i = 0; i < frames; i++) {
+            double t = (double)i * hz / EGG_RATE; long a = (long)t; double w = t - a; long b = a + 1 < got ? a + 1 : a;
+            for (int ch = 0; ch < 2; ch++) r[i * 2 + ch] = (int16_t)(pcm[a * 2 + ch] * (1 - w) + pcm[b * 2 + ch] * w);
+        }
+        free(pcm); pcm = r;
+    }
+    double sum = 0; int peak = 0;                     /* loudness: brought to EGG_RMS (the game's stage music is mastered quieter than a usual MP3) */
+    for (long i = 0; i < frames * 2; i++) { int v = pcm[i]; sum += (double)v * v; if (v < 0) v = -v; if (v > peak) peak = v; }
+    double rms = sqrt(sum / (frames * 2.0)) / 32768.0;
+    const char *ge = getenv("SSBU_EGG_GAIN");
+    double gain = ge && ge[0] ? atof(ge) : rms > 0 ? EGG_RMS / rms : 1.0;
+    if (gain > 8.0) gain = 8.0;
+    for (long i = 0; i < frames * 2; i++) {           /* gain, then the soft limiter (louder than the peaks allow without clipping) */
+        double x = pcm[i] * gain / 32767.0, ax = fabs(x);
+        if (ax > EGG_KNEE) ax = EGG_KNEE + (1.0 - EGG_KNEE) * tanh((ax - EGG_KNEE) / (1.0 - EGG_KNEE));
+        pcm[i] = (int16_t)((x < 0 ? -ax : ax) * 32767.0);
+    }
+    g_egg_pcm = pcm; g_egg_frames = frames;
+    InterlockedExchange(&g_egg_state, 2);
+    printf("nn::audio: easter egg: %s ready: %.1f s at %d Hz, loudness %.3f -> gain %.2f\n", path, frames / (double)EGG_RATE, hz, rms, gain);
+    fflush(stdout);
+    return 0;
+}
+
+int nnaudio_egg_ready(void) { return g_egg_state == 2; }
+
+void nnaudio_egg(int on, uint32_t match_id) {        /* net_session.c: on at a chosen match's start, off at every match's end */
+    egg_lock_init();
+    if (!on) {
+        if (InterlockedExchange(&g_egg_on, 0)) {
+            EnterCriticalSection(&g_egg_lock);
+            for (int i = 0; i < EGG_DECS; i++)
+                if (g_egg_dec[i].self && g_egg_dec[i].gen == g_egg_gen)
+                    printf("nn::audio: easter egg: decoder %llx played the song for %.1f s (the stage music's loudness was %.3f)\n", (unsigned long long)g_egg_dec[i].self,
+                           g_egg_dec[i].n / (double)EGG_RATE, g_egg_dec[i].rms_old);
+            LeaveCriticalSection(&g_egg_lock);
+            printf("nn::audio: easter egg over (the match ended)\n"); fflush(stdout);
+        }
+        return;
+    }
+    if (InterlockedCompareExchange(&g_egg_state, 1, 0) == 0) CloseHandle(CreateThread(NULL, 0, egg_load_thread, NULL, 0, NULL));
+    InterlockedIncrement(&g_egg_gen);
+    InterlockedExchange(&g_egg_on, 1);
+    printf("nn::audio: easter egg ON for match %08x: the stage music becomes ranked_egg.mp3\n", match_id); fflush(stdout);
+}
+
+static void egg_apply(uint64_t self, int16_t *out, int frames) {     /* a stereo 48 kHz decoder's packet, while the egg is on */
+    if (!g_egg_on || g_egg_state != 2 || frames <= 0) return;
+    EnterCriticalSection(&g_egg_lock);
+    LONG gen = g_egg_gen; int k = -1;
+    for (int i = 0; i < EGG_DECS && k < 0; i++) if (g_egg_dec[i].self == self && g_egg_dec[i].gen == gen) k = i;
+    for (int i = 0; i < EGG_DECS && k < 0; i++) if (g_egg_dec[i].gen != gen || !g_egg_dec[i].self) k = i;
+    if (k < 0) k = (int)(self % EGG_DECS);
+    if (g_egg_dec[k].self != self || g_egg_dec[k].gen != gen) {
+        g_egg_dec[k].self = self; g_egg_dec[k].gen = gen; g_egg_dec[k].pos = 0; g_egg_dec[k].n = 0; g_egg_dec[k].rms_old = 0;
+        printf("nn::audio: easter egg: decoder %llx now plays the song\n", (unsigned long long)self); fflush(stdout);
+        static LONG toast_gen;
+        if (toast_gen != gen) { toast_gen = gen; void menu_toast(const char *text, int ms); menu_toast("Easter egg: a secret song!", 3000); }     /* (owner: "the notice, not for long") */
+    }
+    long pos = g_egg_dec[k].pos; long long n = g_egg_dec[k].n;
+    double so = 0;
+    for (int i = 0; i < frames; i++, pos++, n++) {
+        if (pos >= g_egg_frames) pos = 0;
+        for (int ch = 0; ch < 2; ch++) {
+            int old = out[i * 2 + ch], neu = g_egg_pcm[pos * 2 + ch];
+            so += (double)old * old;
+            out[i * 2 + ch] = n >= EGG_FADE ? (int16_t)neu : (int16_t)(old + (neu - old) * (double)n / EGG_FADE);
+        }
+    }
+    if (g_egg_dec[k].n < EGG_RATE * 5) g_egg_dec[k].rms_old = sqrt(so / (frames * 2.0)) / 32768.0 * 0.05 + g_egg_dec[k].rms_old * 0.95;
+    if (g_egg_dec[k].n < EGG_RATE * 5 && n >= EGG_RATE * 5)
+        printf("nn::audio: easter egg: decoder %llx: the stage music's loudness was %.3f (the song's after its gain %.3f)\n", (unsigned long long)self, g_egg_dec[k].rms_old, EGG_RMS);
+    g_egg_dec[k].pos = pos; g_egg_dec[k].n = n;
+    LeaveCriticalSection(&g_egg_lock);
 }
