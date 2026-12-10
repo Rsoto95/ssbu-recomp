@@ -1080,10 +1080,15 @@ static long rtt_p75_us(int *n) {
  * match from the middle round trip (rtt_mid_us); a pad that comes late is a rollback. (Before: the trip rounded up + 1,
  * never below 2; 2026-11-07 the owner had put the floor at 2 after 290 rollbacks at delay 1 / ~20 ms on the older, costlier
  * rollback.) */
+/* (2026-12-09, owner, after 5 frames against Wander at 156-160 ms "se jugo bien": "los primeros 4 no arriesges ... solo ese de
+ * 157 ms ... empezar con 5f y si es demasiado el lag subirlo a 6 autocorregido") delays 1-4 as they were; 5 now up to a round
+ * trip of 175 ms (was 157): a match that rolls back too much gets its 6th frame from delay_adjust (the in-match raise). */
+#define RB_DELAY5_MAX_RTT_US 175000
 static int delay_for_rtt(long rtt_us) {
     if (rtt_us <= 0) return 3;
     double ms = rtt_us / 2000.0 + 5.0;
     int d = (int)ceil(ms / (1000.0 / 60.0) - 0.001);
+    if (d > 5 && rtt_us <= RB_DELAY5_MAX_RTT_US) d = 5;
     return d < 1 ? 1 : d > 7 ? 7 : d;
 }
 /* (2026-11-05, owner: "the delay changes by itself, it does not feel good") the auto delay is measured on at least 10 round
